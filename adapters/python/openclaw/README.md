@@ -158,6 +158,7 @@ The following settings are specific to the OpenClaw adapter:
 | `shutdown_timeout_seconds` | `15` | Graceful Gateway shutdown timeout. OpenClaw's descriptor allows 30 seconds for the complete adapter stop. Overrides must leave time for cleanup within that limit. Stop reports an error if the Gateway process is still running after cleanup. |
 | `connect_timeout_seconds` | `10` | Local HTTP connection timeout. |
 | `read_timeout_seconds` | None | Local HTTP response timeout. When unset, the invocation timeout bounds the response. |
+| `relay_plugin_path` | None | Folder of an installed `nemo-relay-openclaw` 0.11.x or 1.0.x package. Required when NeMo Relay telemetry is enabled; refer to [NeMo Relay Telemetry](#nemo-relay-telemetry). |
 | `agents.defaults.compaction.memoryFlush.enabled` | OpenClaw native default | Pre-compaction memory flush turn. Compaction itself still runs. |
 | `tools.exec.notifyOnExit` | OpenClaw native default | Notification when a backgrounded `exec` process exits. |
 | `tools.toolSearch` | OpenClaw native default | Tool search for large tool catalogs. |
@@ -167,7 +168,7 @@ The following settings are specific to the OpenClaw adapter:
 | `plugins.bundled.entries.memory-core.config.dreaming.enabled` | OpenClaw native default | Scheduled dreaming in the `memory-core` plugin. |
 | `plugins.bundled`, `plugins.external` | None | Plugins to turn on or off; refer to [Plugins](#plugins). |
 
-The `agents` and `tools` settings use OpenClaw's native structure, and `plugins` maps onto it. The adapter merges only the fields you set into the generated `openclaw.json` for managed runtimes and prepared services, beside the generated `agents.defaults`, `tools.allow`, `tools.deny`, and adapter-owned plugin entries, without replacing generated keys. Omitting a field preserves the current behavior. `harness.settings.tools` is separate from the normalized top-level `tools.enabled` and `tools.blocked` selectors. Attached Gateways reject these settings. These controls do not stop context compaction or correlate concurrent sessions, and they do not add NeMo Relay support; refer to [Native Gateway Controls](../../../docs/integrations/harness/openclaw/openclaw.mdx#native-gateway-controls).
+The `agents` and `tools` settings use OpenClaw's native structure, and `plugins` maps onto it. The adapter merges only the fields you set into the generated `openclaw.json` for managed runtimes and prepared services, beside the generated `agents.defaults`, `tools.allow`, `tools.deny`, and adapter-owned plugin entries, without replacing generated keys. Omitting a field preserves the current behavior. `harness.settings.tools` is separate from the normalized top-level `tools.enabled` and `tools.blocked` selectors. Attached Gateways reject these settings. These controls do not stop context compaction or correlate concurrent sessions, and they do not enable NeMo Relay telemetry, which has its own [setting](#nemo-relay-telemetry); refer to [Native Gateway Controls](../../../docs/integrations/harness/openclaw/openclaw.mdx#native-gateway-controls).
 
 Create and manage saved scheduled jobs with `openclaw automations`.
 
@@ -179,13 +180,80 @@ Startup verifies the loaded hook through an authenticated, model-free probe befo
 
 After readiness, private `interfaces/gateway.json` discovery references `dashboard.token` or `gateway.token`. Terminal selection adds an executable `interfaces/terminal` and `terminal.running` marker; the marker is removed first on stop. The launcher uses private client configuration and an environment SecretRef, not token arguments. Terminal attachment currently requires POSIX. Pinned TUI `/quit` can use a native exit-code-130 fallback while the Gateway stays usable.
 
-Refer to the [four-path architecture](../../../docs/integrations/harness/openclaw/openclaw.mdx) and [repeatable examples](../../../examples/interfaces/openclaw/README.md). Relay telemetry, ATIF/ATOF export, and native OpenTelemetry are not supported.
+Refer to the [four-path architecture](../../../docs/integrations/harness/openclaw/openclaw.mdx) and [repeatable examples](../../../examples/interfaces/openclaw/README.md). Native OpenTelemetry is not supported. For NeMo Relay telemetry, refer to [NeMo Relay Telemetry](#nemo-relay-telemetry).
 
 With native browser or terminal access enabled, runtime activity is `unknown`; healthy endpoints can still pass normalized checks. SDK invocation state alone cannot account for native work.
 
 ### Plugins
 
 `harness.settings.plugins.bundled.entries` turns plugins that ship with OpenClaw on or off. `harness.settings.plugins.external` lists prepared plugin folders in `paths` and their plugins in `entries`. At start, every entry with `enabled: true` must be loaded by the Gateway. With `runtime.keep_state=true`, plugins the agent installs stay after a restart. Refer to [Plugins](../../../docs/integrations/harness/openclaw/openclaw.mdx#plugins).
+
+### NeMo Relay Telemetry
+
+The adapter records NeMo Relay telemetry through Relay's own OpenClaw plugin, the
+`nemo-relay-openclaw` npm package with plugin ID `nemo-relay`. Install a 0.11.x
+or 1.0.x release, then point `relay_plugin_path` at the installed package
+folder. Relative paths are resolved from the NeMo Fabric base directory.
+
+```bash
+npm install --prefix ./openclaw-relay nemo-relay-openclaw@0.11.1
+```
+
+```python
+config.harness.settings["relay_plugin_path"] = (
+    "./openclaw-relay/node_modules/nemo-relay-openclaw"
+)
+config.enable_relay(
+    observability={
+        "version": 4,
+        "atif": {"enabled": True},
+        "atof": {"enabled": True, "sinks": [{"type": "file"}]},
+    }
+)
+```
+
+When Relay is enabled, the adapter loads the plugin from `plugins.load.paths`
+into the Gateway it owns and passes NeMo Fabric's resolved Relay configuration
+to the plugin unchanged. It grants the plugin conversation hook access, which
+the plugin needs to receive LLM and tool payloads. It does not set
+`plugins.allow`, because an allowlist would block every plugin it doesn't name.
+When Relay is disabled, the generated configuration does not change.
+
+Start fails before the Gateway starts when the setting is missing, the folder
+is not a supported `nemo-relay-openclaw` release, another telemetry provider is
+selected, or a user or project `nemo-relay/plugins.toml` would be merged into
+the plugin's configuration. Operator policy in `/etc/nemo-relay/plugins.toml`
+is merged, as it is for NeMo Fabric's other Relay adapters. After the Gateway
+is ready, start reads the plugin's `nemoRelay.status` method and fails with
+`openclaw_relay_unavailable` unless the plugin is loaded and its configured
+outputs are running. Without this check, a plugin whose Relay host fails would
+leave the Gateway serving turns with no telemetry. A plugin warning, such as
+merged operator policy, is logged.
+
+Exporters send OpenTelemetry and OpenInference spans while the Gateway runs.
+Each invocation reports `relay_runtime` and `relay_artifacts` in `output`.
+`relay_artifacts` lists files that are already written, such as ATOF and
+OpenTelemetry file sinks. The plugin closes a Relay session, and writes its
+ATIF trajectory, only when OpenClaw ends the session or the Gateway stops.
+Warm turns of one runtime share one OpenClaw session, so ATIF is not part of
+`relay_artifacts`. After the runtime stops, read the trajectory from
+`./artifacts/relay/<runtime_id>/`; `atif.filename_template` names the file.
+When a managed runtime served SDK invocations, stop logs a warning if the
+Gateway left no new trajectory, for example after a forced stop. Turns from
+native clients only, and prepared services, are not checked. A long session that OpenClaw compacts may
+produce more than one trajectory.
+
+| Gateway | Relay behavior |
+| --- | --- |
+| Managed runtime, including native interfaces | Supported. The plugin observes the whole Gateway, so native dashboard and terminal turns are recorded too. |
+| Prepared service | Supported. The plugin uses the service's Relay configuration, so output goes under `./artifacts/relay/<service_id>/`. Runtime session keys tell connected runtimes apart. |
+| Runtime connected to a prepared service | Supported when the service has Relay enabled; otherwise start fails with `openclaw_relay_service_mismatch`. Invocations report `relay_runtime` without `relay_artifacts`. A runtime with Relay disabled can still connect to a service with Relay enabled, and the service's plugin records its turns. |
+| Caller-owned Gateway | Rejected with `openclaw_relay_requires_managed_gateway`. NeMo Fabric can't load a plugin into a Gateway it doesn't own. |
+
+The plugin's own limits apply. It rebuilds LLM spans from separate OpenClaw
+hooks, so timing is best effort. It strips tool arguments and results by
+default. It does not rewrite model requests, and NeMo Fabric's request and
+invocation IDs are not added to the trajectory.
 
 ## Cold Resume
 

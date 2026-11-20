@@ -12,6 +12,7 @@ import re
 import signal
 import sys
 import uuid
+from collections.abc import Mapping
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -316,15 +317,22 @@ def relay_correlation_metadata(context: RuntimeContext) -> dict[str, str]:
     }
 
 
-def ambient_relay_plugin_config_paths() -> list[Path]:
-    """Return ambient user or project Relay plugin configs visible to Python."""
+def ambient_relay_plugin_config_paths(
+    env: Mapping[str, str] | None = None,
+) -> list[Path]:
+    """Return ambient user or project Relay plugin configs visible to Relay.
 
+    ``env`` is the environment of the process that runs Relay; it defaults to
+    this process's environment.
+    """
+
+    env = os.environ if env is None else env
     user_directory: Path | None = None
-    xdg_config_home = os.environ.get("XDG_CONFIG_HOME")
+    xdg_config_home = env.get("XDG_CONFIG_HOME")
     if xdg_config_home and Path(xdg_config_home).is_absolute():
         user_directory = Path(xdg_config_home) / "nemo-relay"
     else:
-        home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
+        home = env.get("HOME") or env.get("USERPROFILE")
         if home is not None:
             user_directory = Path(home) / ".config" / "nemo-relay"
 
@@ -354,10 +362,10 @@ def ambient_relay_plugin_config_paths() -> list[Path]:
     return visible
 
 
-def reject_ambient_relay_plugin_config() -> None:
+def reject_ambient_relay_plugin_config(env: Mapping[str, str] | None = None) -> None:
     """Fail before Relay's Python API can merge unmanaged plugin config."""
 
-    paths = ambient_relay_plugin_config_paths()
+    paths = ambient_relay_plugin_config_paths(env)
     if not paths:
         return
     joined = ", ".join(str(path) for path in paths)

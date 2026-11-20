@@ -2635,7 +2635,9 @@ def test_openclaw_descriptor_and_module_entrypoint(repo_root: Path):
     assert "mcp.auth.oauth2" not in descriptor["config"]["accepts"]
     assert "mcp.auth.service_account" not in descriptor["config"]["accepts"]
     assert descriptor["capabilities"]["streaming"] is False
-    assert "telemetry" not in descriptor
+    assert descriptor["telemetry"] == {
+        "providers": {"relay": {"outputs": ["atif", "otel", "openinference"]}}
+    }
     assert result.returncode == 0, result.stderr
 
 

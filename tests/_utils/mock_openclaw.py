@@ -109,9 +109,46 @@ def plugins_rpc():
     }
 
 
+def generated_plugins():
+    config_path = Path(os.environ["OPENCLAW_CONFIG_PATH"])
+    plugins = json.loads(config_path.read_text(encoding="utf-8")).get("plugins", {})
+    if "$include" in plugins:
+        include = config_path.parent / plugins["$include"]
+        plugins = json.loads(include.read_text(encoding="utf-8"))
+    return plugins
+
+
+def relay_status_rpc():
+    # FAKE_OPENCLAW_RELAY_STATUS replaces the NeMo Relay plugin's health payload.
+    if log_path := os.environ.get("FAKE_OPENCLAW_PLUGIN_COMMANDS"):
+        with open(log_path, "a", encoding="utf-8") as stream:
+            stream.write("nemoRelay.status\n")
+    if status := os.environ.get("FAKE_OPENCLAW_RELAY_STATUS"):
+        return json.loads(status)
+    return {
+        "state": "ready",
+        "initializedPluginHost": True,
+        "outputs": {"atif": "enabled", "otel": "disabled", "openInference": "disabled"},
+    }
+
+
+def write_relay_atif():
+    # Like the NeMo Relay plugin, write ATIF only while the Gateway shuts down.
+    entry = generated_plugins().get("entries", {}).get("nemo-relay", {})
+    for component in entry.get("config", {}).get("plugins", {}).get("components", []):
+        atif = component.get("config", {}).get("atif") or {}
+        if atif.get("enabled"):
+            directory = Path(atif["output_directory"])
+            directory.mkdir(parents=True, exist_ok=True)
+            name = atif["filename_template"].replace("{session_id}", str(uuid4()))
+            (directory / name).write_text('{"schema_version": "ATIF-v1.6"}')
+
+
 def session_rpc(method, params):
     if method == "plugins.list":
         return plugins_rpc()
+    if method == "nemoRelay.status":
+        return relay_status_rpc()
     if method == "sessions.create":
         key = params["key"].lower()
         if key in native_sessions:
@@ -174,6 +211,8 @@ def stop_gateway(*_unused):
     if stopped_path := os.environ.get("FAKE_OPENCLAW_STOPPED"):
         with open(stopped_path, "w", encoding="utf-8") as stream:
             stream.write("stopped")
+    if os.environ.get("FAKE_OPENCLAW_RELAY_ATIF") == "1":
+        write_relay_atif()
     raise SystemExit(0)
 
 

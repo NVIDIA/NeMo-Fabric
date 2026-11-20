@@ -21,7 +21,9 @@ pip install "nemo-fabric[openclaw]"
 ```
 
 The adapter supports only OpenClaw's default `openclaw` agent runtime. It does
-not install OpenClaw. Relay telemetry is not supported.
+not install OpenClaw. NeMo Relay telemetry requires Relay's separately
+installed `nemo-relay-openclaw` 0.11.x or 1.0.x plugin; refer to the project
+README.
 
 When upgrading a caller-owned Gateway from OpenClaw 2026.9.4, stop the Gateway and run `openclaw backup create --verify` with the Gateway's existing `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` before upgrading. The backup must include the active config, its include files, and all configured agent directories, including paths outside the state directory. Protect the archive because it can contain credentials.
 
