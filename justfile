@@ -579,9 +579,24 @@ test-python:
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ "{{ no_uv }}" != "true" ]]; then
-        uv sync --no-default-groups --group adapters --group adapter-tests --group collector --group test --extra harbor --extra relay
+        uv sync --no-default-groups --group adapters --group adapter-tests --group collector --group test --extra relay
     fi
     uv run --no-sync pytest
+    if [[ "{{ no_uv }}" != "true" ]] && uv run --no-sync python -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
+        just test-python-harbor "$(uv run --no-sync python -c 'import sys; print(sys.executable)')"
+    fi
+
+# Run Harbor bridge tests in their own environment because Harbor requires MCP 2.
+test-python-harbor python="3.12":
+    UV_PROJECT_ENVIRONMENT=.venv-harbor uv run --locked --python "{{ python }}" \
+        --no-default-groups --group adapter-tests --group collector --group test-common \
+        --extra harbor --extra relay pytest \
+        tests/integrations/test_harbor_*.py tests/python/test_harbor_*.py \
+        tests/python/test_adapter_capabilities.py tests/scripts/test_harbor_qualification.py \
+        tests/python/test_provenance_paths.py::test_external_platform_payload_forwards_host_snapshot_to_real_guest_process \
+        tests/python/test_provenance_paths.py::test_harbor_disable_control_prevents_host_collection \
+        tests/e2e/test_codex.py::test_native_usage_round_trips_to_harbor_without_relay \
+        tests/e2e/test_harbor_swebench_task.py tests/e2e/test_nooa_bench_harbor.py
 
 # Run the Rust workspace test suite using the locked dependency set.
 test-rust:

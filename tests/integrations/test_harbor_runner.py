@@ -725,7 +725,7 @@ def test_harbor_lifecycle_populates_context_after_run(tmp_path: Path):
     assert context.cost_usd is None
 
 
-def test_harbor_023_options_schema_and_preflight():
+def test_harbor_bridge_options_schema_and_preflight():
     from harbor.agents.factory import AgentFactory
     from harbor.models.trial.config import AgentConfig
     from nemo_fabric.integrations.harbor import FabricAgent
@@ -733,6 +733,9 @@ def test_harbor_023_options_schema_and_preflight():
     schema = FabricAgent.options_schema()
     assert schema["required"] == ["fabric_adapter_id"]
     assert set(schema["properties"]) == {
+        "base_url",
+        "disable_web_search",
+        "reasoning_effort",
         "fabric_adapter_descriptor",
         "fabric_adapter_id",
         "fabric_blocked_tools",
@@ -784,6 +787,31 @@ def test_harbor_023_options_schema_and_preflight():
     agent.kwargs["fabric_workspace"] = "relative/path"
     with pytest.raises(ValueError, match="fabric_workspace must be an absolute"):
         AgentFactory.run_preflight(agent)
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "constructor_error"),
+    [
+        ("base_url", "https://model.example/v1", "inference connection overrides"),
+        ("reasoning_effort", "low", "reasoning_effort"),
+        ("disable_web_search", True, "disable_web_search"),
+    ],
+)
+def test_harbor_bridge_rejects_unsupported_inherited_options(
+    option, value, constructor_error, tmp_path
+):
+    from harbor.agents.factory import AgentFactory
+    from harbor.models.trial.config import AgentConfig
+
+    import_path = "nemo_fabric.integrations.harbor:FabricAgent"
+    kwargs = {"fabric_adapter_id": "nvidia.fabric.codex", option: value}
+    config = AgentConfig(import_path=import_path, kwargs=kwargs)
+    with pytest.raises(ValueError, match=option):
+        AgentFactory.run_preflight(config)
+    with pytest.raises(ValueError, match=constructor_error):
+        AgentFactory.create_agent_from_import_path(
+            import_path, logs_dir=tmp_path, **kwargs
+        )
 
 
 @pytest.mark.parametrize(
@@ -857,7 +885,7 @@ def test_harbor_rejects_invalid_stats_during_preflight(stats):
         AgentFactory.run_preflight(agent)
 
 
-def test_harbor_023_factory_loads_fabric_agent(tmp_path: Path):
+def test_harbor_factory_loads_fabric_bridge(tmp_path: Path):
     from harbor.agents.factory import AgentFactory
 
     agent = AgentFactory.create_agent_from_import_path(

@@ -126,7 +126,7 @@ if _HARBOR_IMPORT_ERROR is not None:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             raise ModuleNotFoundError(
                 "nemo_fabric.integrations.harbor requires the Harbor optional "
-                "dependency and a compatible Harbor release (0.24.x) on Python "
+                "dependency and a compatible Harbor release (0.27.x) on Python "
                 "3.12 or later; install nemo-fabric[harbor] on a supported interpreter"
             ) from _HARBOR_IMPORT_ERROR
 
@@ -353,6 +353,15 @@ else:
         def validate_tool_names(cls, value: list[str] | None) -> list[str] | None:
             if value is not None and any(not tool.strip() for tool in value):
                 raise ValueError("tool names must contain non-empty strings")
+            return value
+
+        @field_validator("disable_web_search", check_fields=False)
+        @classmethod
+        def reject_unsupported_web_search_option(cls, value: bool) -> bool:
+            if value:
+                raise ValueError(
+                    "The Fabric bridge does not support disable_web_search"
+                )
             return value
 
         @model_validator(mode="after")
@@ -693,10 +702,12 @@ else:
             )
             try:
                 await environment.download_file(remote_result_path, host_result_path)
-            except Exception:
+            except Exception as error:
                 # Abrupt termination can leave no result: retain the process error.
                 ensure_success("NeMo Fabric run failed", result)
-                raise
+                raise RuntimeRequestError(
+                    "Could not download the NeMo Fabric run result"
+                ) from error
             try:
                 document = json.loads(host_result_path.read_text(encoding="utf-8"))
                 if isinstance(document, dict) and "runner_error" in document:
@@ -731,9 +742,9 @@ else:
                     normalized = (
                         None if diagnostic else RunResult.from_mapping(document)
                     )
-            except (ValueError, TypeError, FabricConfigError):
+            except (ValueError, TypeError, FabricConfigError) as error:
                 ensure_success("NeMo Fabric run failed", result)
-                raise
+                raise RuntimeRequestError("Invalid NeMo Fabric run result") from error
             self._result_path = host_result_path
             if diagnostic is not None:
                 raise_run_failure("failed", diagnostic.runner_error.model_dump())
@@ -1259,6 +1270,13 @@ def fabric_install_command(*, fabric_python: str, package: str, venv_path: str) 
     )
 
 
+class RuntimeRequestError(RuntimeError):
+    """Bridge execution failure that Harbor records without grading the trial.
+
+    Harbor 0.27 selects its error policy by exception class name.
+    """
+
+
 def ensure_success(message: str, result: Any) -> None:
     """Raise when a Harbor environment command fails."""
 
@@ -1266,7 +1284,9 @@ def ensure_success(message: str, result: Any) -> None:
         return
     stdout = getattr(result, "stdout", "")
     stderr = getattr(result, "stderr", "")
-    raise RuntimeError(f"{message} (exit {result.return_code}): {stderr or stdout}")
+    raise RuntimeRequestError(
+        f"{message} (exit {result.return_code}): {stderr or stdout}"
+    )
 
 
 def raise_run_failure(status: str, error: dict[str, Any] | None) -> NoReturn:
@@ -1277,7 +1297,7 @@ def raise_run_failure(status: str, error: dict[str, Any] | None) -> NoReturn:
     if status == "cancelled":
         # An invocation outcome must not cancel Harbor's job orchestration.
         # Actual task cancellation still propagates from the awaited operations.
-        raise RuntimeError(message)
+        raise RuntimeRequestError(message)
     if (
         error is not None
         and error.get("code") == "timeout"
@@ -1286,7 +1306,7 @@ def raise_run_failure(status: str, error: dict[str, Any] | None) -> NoReturn:
         from harbor.trial.errors import AgentTimeoutError
 
         raise AgentTimeoutError(message)
-    raise RuntimeError(message)
+    raise RuntimeRequestError(message)
 
 
 def _usage_counter(usage: Mapping[str, Any], field: str) -> int | None:

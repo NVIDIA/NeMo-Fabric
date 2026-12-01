@@ -18,7 +18,8 @@ trap cleanup EXIT
 
 "$script_dir/prepare.sh"
 
-uv run --extra harbor harbor download \
+UV_PROJECT_ENVIRONMENT="$repo_root/.venv-harbor" \
+    uv run --project "$repo_root" --no-default-groups --extra harbor harbor download \
     swe-bench/django__django-13741 \
     --output-dir "$stage_dir" \
     --export \

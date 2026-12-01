@@ -263,6 +263,8 @@ def test_harbor_scrubs_retained_specs_results_and_diagnostics(
     mock_trial.task = MagicMock()
     mock_trial.task.config.verifier.env = {}
     mock_trial.config = MagicMock()
+    mock_trial.config.agent = AgentConfig(name="fabric")
+    mock_trial.config.user_agent = None
     mock_trial.config.verifier.env = {}
     mock_trial.paths = MagicMock()
     mock_trial.paths.trial_dir = tmp_path
