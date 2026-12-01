@@ -173,7 +173,21 @@ TypeScript declarations synchronized.
 ## Documentation Checklist
 
 If your change affects public behavior, adapters, examples, or workspace
-structure, update the corresponding documentation in the same branch.
+structure, update the corresponding documentation. When a change includes code
+and either the repository-root `README.md` or files under `docs/` outside
+`docs/reference/api/`, submit those documentation changes in a separate, linked
+PR. Stacked PRs are allowed; evaluate each PR against its declared base and
+coordinate merge timing so the documentation stays aligned with the
+implementation. Generated API references under `docs/reference/api/` may stay
+with code, as may adapter and example READMEs outside the paths above.
+
+CodeRabbit reports this advisory policy as a separate GitHub Check Run using
+`.coderabbit/pre-merge-checks/docs-split.md`. A failed check in warning mode has
+a neutral conclusion; GitHub repository rules determine merge requirements.
+If the CodeRabbit app lacks Checks write permission, the result appears in the
+walkthrough with a permission notice instead. For fork PRs, CodeRabbit reads the
+definition from the target branch, so validate Check Run reporting after this
+definition is merged there.
 
 Before opening a PR, check the following:
 
