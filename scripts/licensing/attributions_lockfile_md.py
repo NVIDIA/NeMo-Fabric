@@ -213,22 +213,19 @@ def _license_name_from_file_heading(text: str) -> str | None:
     return None
 
 
-def _normalize_package_name(name: str) -> str:
-    """Normalize names per Python package matching rules so lockfile/install rows can be joined reliably."""
-    return re.sub(r"[-_.]+", "-", name).lower()
-
-
-def _lockfile_registry_packages() -> dict[str, dict[str, Any]]:
-    """Return {normalized_name: package_entry} for all third-party registry packages in uv.lock."""
+def _lockfile_registry_packages() -> list[dict[str, Any]]:
+    """Return each locked registry distribution, including different versions."""
     import tomllib
 
     with open(ROOT / "uv.lock", "rb") as f:
         lock: dict[str, Any] = tomllib.load(f)
-    return {
-        _normalize_package_name(str(pkg["name"])): pkg
+    return [
+        pkg
         for pkg in cast(list[dict[str, Any]], lock.get("package", []))
-        if pkg.get("name") and pkg.get("version") and cast(dict[str, Any], pkg.get("source", {})).get("registry")
-    }
+        if pkg.get("name")
+        and pkg.get("version")
+        and cast(dict[str, Any], pkg.get("source", {})).get("registry")
+    ]
 
 
 def _render_python_package(
@@ -858,34 +855,26 @@ def _lockfile_only_python_package(pkg: dict[str, Any]) -> RenderedPythonPackage:
     )
 
 
-def _lockfile_python_packages(
-    lockfile_pkgs: dict[str, dict[str, Any]], *, own_name: str, seen: set[str] | None = None
-) -> list[RenderedPythonPackage]:
-    """Render third-party Python packages directly from uv.lock."""
-    seen = seen or set()
-    packages: list[RenderedPythonPackage] = []
-    for normalized, pkg in lockfile_pkgs.items():
-        if normalized == own_name or normalized in seen:
-            continue
-        packages.append(_lockfile_only_python_package(pkg))
-    return packages
+def _lockfile_python_packages() -> list[RenderedPythonPackage]:
+    """Render third-party Python distributions directly from uv.lock."""
+    return [
+        _lockfile_only_python_package(pkg)
+        for pkg in _lockfile_registry_packages()
+        if pkg["name"] != "nemo-fabric"
+    ]
 
 
 def _python_attribution_packages() -> list[RenderedPythonPackage]:
     """Return Python attribution packages directly from uv.lock artifacts."""
-    lockfile_pkgs = _lockfile_registry_packages()
-    own_name = "nemo-fabric"
-    packages = _lockfile_python_packages(lockfile_pkgs, own_name=own_name)
+    packages = _lockfile_python_packages()
     packages.sort(key=lambda r: (str(r["name"]).lower(), str(r["version"])))
     return packages
 
 
 def _python_license_inventory() -> list[LicenseInventoryEntry]:
     """Return minimal Python dependency license rows directly from uv.lock artifacts."""
-    lockfile_pkgs = _lockfile_registry_packages()
-    own_name = "nemo-fabric"
     return [
-        _rendered_python_package_inventory(pkg) for pkg in _lockfile_python_packages(lockfile_pkgs, own_name=own_name)
+        _rendered_python_package_inventory(pkg) for pkg in _lockfile_python_packages()
     ]
 
 

@@ -131,8 +131,8 @@ export MODEL_API_KEY=unused
 python3 "$QUALIFY/qualify.py" plan \
   --output "$WORK/plan.json" \
   --task "$WORK/tb2/kv-store-grpc" \
-  --mode source --version 0.7.0 \
-  --harbor-version 0.24.1.dev202610250408 \
+  --mode source --version 0.8.0 --bridge sdk \
+  --harbor-version 0.27.0 \
   --model nvidia/nemotron-3-ultra-550b-a55b \
   --base-url http://model-gateway:8000/v1 \
   --trusted-http-host model-gateway \

@@ -10,6 +10,8 @@ adapters in Harbor tasks. Harbor options select the model, harness, skills, MCP
 servers, tool policy, and telemetry; `FabricAgent` translates them into one
 typed `FabricConfig` for the task run.
 
+Install `nemo-fabric[harbor]` to use this import-path bridge with Harbor 0.27.x. Use `fabric_model_base_url` or `fabric_model_config` to set an inference endpoint. The bridge rejects Harbor's generic `base_url` and `reasoning_effort` options and requests to disable web search with `disable_web_search=true`. The `harbor[fabric]` extra selects Harbor's own Fabric integration and has separate compatibility requirements.
+
 Harbor's `skills_dir` is a task-side collection containing `<skill_name>/SKILL.md` directories. The task runner expands its immediate entries into individual NeMo Fabric skills in name order and keeps the configured skills mode: when `config.skills.directories` is set, it appends one `SkillDirectory(skill=...)` entry per task skill; otherwise it appends to `config.skills.paths`. Explicit entries are preserved and paths that resolve to an existing skill entry or path aren't added twice. An empty collection adds no skills. Missing collections and entries without a regular `SKILL.md` file fail before harness execution; skill contents are still validated by the selected adapter. Collection paths are resolved inside the task environment, relative to `fabric_config_base_dir` when not absolute, never through the host filesystem. Use matching NeMo Fabric versions on the host and in the task environment for this transport contract.
 
 Refer to the [Harbor example](../../../../../../../examples/harbor/README.md)
@@ -20,7 +22,7 @@ Relay artifacts.
 
 Use `fabric_model_config` for a complete public [`ModelConfig`](https://github.com/NVIDIA/NeMo-Fabric/blob/main/sdk/python/nemo-fabric-runtime/src/nemo_fabric/models.py), including `max_tokens`, `temperature`, `top_p`, `settings`, and adapter-declared top-level extensions. The selected descriptor determines which fields the adapter supports. Unknown fields and invalid values fail host preflight. This option requires host descriptor metadata from the matching catalog or `fabric_adapter_descriptor`.
 
-For programmatic jobs on Harbor 0.24, set `AgentConfig.kwargs["fabric_model_config"]` to `model.model_dump(mode="json")` and include the selected `fabric_adapter_id` in the same kwargs mapping. That Harbor version can reject job resume when a kwarg retains a typed Pydantic object because its saved defaults differ. Direct `FabricAgent` construction also accepts a `ModelConfig` instance.
+For programmatic jobs, set `AgentConfig.kwargs["fabric_model_config"]` to `model.model_dump(mode="json")` and include the selected `fabric_adapter_id` in the same kwargs mapping. Use JSON values in saved job configs so Harbor can resume them. Direct `FabricAgent` construction also accepts a `ModelConfig` instance.
 
 For example, after installing the matching Pi adapter and harness in your task image, configure an unknown model with Pi's top-level catalog metadata:
 
@@ -79,7 +81,7 @@ The task runner writes normalized evidence before exiting nonzero for failed or 
 
 Lifecycle failures before a normalized result is available produce a separate `runner_error` record. Core host-operation deadlines (`host_timeout`) and adapter lifecycle deadlines reported with canonical code `timeout` retain the lifecycle stage and structured `details`. Runtime deadlines include `owner: "fabric_runtime"`, `timeout_seconds`, and `cause_code: "host_timeout"`. Adapters normalize native execution deadlines at their boundary, with their own owner, limit, and native cause; the bridge does not inspect harness IDs, native error-code lists, or diagnostic text.
 
-Only canonical `timeout` failures at stage `invoke` raise Harbor's `AgentTimeoutError` and remain eligible for verification. Startup and shutdown deadlines, ordinary runtime failures, and configuration errors raise `RuntimeError` and skip verification. Equivalent runtime and adapter invocation deadlines use the same policy. The verifier still owns the reward.
+Only canonical `timeout` failures at stage `invoke` raise Harbor's `AgentTimeoutError` and remain eligible for verification. Startup and shutdown deadlines, ordinary runtime failures, and configuration errors raise `RuntimeRequestError` (a `RuntimeError` subclass) and skip verification under Harbor’s default error policy. Equivalent runtime and adapter invocation deadlines use the same policy. The verifier still owns the reward.
 
 Harbor versions with [phase timeout ownership](https://github.com/harbor-framework/harbor/pull/3376) preserve the inner exception and its actual deadline. Older Harbor versions catch all nested `TimeoutError` subclasses and can still overwrite the trial exception message with their outer budget, even when that budget did not expire. The downloaded NeMo Fabric evidence retains the original deadline and cause in either case; this NeMo Fabric change alone does not fix Harbor's phase ownership.
 

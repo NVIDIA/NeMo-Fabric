@@ -135,7 +135,7 @@ harness, install `nemo-fabric` and the bare adapter package together.
 
 #### Harbor Integration
 
-Install the Harbor integration with the `harbor` extra:
+Install the `harbor` extra to use the `nemo_fabric.integrations.harbor:FabricAgent` bridge with Harbor 0.27.x on Python 3.12 or later:
 
 ```bash
 pip install "nemo-fabric[harbor]"

@@ -126,7 +126,7 @@ async def test_cancellation_takes_precedence_over_error_classification(bridge):
     }
     with pytest.raises(RuntimeError, match="status: cancelled") as caught:
         await agent.run("test", environment, AgentContext())
-    assert type(caught.value) is RuntimeError
+    assert type(caught.value).__name__ == "RuntimeRequestError"
 
 
 @pytest.mark.parametrize("external_cancellation", [False, True])
@@ -234,7 +234,7 @@ async def test_invocation_cancellation_is_not_harbor_job_cancellation(
     assert result.stats.n_completed_trials == 2
     assert result.stats.n_errored_trials == 1
     assert result.stats.n_cancelled_trials == 0
-    assert cancelled.result.exception_info.exception_type == "RuntimeError"
+    assert cancelled.result.exception_info.exception_type == "RuntimeRequestError"
     assert cancelled.result.agent_result.metadata["fabric"]["status"] == "cancelled"
     assert healthy.result.exception_info is None
     healthy.run.assert_awaited_once()
@@ -378,7 +378,9 @@ async def test_bridge_classifies_only_canonical_deadline(bridge, code, is_timeou
     from harbor.models.agent.context import AgentContext
     from harbor.trial.errors import AgentTimeoutError
 
-    exception = AgentTimeoutError if is_timeout else RuntimeError
+    from nemo_fabric.integrations.harbor.fabric_agent import RuntimeRequestError
+
+    exception = AgentTimeoutError if is_timeout else RuntimeRequestError
     agent, environment, document = bridge
     document["status"] = "failed"
     document["error"] = {
@@ -539,7 +541,9 @@ async def test_bridge_deadline_policy_preserves_owner_and_cause(bridge, stage):
         },
     }
     context = AgentContext()
-    expected = AgentTimeoutError if stage == "invoke" else RuntimeError
+    from nemo_fabric.integrations.harbor.fabric_agent import RuntimeRequestError
+
+    expected = AgentTimeoutError if stage == "invoke" else RuntimeRequestError
     with pytest.raises(expected) as caught:
         async with asyncio.timeout(1200):
             await agent.run("test", environment, context)
@@ -588,12 +592,23 @@ async def test_deadline_verifier_policy_and_cleanup(
     trial = MagicMock(spec=SingleStepTrial)
     trial.result = MagicMock(spec=TrialResult)
     trial.result.agent_result = AgentContext()
+    trial.result.exception_info = None
+    trial.config = MagicMock()
+    trial.paths = MagicMock()
+    trial.config.verifier.disable = False
+    trial.config.override_error_policy = {}
     trial.task = MagicMock(spec=Task)
     trial.task.config = TaskConfig()
     trial.task.instruction = "test"
     trial._load_trajectory = None
     trial._agent_timeout_sec = 1200
+    trial._verifier_timeout_sec = 60
+    trial._now.return_value = datetime.now(timezone.utc)
     trial._run_agent.side_effect = partial(SingleStepTrial._run_agent, trial)
+    trial._record_exception.side_effect = partial(
+        SingleStepTrial._record_exception, trial
+    )
+    trial._run_verifier.side_effect = partial(SingleStepTrial._run_verifier, trial)
 
     # Model Harbor's ownership-preserving phase contract. Its upstream fix
     # is tracked separately in harbor-framework/harbor#3376.
@@ -602,19 +617,17 @@ async def test_deadline_verifier_policy_and_cleanup(
             await agent.run("test", environment, kwargs["target"].agent_result)
 
     trial._run_agent_phase.side_effect = phase
-    if verifier_calls:
-        await SingleStepTrial._run(trial)
-    else:
-        with pytest.raises(RuntimeError):
-            await SingleStepTrial._run(trial)
-    assert trial._run_verifier.await_count == verifier_calls
+    await SingleStepTrial._run(trial)
+    assert trial._run_shared_verifier.await_count == verifier_calls
     trial._sync_agent_output.assert_awaited_once()
-    if verifier_calls:
-        failure = trial._record_exception.call_args.args[0]
-        assert "300 seconds" in str(failure)
-        assert "1200" not in str(failure)
-    else:
-        trial._record_exception.assert_not_called()
+    trial._stop_agent_environment.assert_awaited_once()
+    failure = trial.result.exception_info
+    assert failure.exception_type == (
+        "AgentTimeoutError" if verifier_calls else "RuntimeRequestError"
+    )
+    assert failure.policy.has_valid_reward is bool(verifier_calls)
+    assert "300 seconds" in failure.exception_message
+    assert "1200" not in failure.exception_message
 
 
 @pytest.mark.parametrize("stage", ["start", "invoke"])

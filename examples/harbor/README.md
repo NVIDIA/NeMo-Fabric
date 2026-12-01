@@ -152,10 +152,12 @@ named Harbor input and its resulting evidence remains attributable.
 
 Run every command from the repository root on an x86_64 Linux host with Python
 3.12, `uv`, Docker, and the Docker Compose plugin. Create the host environment
-and verify the relevant entry points:
+in a dedicated environment and verify the relevant entry points. Harbor 0.27 requires MCP 2, while the repository's harness tests and LangGraph example use MCP 1:
 
 ```bash
 cd "$(git rev-parse --show-toplevel)"
+export UV_PROJECT_ENVIRONMENT="$PWD/.venv-harbor"
+export UV_NO_DEFAULT_GROUPS=true
 uv sync --python 3.12 --extra harbor
 uv run --extra harbor harbor --version
 uv run --extra harbor python -c \
@@ -164,7 +166,7 @@ docker version
 docker compose version
 ```
 
-The Harbor command must report 0.24.x, and the Python command must print
+The Harbor command must report 0.27.x, and the Python command must print
 `nemo_fabric.integrations.harbor.fabric_agent:FabricAgent`.
 
 ### Docker Installed with Snap

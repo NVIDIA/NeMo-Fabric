@@ -124,10 +124,14 @@ package = [
 ]
 
 test = [
-  "nemo-fabric-adapter-catalog",
-  "fastapi~=0.138",
+  { include-group = "test-common" },
   "mcp>=1.28.1,<2.0",
   "mcp-server-time~=2026.7",
+]
+
+test-common = [
+  "nemo-fabric-adapter-catalog",
+  "fastapi~=0.138",
   "pkginfo~=1.12",
   "pytest>=8",
   "pytest-asyncio>=0.26",
@@ -142,6 +146,11 @@ test = [
 [tool.uv]
 package = false
 default-groups = ["adapters", "collector", "dev", "test"]
+# Harbor 0.27 requires MCP 2, while the harness test and example environments use MCP 1.
+conflicts = [
+  [{ extra = "harbor" }, { group = "test" }],
+  [{ extra = "harbor" }, { group = "langgraph-example" }],
+]
 
 [tool.uv.sources]
 nemo-fabric-evidence = { path = "sdk/python/nemo-fabric-evidence", editable = true }
