@@ -176,19 +176,19 @@ while clearing unrelated parent-process secrets.
 ### Explicit skill discovery
 
 Set `harness.settings.skill_discovery: explicit` for a controlled skill
-inventory. Pass the allowed directories via Fabric's `skills.paths` or the
+inventory. Pass the allowed directories via NeMo Fabric's `skills.paths` or the
 Harbor task's skills directory. An explicit run without skill paths must have
 an empty inventory.
 
 Explicit runs require an API key via the selected model's `api_key_env` and
-use a private Codex home. Fabric disables bundled and plugin discovery and
+use a private Codex home. NeMo Fabric disables bundled and plugin discovery and
 turns off the additional executor and orchestrator skill sources. It disables
 ambient skills detected at startup through Codex's per-path configuration,
-then verifies that exactly the requested skill files are enabled. Fabric
+then verifies that exactly the requested skill files are enabled. NeMo Fabric
 rejects `config_overrides` in this mode so the discovery check and the thread
 cannot use different overrides.
 
-Fabric checks the inventory again before each invocation. A mismatch stops
+NeMo Fabric checks the inventory again before each invocation. A mismatch stops
 that invocation before calling the model. Read `output.skills.loaded` for the
 verified names and origins. An empty array represents a verified empty
 inventory. This is a discovery policy. Codex's sandbox controls filesystem

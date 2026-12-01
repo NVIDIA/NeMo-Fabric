@@ -2175,6 +2175,39 @@ def test_timeout_interrupts_native_turn_and_closes_sdk(
     assert client.closed is True
 
 
+@pytest.mark.parametrize("deadline_expires", [True, False])
+async def test_inventory_timeout_blocks_turn_and_reuse(
+    codex_payload, mock_codex, deadline_expires
+):
+    runtime = adapter.CodexRuntime()
+    await runtime.start(lifecycle_start_payload(codex_payload))
+    client = mock_codex.instances[0]
+    runtime._allowed_skill_files = frozenset()
+
+    async def time_out(method, params, *, response_model):
+        assert method == "skills/list"
+        if deadline_expires:
+            await asyncio.sleep(60)
+        raise TimeoutError("SDK request timed out")
+
+    mock_codex.skill_request.side_effect = time_out
+    codex_payload["runtime_context"]["deadline_millis"] = int(
+        (time.time() + (0.05 if deadline_expires else 60)) * 1000
+    )
+    try:
+        first = result_view(await runtime.invoke(*lifecycle_invocation(codex_payload)))
+        second = result_view(await runtime.invoke(*lifecycle_invocation(codex_payload)))
+        assert first["error"]["code"] == (
+            "timeout" if deadline_expires else "codex_timed_out"
+        )
+        assert "skills" not in first
+        assert second["error"]["code"] == "codex_runtime_unavailable"
+        client.thread.turn.assert_not_awaited()
+    finally:
+        await runtime.stop()
+    assert client.closed is True
+
+
 @pytest.mark.usefixtures("mock_codex")
 def test_adapter_rejects_structured_input(codex_payload):
     codex_payload["request"]["input"] = {

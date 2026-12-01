@@ -440,6 +440,8 @@ async def _skill_inventory(
             if rejected:
                 skills = await enabled()
         paths = [Path(skill.path.root).resolve() for skill in skills]
+    except TimeoutError:
+        raise
     except (CodexError, ValueError, OSError) as error:
         raise AdapterConfigError(
             "codex_skill_inventory_unverified",
@@ -1883,12 +1885,24 @@ class CodexRuntime:
                 )
                 self._mcp_authentication_checked = True
             if self._allowed_skill_files is not None:
-                async with asyncio.timeout_at(invocation_deadline):
-                    self._loaded_skills = await _skill_inventory(
-                        self._client,
-                        resolve_cwd(context, base_dir),
-                        self._allowed_skill_files,
+                deadline = asyncio.timeout_at(invocation_deadline)
+                try:
+                    async with deadline:
+                        self._loaded_skills = await _skill_inventory(
+                            self._client,
+                            resolve_cwd(context, base_dir),
+                            self._allowed_skill_files,
+                        )
+                except TimeoutError as error:
+                    self._unusable = True
+                    output = (
+                        _failure("timeout", "Codex invocation timed out")
+                        if deadline.expired()
+                        else sdk_failure(error)
                     )
+                    if self._relay is not None:
+                        output = _relay_output(output, self._relay)
+                    return self._run_result(output, self._usage_totals)
             relay = self._relay
             atif_before = (
                 relay_artifacts.snapshot_atif_files(relay.plugin_config)
