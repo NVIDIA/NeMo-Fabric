@@ -58,6 +58,17 @@ Workflow selection preserves the existing skill, MCP, environment, and lifecycle
 contracts. Capability admission is a metadata claim; verify task execution,
 accounting, and any requested skill/MCP behavior separately.
 
+## Relay Export
+
+The Fabric SDK bridge accepts `fabric_relay_export` with `fabric_telemetry=relay`. For example, add these Harbor agent arguments to omit raw observed events and per-step model requests from ATIF and disable the separate ATOF JSONL file:
+
+```bash
+--ak fabric_telemetry=relay \
+--ak 'fabric_relay_export={"atif":{"include_observed_events":false,"include_llm_requests":false},"atof":{"enabled":false}}'
+```
+
+Each switch is independent. Unset ATIF switches use Relay's defaults, and the bridge enables ATOF by default. The ATIF switches require Relay 0.11.0 or later in the task environment. The bridge continues to validate and publish the finalized ATIF as `agent/trajectory.json`. Use the export sections required by your verifier if it reads raw events or model request bodies. Native Harbor needs corresponding support in its installed agent.
+
 ## Failure Evidence
 
 Raised lifecycle failures retain an optional versioned `evidence` object beside `runner_error`. It records only obtained identities, cleanup events, selected software evidence, validated persisted stats and artifact references. Each dimension has explicit coverage; missing usage and cost remain unknown, and absent samples are not reconstructed. A result obtained before a later publication failure is retained as `partial_result`, without changing the failure into a successful run. Partial usage remains evidence and does not populate Harbor's final accounting totals.

@@ -64,6 +64,11 @@ methods that edit the typed config in place and return it:
 - `add_skill_path(path)` / `remove_skill_path(path)` (edit `paths`; `add_skill_path` raises `ValueError` when `directories` is set)
 - `add_mcp_server(name, *, transport, url, args, env, authentication, custom_headers, exposure, allowed_tools, blocked_tools, ...)` / `remove_mcp_server(name)`
 - `enable_relay(...)` for NVIDIA NeMo Relay observability in the `relay` block
+  Pass `RelayObservabilityConfig(atif=RelayAtifConfig(...), atof=RelayAtofConfig(...))`
+  to set exporter policy. With Relay 0.11 or later, the optional ATIF flags
+  `include_observed_events` and `include_llm_requests` independently control
+  raw observed events and per-step request payloads. Omit either flag to use
+  Relay's default. Set `RelayAtofConfig(enabled=False)` to disable raw ATOF export.
 - `ToolsConfig(enabled=..., blocked=...)` for tool policy
 - `add_tool_definition(name, kind=..., ref=..., settings=...)` / `remove_tool_definition(name)`
 - `block_tools(...)` for additive deny policy

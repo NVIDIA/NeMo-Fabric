@@ -1027,11 +1027,16 @@ def prepare_codex_relay(
                 "runtime_context": context.to_mapping(),
             }
         )
+        contract.validate_atif_options(plugin_config)
         config_path, plugin_config_path = common_utils.write_relay_configs(
             # Codex execution remains SDK-owned; Relay runs only as a gateway.
             relay_config=http_config,
             plugin_config=plugin_config,
         )
+    except relay_gateway.RelayAtifOptionsUnsupported as error:
+        raise AdapterRelayError(
+            "codex_relay_atif_options_unsupported", str(error)
+        ) from error
     except RelayHttpModelError as error:
         raise AdapterRelayError(
             "codex_relay_invalid_http_model_hosts", str(error)

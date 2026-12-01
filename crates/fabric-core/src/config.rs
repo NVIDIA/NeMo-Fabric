@@ -2176,6 +2176,12 @@ pub struct RelayAtifConfig {
     /// Whether ATIF export is enabled.
     #[serde(default)]
     pub enabled: bool,
+    /// Include raw observed events in the ATIF extension (Relay 0.11+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_observed_events: Option<bool>,
+    /// Include model request payloads in ATIF steps (Relay 0.11+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_llm_requests: Option<bool>,
     /// Agent name written into ATIF.
     #[serde(default = "default_relay_atif_agent_name")]
     pub agent_name: String,
@@ -2209,6 +2215,8 @@ impl Default for RelayAtifConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            include_observed_events: None,
+            include_llm_requests: None,
             agent_name: default_relay_atif_agent_name(),
             agent_version: None,
             model_name: None,
@@ -6515,6 +6523,53 @@ mod tests {
             value["opentelemetry"]["endpoints"][0]["service_name"],
             "unknown_service"
         );
+    }
+
+    #[test]
+    fn relay_plugin_config_keeps_explicit_atif_options_and_omits_unset_options() {
+        let mut config = config_with_model("nvidia.fabric.hermes", "nvidia");
+        config.telemetry = Some(
+            serde_json::from_value(serde_json::json!({
+                "providers": {"relay": {}}
+            }))
+            .expect("Relay telemetry config"),
+        );
+
+        for (atif, expected_observed, expected_requests) in [
+            (serde_json::json!({"enabled": true}), None, None),
+            (
+                serde_json::json!({
+                    "enabled": true,
+                    "include_observed_events": false,
+                    "include_llm_requests": true
+                }),
+                Some(false),
+                Some(true),
+            ),
+        ] {
+            config.relay = Some(
+                serde_json::from_value(serde_json::json!({
+                    "observability": {"atif": atif, "atof": {"enabled": false}}
+                }))
+                .expect("Relay observability config"),
+            );
+            let telemetry = resolve_telemetry_plan(&config, None)
+                .expect("resolved telemetry")
+                .expect("telemetry plan");
+            let relay_config = telemetry.relay_config.expect("Relay plugin config");
+            let observability = &relay_config["components"][0]["config"];
+
+            assert_eq!(observability["atif"]["enabled"], true);
+            assert_eq!(
+                observability["atif"]["include_observed_events"].as_bool(),
+                expected_observed,
+            );
+            assert_eq!(
+                observability["atif"]["include_llm_requests"].as_bool(),
+                expected_requests,
+            );
+            assert_eq!(observability["atof"]["enabled"], false);
+        }
     }
 
     #[test]

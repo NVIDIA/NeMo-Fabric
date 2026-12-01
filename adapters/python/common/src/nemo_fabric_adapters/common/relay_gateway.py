@@ -28,6 +28,10 @@ RELAY_STOP_TIMEOUT_SECONDS = 5.0
 RELAY_VERSION_TIMEOUT_SECONDS = 5.0
 
 
+class RelayAtifOptionsUnsupported(ValueError):
+    """The selected Relay CLI cannot apply ATIF field overrides."""
+
+
 class RelayGatewayError(RuntimeError):
     """NeMo Relay gateway lifecycle failure."""
 
@@ -50,6 +54,32 @@ class RelayCliContract:
     """Versioned external Relay CLI contract consumed by Fabric adapters."""
 
     version: tuple[int, int, int]
+
+    def validate_atif_options(self, plugin_config: dict[str, Any]) -> None:
+        """Prevent older exporters from ignoring explicit ATIF field choices."""
+        if self.version >= (0, 11, 0):
+            return
+        for component in plugin_config.get("components") or []:
+            if (
+                not isinstance(component, dict)
+                or component.get("kind") != "observability"
+                or component.get("enabled") is False
+            ):
+                continue
+            atif = component.get("config", {}).get("atif") or {}
+            if (
+                isinstance(atif, dict)
+                and atif.get("enabled")
+                and any(
+                    atif.get(field) is not None
+                    for field in ("include_observed_events", "include_llm_requests")
+                )
+            ):
+                installed = ".".join(map(str, self.version))
+                raise RelayAtifOptionsUnsupported(
+                    "ATIF include_observed_events and include_llm_requests require "
+                    f"NeMo Relay CLI >=0.11.0; the selected CLI is {installed}"
+                )
 
 
 def resolve_relay_command(base_dir: Path, value: str | Path) -> Path:

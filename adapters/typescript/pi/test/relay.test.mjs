@@ -1229,6 +1229,22 @@ test("maps Relay setup failures to stable Pi adapter errors", async () => {
           return { version: [0, 10, 0] };
         },
         async loadPluginConfig() {
+          return observability({ atif: { enabled: true, include_llm_requests: false } });
+        },
+      }).start(input, model),
+      (error) =>
+        error.code === "pi_relay_atif_options_unsupported" &&
+        error.message.includes("selected CLI is 0.10.0"),
+    );
+    await assert.rejects(
+      new PiRelayFactory({
+        async resolveCommand() {
+          return "/opt/bin/nemo-relay";
+        },
+        async checkContract() {
+          return { version: [0, 10, 0] };
+        },
+        async loadPluginConfig() {
           throw new Error("unsupported NeMo Relay observability config version 2; expected version 4");
         },
       }).start(input, model),

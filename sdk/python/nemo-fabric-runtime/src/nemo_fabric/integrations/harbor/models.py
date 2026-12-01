@@ -16,12 +16,39 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import JsonValue
+from pydantic import StrictBool
 from pydantic import field_validator
 from pydantic import model_validator
 
 from nemo_fabric import FabricError
 from nemo_fabric import FabricConfig
 from nemo_fabric import RunRequest
+
+
+class HarborAtifExportOptions(BaseModel):
+    """Override optional sections in a finalized Relay trajectory."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    include_observed_events: StrictBool | None = None
+    include_llm_requests: StrictBool | None = None
+
+
+class HarborAtofExportOptions(BaseModel):
+    """Override raw Relay event export."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: StrictBool | None = None
+
+
+class HarborRelayExportOptions(BaseModel):
+    """Supported overrides for Harbor's Relay telemetry preset."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    atif: HarborAtifExportOptions = Field(default_factory=HarborAtifExportOptions)
+    atof: HarborAtofExportOptions = Field(default_factory=HarborAtofExportOptions)
 
 
 class HarborMcpServer(BaseModel):

@@ -71,6 +71,33 @@ def test_relay_cli_contract_selects_compatible_contract(
     ) == relay_gateway.RelayCliContract(version=expected_version)
 
 
+@pytest.mark.parametrize("field", ["include_observed_events", "include_llm_requests"])
+@pytest.mark.parametrize("value", [False, True])
+def test_atif_field_override_requires_newer_cli(field, value):
+    legacy = relay_gateway.RelayCliContract(version=(0, 10, 2))
+    current = relay_gateway.RelayCliContract(version=(0, 11, 0))
+    atif = {"enabled": True}
+    plugin_config = {
+        "components": [
+            {
+                "kind": "observability",
+                "config": {"atif": atif, "atof": {"enabled": False}},
+            }
+        ]
+    }
+
+    legacy.validate_atif_options(plugin_config)
+    atif[field] = value
+    with pytest.raises(
+        relay_gateway.RelayAtifOptionsUnsupported, match=r"selected CLI is 0\.10\.2"
+    ):
+        legacy.validate_atif_options(plugin_config)
+    current.validate_atif_options(plugin_config)
+
+    atif["enabled"] = False
+    legacy.validate_atif_options(plugin_config)
+
+
 @pytest.mark.parametrize(
     "output",
     [

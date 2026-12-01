@@ -76,6 +76,21 @@ function relayModelName(input: AdapterStartInput): string {
   return selected?.model || "unknown";
 }
 
+export function hasRelayAtifOverrides(pluginConfig: RelayPluginConfig): boolean {
+  return components(pluginConfig).some((component) => {
+    if (!isRecord(component) || component.kind !== "observability" || component.enabled === false) {
+      return false;
+    }
+    const config = component.config;
+    const atif = isRecord(config) ? config.atif : undefined;
+    return (
+      isRecord(atif) &&
+      atif.enabled === true &&
+      (typeof atif.include_observed_events === "boolean" || typeof atif.include_llm_requests === "boolean")
+    );
+  });
+}
+
 export function validateRelayObservability(pluginConfig: RelayPluginConfig): void {
   for (const component of components(pluginConfig)) {
     if (!isRecord(component) || component.enabled === false) {
