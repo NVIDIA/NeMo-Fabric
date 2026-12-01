@@ -56,12 +56,14 @@
       "zod": "4.6.7"
     },
     "@parcel/watcher": "2.6.0",
-    "cross-spawn": "7.0.6",
+    "cross-spawn": "7.1.0",
     "debug": "4.4.3",
     "fast-uri": "3.1.9",
     "@earendil-works/pi-coding-agent@1.0.3": {
       "undici": "8.12.3"
-    }
+    },
+    "ws": "8.23.0",
+    "tar": "7.5.21"
   },
   "engines": {
     "node": ">=22.19.0"
