@@ -173,6 +173,30 @@ Codex state variables, the selected model's `api_key_env`, explicit
 `environment.env` values, and variables named by `environment.env_names`
 while clearing unrelated parent-process secrets.
 
+### Explicit skill discovery
+
+Set `harness.settings.skill_discovery: explicit` for a controlled skill
+inventory. Pass the allowed directories via Fabric's `skills.paths` or the
+Harbor task's skills directory. An explicit run without skill paths must have
+an empty inventory.
+
+Explicit runs require an API key via the selected model's `api_key_env` and
+use a private Codex home. Fabric disables bundled and plugin discovery and
+turns off the additional executor and orchestrator skill sources. It disables
+ambient skills detected at startup through Codex's per-path configuration,
+then verifies that exactly the requested skill files are enabled. Fabric
+rejects `config_overrides` in this mode so the discovery check and the thread
+cannot use different overrides.
+
+Fabric checks the inventory again before each invocation. A mismatch stops
+that invocation before calling the model. Read `output.skills.loaded` for the
+verified names and origins. An empty array represents a verified empty
+inventory. This is a discovery policy. Codex's sandbox controls filesystem
+access separately.
+
+For Harbor, pass `{"skill_discovery": "explicit"}` as
+`fabric_harness_settings`. Use a fresh runtime per evaluation arm.
+
 ## Relay Integration
 
 Relay requires a NeMo Relay CLI in the `>=0.9,<0.12` range on `PATH`. The
