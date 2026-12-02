@@ -17,7 +17,7 @@
 // first retires the terminal interface a runtime that ended without stop left.
 
 import { execFile } from "node:child_process";
-import { access, chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -43,8 +43,6 @@ const TERMINAL_LAUNCH_HELPER = fileURLToPath(new URL("./terminal-launch.js", imp
 
 /** How long `stop` waits after SIGTERM before it sends SIGKILL to open terminal UIs, as the Hermes adapter does. */
 const TERMINAL_STOP_GRACE_MS = 5_000;
-/** A registration whose heartbeat is older than this belongs to a terminal UI that no longer runs. */
-const TERMINAL_HEARTBEAT_STALE_MS = 3_000;
 const TERMINAL_HEARTBEAT_MS = 500;
 /** How long a terminal UI waits for its orderly shutdown before it sends itself SIGTERM. */
 const TERMINAL_SELF_TERMINATE_MS = 2_000;
@@ -560,12 +558,12 @@ export async function processIdentity(pid: number): Promise<string | undefined> 
 }
 
 /**
- * Registered terminal UIs that still run. A current heartbeat means the registration's
- * process runs. A stale one, as from a suspended terminal UI, counts while the identity
- * the terminal UI recorded matches the process under its PID; a mismatch means another
- * process reuses the PID. A stale registration whose identity can't be compared is not
- * signalled, since that could hit an unrelated process, but stop warns about it: the
- * terminal UI closes itself when it resumes and finds the attachment file gone.
+ * Registered terminal UIs that still run, decided by process identity alone. A
+ * registration counts while the identity the terminal UI recorded matches the process
+ * under its PID, whatever its heartbeat says (a suspended terminal UI stops heartbeating);
+ * a mismatch means another process reuses the PID. A registration whose identity can't
+ * be read or compared is unverified: it isn't signalled, since that could hit an
+ * unrelated process, and it is kept for a retried stop to verify.
  */
 async function liveTerminals(clients: string): Promise<{ live: RegisteredTerminal[]; unverified: number[] }> {
   let entries: string[];
@@ -589,10 +587,8 @@ async function liveTerminals(clients: string): Promise<{ live: RegisteredTermina
       continue;
     }
     let recorded: string;
-    let mtimeMs: number;
     try {
       recorded = (await readFile(path, "utf8")).trim();
-      mtimeMs = (await stat(path)).mtimeMs;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; // That terminal UI exited.
       // Unreadable while its PID lives: keep it for a retry, don't signal it.
@@ -607,15 +603,9 @@ async function liveTerminals(clients: string): Promise<{ live: RegisteredTermina
       else await rm(path, { force: true });
       continue;
     }
-    // A heartbeat from the future (clock skew on a shared volume) is not current.
-    const age = Date.now() - mtimeMs;
-    if (age >= -TERMINAL_HEARTBEAT_MS && age < TERMINAL_HEARTBEAT_STALE_MS) {
-      // Unverifiable but heartbeating within the stale limit: this terminal UI.
-      live.push({ pid, identity: recorded });
-      continue;
-    }
-    // Unverifiable and stale: don't signal what could be another process, and keep the
-    // registration so a retried stop can verify it.
+    // Unverifiable, fresh heartbeat or not (its PID may have been reused since): don't
+    // signal what could be another process, and keep the registration so a retried stop
+    // can verify it.
     unverified.push(pid);
   }
   return { live, unverified };

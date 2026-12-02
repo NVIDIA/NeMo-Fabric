@@ -885,7 +885,7 @@ test("stop sends SIGTERM to open terminal UIs at once", { skip, timeout: 60_000 
   let terminal;
   try {
     session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
-    terminal = await fakeTerminal(clients, { ignoreSigterm: false });
+    terminal = await fakeTerminal(clients, { ignoreSigterm: false, recordStart: true });
 
     const started = Date.now();
     await session.stop();
@@ -911,7 +911,7 @@ test("stop kills an open terminal UI's process group five seconds after SIGTERM"
   let terminal;
   try {
     session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
-    terminal = await fakeTerminal(clients, { ignoreSigterm: true });
+    terminal = await fakeTerminal(clients, { ignoreSigterm: true, recordStart: true });
     assert.ok(running(terminal.tool));
 
     const started = Date.now();
