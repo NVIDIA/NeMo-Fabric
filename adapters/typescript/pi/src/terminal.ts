@@ -488,10 +488,14 @@ async function closeTerminals(clients: string): Promise<void> {
   // The attachment file is already gone. A terminal UI registers before it checks that file,
   // so any terminal UI that saw it published is registered now; any other closes itself.
   const { live, unverified } = await liveTerminals(clients);
-  await stopTerminals(live, TERMINAL_STOP_GRACE_MS);
+  // A terminal UI whose identity can't be read when it is signalled isn't signalled either.
+  const unsignalled = await stopTerminals(live, TERMINAL_STOP_GRACE_MS);
+  unverified.push(...unsignalled);
   if (unverified.length > 0) {
     // Keep these registrations for a retry; remove the ones just closed.
-    for (const terminal of live) await rm(join(clients, String(terminal.pid)), { force: true });
+    for (const terminal of live) {
+      if (!unsignalled.includes(terminal.pid)) await rm(join(clients, String(terminal.pid)), { force: true });
+    }
     throw new LifecycleError(
       "pi_interface_cleanup_incomplete",
       "A Pi terminal UI's registration or process couldn't be verified, so it wasn't signalled",
@@ -507,9 +511,12 @@ interface RegisteredTerminal {
   identity: string;
 }
 
-/** SIGTERM each terminal UI's process group, then SIGKILL the groups after the grace period. */
-async function stopTerminals(terminals: readonly RegisteredTerminal[], graceMs: number): Promise<void> {
-  if (terminals.length === 0) return;
+/**
+ * SIGTERM each terminal UI's process group, then SIGKILL the groups after the grace period.
+ * Returns the PIDs left unsignalled at the end because their identity couldn't be read.
+ */
+async function stopTerminals(terminals: readonly RegisteredTerminal[], graceMs: number): Promise<number[]> {
+  if (terminals.length === 0) return [];
   await signal(terminals, "SIGTERM");
   const exited = new Set<number>();
   const deadline = Date.now() + graceMs;
@@ -520,8 +527,10 @@ async function stopTerminals(terminals: readonly RegisteredTerminal[], graceMs: 
   }
   // The group too: processes the terminal UI's tools started can outlive it. A terminal UI
   // seen to exit gets no signal of its own, since its PID may now belong to another process.
-  await signal(terminals.filter(({ pid }) => !exited.has(pid)), "SIGKILL");
-  await signal(terminals.filter(({ pid }) => exited.has(pid)), "SIGKILL", { groupOnly: true });
+  return [
+    ...await signal(terminals.filter(({ pid }) => !exited.has(pid)), "SIGKILL"),
+    ...await signal(terminals.filter(({ pid }) => exited.has(pid)), "SIGKILL", { groupOnly: true }),
+  ];
 }
 
 function sleep(ms: number): Promise<void> {
@@ -655,7 +664,8 @@ function alive(pid: number): boolean {
  * own group has none under its PID (ESRCH).
  */
 async function signal(terminals: readonly RegisteredTerminal[], name: NodeJS.Signals,
-  options: { groupOnly?: boolean } = {}): Promise<void> {
+  options: { groupOnly?: boolean } = {}): Promise<number[]> {
+  const unreadable: number[] = [];
   for (const { pid, identity } of terminals) {
     // The PID is verified before any signal. While it runs, it must still be this terminal
     // UI; if another process now holds it, the kernel reused it, which it does only once no
@@ -663,7 +673,15 @@ async function signal(terminals: readonly RegisteredTerminal[], name: NodeJS.Sig
     // nothing. If no process holds it, a group signal reaches only this terminal UI's own
     // remaining group, such as its tools' processes.
     const running = alive(pid);
-    if (running && await processIdentity(pid) !== identity) continue;
+    if (running) {
+      const current = await processIdentity(pid);
+      if (current === undefined) {
+        // Can't tell whether it is still this terminal UI: don't signal, report it.
+        unreadable.push(pid);
+        continue;
+      }
+      if (current !== identity) continue;
+    }
     try {
       process.kill(-pid, name);
       continue;
@@ -678,6 +696,7 @@ async function signal(terminals: readonly RegisteredTerminal[], name: NodeJS.Sig
       // It has exited.
     }
   }
+  return unreadable;
 }
 
 /**
