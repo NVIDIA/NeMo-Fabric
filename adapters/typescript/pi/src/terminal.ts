@@ -158,6 +158,13 @@ import { join } from "node:path";
 const DESCRIPTOR = ${JSON.stringify(descriptor)};
 const CLIENTS = ${JSON.stringify(clients)};
 const RUNTIME_ID = ${JSON.stringify(runtimeId)};
+const ENTRY = join(CLIENTS, String(process.pid));
+
+// Pi reruns extension factories when a person switches sessions (/new, /resume,
+// /fork), so one process-wide heartbeat serves every session, and it holds only
+// the current session's context.
+const STATE = Symbol.for("nemo-fabric.pi.terminal-supervisor");
+const supervisor = (globalThis[STATE] ??= { context: undefined, stopping: false, timer: undefined });
 
 function published() {
   try {
@@ -167,31 +174,42 @@ function published() {
   }
 }
 
-export default function (pi) {
-  const entry = join(CLIENTS, String(process.pid));
-  let context;
-  let stopping = false;
-  const beat = () => {
-    if (stopping) return;
-    if (!published()) {
-      stopping = true;
-      clearInterval(timer);
-      context?.ui?.notify?.("The NeMo Fabric runtime stopped; closing Pi.", "warning");
-      // The terminal UI acts on shutdown() at once; other modes defer it until a
-      // command finishes, so fall back to SIGTERM, which Pi also handles in order.
-      setTimeout(() => process.kill(process.pid, "SIGTERM"), ${TERMINAL_SELF_TERMINATE_MS});
-      context?.shutdown();
-      return;
+function beat() {
+  if (supervisor.stopping) return;
+  if (!published()) {
+    supervisor.stopping = true;
+    clearInterval(supervisor.timer);
+    // The terminal UI acts on shutdown() at once; other modes defer it until a
+    // command finishes, so fall back to SIGTERM, which Pi also handles in order.
+    setTimeout(() => process.kill(process.pid, "SIGTERM"), ${TERMINAL_SELF_TERMINATE_MS});
+    try {
+      supervisor.context?.ui?.notify?.("The NeMo Fabric runtime stopped; closing Pi.", "warning");
+      supervisor.context?.shutdown();
+    } catch {
+      // A context Pi has already torn down; the SIGTERM above still closes Pi.
     }
+    return;
+  }
+  try {
     mkdirSync(CLIENTS, { recursive: true, mode: 0o700 });
-    writeFileSync(entry, "", { mode: 0o600 });
-  };
-  const timer = setInterval(beat, ${TERMINAL_HEARTBEAT_MS});
-  timer.unref?.();
-  process.once("exit", () => rmSync(entry, { force: true }));
+    writeFileSync(ENTRY, "", { mode: 0o600 });
+  } catch {
+    // Retried on the next heartbeat; the runtime may be withdrawing the interface.
+  }
+}
+
+export default function (pi) {
+  if (supervisor.timer === undefined) {
+    supervisor.timer = setInterval(beat, ${TERMINAL_HEARTBEAT_MS});
+    supervisor.timer.unref?.();
+    process.once("exit", () => rmSync(ENTRY, { force: true }));
+  }
   pi.on("session_start", (_event, ctx) => {
-    context = ctx;
+    supervisor.context = ctx;
     beat();
+  });
+  pi.on("session_shutdown", () => {
+    supervisor.context = undefined;
   });
 }
 `;
@@ -531,9 +549,17 @@ class PiTerminalInterface implements PiSessionFactory {
           "The Pi session did not report the configuration its terminal UI needs",
         );
       }
-      interfaceHandle = await PiTerminal.prepare(handle.configuration, runtimeDirectory(input),
-        input.runtimeContext.runtime_id, process.execPath, await resolvePiCli(), handle.relay);
-      await interfaceHandle.publish();
+      const cli = await resolvePiCli();
+      try {
+        interfaceHandle = await PiTerminal.prepare(handle.configuration, handle.configuration.runtimeDir,
+          input.runtimeContext.runtime_id, process.execPath, cli, handle.relay);
+        await interfaceHandle.publish();
+      } catch (error) {
+        if (error instanceof LifecycleError) throw error;
+        throw new LifecycleError("pi_terminal_unavailable", "Pi's terminal interface files could not be written", {
+          metadata: { cause: error instanceof Error ? error.message : String(error) },
+        });
+      }
       return new PiTerminalSessionHandle(handle, interfaceHandle);
     } catch (error) {
       await interfaceHandle?.withdraw().catch(() => {

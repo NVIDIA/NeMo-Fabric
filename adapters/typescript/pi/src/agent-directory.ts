@@ -5,8 +5,11 @@
 // what the adapter resolved from FabricConfig. The embedded SDK session loads its
 // settings, model catalog, MCP servers and system prompt from these files, and
 // Pi's terminal UI reads the same files, so both run on one configuration.
-// The files hold no secrets: models.json and mcp.json name environment variables,
-// and the SDK session supplies the model key in memory.
+// models.json names the model key's environment variable, and the SDK session
+// supplies the key in memory. mcp.json holds the configured MCP servers as
+// FabricConfig gives them, including any literal stdio env values, so every file
+// is owner-only. Without the terminal interface or runtime.keep_state the
+// directory is temporary and stop removes it.
 // With runtime.keep_state, every runtime of the agent uses the same directory, so
 // each start rewrites these files from FabricConfig and removes the ones it no
 // longer configures; files Pi writes itself, such as auth.json, stay.
@@ -73,7 +76,7 @@ export function piModels(configuration: PiNativeConfiguration): JsonObject {
         // per-model baseUrl taking precedence over the extension's provider override.
         ...(configuration.baseUrl === undefined ? {} : { baseUrl: configuration.baseUrl }),
         // Pi resolves the reference when a process starts; the file holds no secret.
-        apiKey: `$${configuration.apiKeyEnv}`,
+        apiKey: `\${${configuration.apiKeyEnv}}`,
         models: [configuration.model as JsonObject],
       },
     },
@@ -105,6 +108,9 @@ export async function writeAgentDirectory(configuration: PiNativeConfiguration):
   } else {
     await rm(join(directory, "mcp.json"), { force: true });
   }
+  // Pi appends <agent dir>/APPEND_SYSTEM.md to the system prompt. FabricConfig never writes
+  // one, so a copy left in a kept directory doesn't reach later runtimes.
+  await rm(join(directory, "APPEND_SYSTEM.md"), { force: true });
   if (configuration.systemPrompt !== undefined) {
     // Pi replaces its default system prompt with <agent dir>/SYSTEM.md.
     await writePrivate(join(directory, "SYSTEM.md"), configuration.systemPrompt);

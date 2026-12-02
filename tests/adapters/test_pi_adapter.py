@@ -285,3 +285,48 @@ def test_pi_descriptor_rejects_relay_when_support_is_not_declared(tmp_path: Path
 def test_pi_model_schema_requires_a_credential_name():
     with pytest.raises(FabricConfigError, match="api_key_env"):
         Fabric().plan(config(api_key_env=None), base_dir=ROOT)
+
+
+def config_with_settings(settings: dict[str, object]) -> FabricConfig:
+    mapping = config().to_mapping()
+    mapping["harness"]["settings"] = settings
+    return FabricConfig.from_mapping(mapping)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param({"interfaces": {"terminal": {}}}, id="terminal-and-sdk"),
+        pytest.param(
+            {"sdk": {"enabled": False}, "interfaces": {"terminal": {}}},
+            id="terminal-only",
+        ),
+        pytest.param(
+            {"sdk": {"enabled": False}, "interfaces": {"terminal": {"enabled": True}}},
+            id="terminal-only-explicit",
+        ),
+        pytest.param({"interfaces": {"terminal": {"enabled": False}}}, id="sdk-only"),
+    ],
+)
+def test_pi_descriptor_plans_execution_paths(settings: dict[str, object]):
+    plan = Fabric().plan(config_with_settings(settings), base_dir=ROOT)
+
+    assert plan.adapter_descriptor["descriptor"]["adapter_id"] == "nvidia.fabric.pi"
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param({"sdk": {"enabled": False}}, id="no-execution-path"),
+        pytest.param(
+            {"sdk": {"enabled": False}, "interfaces": {"terminal": {"enabled": False}}},
+            id="disabled-terminal-is-not-execution",
+        ),
+        pytest.param({"sdk": {"enabled": "false"}}, id="sdk-not-boolean"),
+        pytest.param({"interfaces": {"terminal": {"port": 9119}}}, id="terminal-takes-no-port"),
+        pytest.param({"interfaces": {"dashboard": {}}}, id="unsupported-interface"),
+    ],
+)
+def test_pi_descriptor_rejects_invalid_execution_settings(settings: dict[str, object]):
+    with pytest.raises(FabricConfigError):
+        Fabric().plan(config_with_settings(settings), base_dir=ROOT)

@@ -7,7 +7,8 @@
 // which the embedded SDK session and Pi's terminal UI both read, and checks that
 // Pi resolves the selected model from those files. It starts no session.
 
-import { readFile, realpath, stat } from "node:fs/promises";
+import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type { McpServerConfig, ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -16,6 +17,7 @@ import type { AgentConfig, AgentModelConfig, AgentToolDefinition, JsonObject } f
 import { LifecycleError, type AdapterStartInput } from "nemo-fabric-adapters-common";
 
 import { agentDirectory, keepsState, runtimeDirectory, sessionDirectory, writeAgentDirectory } from "./agent-directory.js";
+import { terminalEnabled } from "./settings.js";
 
 export interface PiNativeCustomTool {
   name: string;
@@ -25,6 +27,13 @@ export interface PiNativeCustomTool {
 }
 
 export interface PiNativeConfiguration {
+  /** The runtime's Pi directory, which holds the agent and session directories and, with the terminal interface, interfaces/. */
+  runtimeDir: string;
+  /**
+   * Whether the runtime directory is a private temporary directory that stop removes: no
+   * other process reads it without the terminal interface or runtime.keep_state.
+   */
+  ephemeral: boolean;
   /** The runtime's Pi agent directory, holding this configuration as Pi's own files. */
   agentDir: string;
   /** Pi's session directory beside the agent directory, where conversations are kept on disk. */
@@ -50,7 +59,10 @@ export interface PiNativeConfiguration {
   toolsEnabled?: string[] | null;
   toolsBlocked: string[];
   customTools: PiNativeCustomTool[];
-  /** MCP servers in Pi's mcp.json shape, with header variable references left unexpanded. */
+  /**
+   * MCP servers as Pi's terminal UI reads them from mcp.json: header variable references
+   * left unexpanded, and values escaped for Pi's configuration-value syntax.
+   */
   mcpServers: Record<string, McpServerConfig>;
 }
 
@@ -204,6 +216,8 @@ async function loadPiSdk(): Promise<PiSdkModules> {
 
 const MCP_HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
 const MCP_ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
+/** A variable name Pi can resolve from a `${NAME}` reference. */
+export const ENVIRONMENT_VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const MCP_SERVER_NAME = /^[A-Za-z0-9_-]+$/u;
 
 function loopbackHostname(hostname: string): boolean {
@@ -374,31 +388,53 @@ export function selectPiMcpServers(
 }
 
 /**
- * Read the MCP servers from the runtime's mcp.json, expanding each HTTP header's
- * `${NAME}` references from the runtime's environment, then the adapter's, as
- * selectPiMcpServers validated them.
+ * A literal in Pi's configuration-value syntax, which Pi's terminal UI applies to
+ * mcp.json stdio `env` values and HTTP header values: a leading `!` runs a shell
+ * command and `$NAME` or `${NAME}` expands a variable, while `$$` and `$!` are a
+ * literal `$` and `!`. The SDK session passes these values literally.
  */
-async function readMcpServers(
-  agentDir: string,
-  configuredEnvironment: Record<string, string>,
-  parentEnvironment: NodeJS.ProcessEnv,
-): Promise<Record<string, McpServerConfig>> {
-  let text: string;
-  try {
-    text = await readFile(join(agentDir, "mcp.json"), "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw error;
+export function piConfigLiteral(value: string): string {
+  const escaped = value.replaceAll("$", () => "$$");
+  return escaped.startsWith("!") ? `$${escaped}` : escaped;
+}
+
+/**
+ * A Fabric MCP header value in Pi's configuration-value syntax: Fabric's `${NAME}`
+ * references stay references, which Pi's terminal UI resolves from its own
+ * environment, and everything else is literal.
+ */
+function piConfigHeader(value: string): string {
+  let result = "";
+  let index = 0;
+  for (const match of value.matchAll(MCP_ENV_REFERENCE)) {
+    result += piConfigLiteral(value.slice(index, match.index));
+    result += match[0];
+    index = match.index + match[0].length;
   }
-  const servers = (JSON.parse(text) as { mcpServers: Record<string, McpServerConfig> }).mcpServers;
+  return result + piConfigLiteral(value.slice(index));
+}
+
+/**
+ * The MCP servers as Pi's terminal UI reads them from mcp.json: the SDK session's
+ * servers with stdio `env` values and HTTP header values escaped for Pi's
+ * configuration-value syntax, so both paths read the same values and none runs a
+ * shell command.
+ */
+function piNativeMcpServers(servers: Record<string, McpServerConfig>): Record<string, McpServerConfig> {
   return Object.fromEntries(Object.entries(servers).map(([name, server]) => {
-    if (!("headers" in server) || server.headers === undefined) return [name, server];
-    const headers = Object.fromEntries(Object.entries(server.headers).map(([header, value]) => {
-      const expanded = expandMcpHeader(value, configuredEnvironment, parentEnvironment);
-      validateMcpHeader(header, expanded);
-      return [header, expanded];
-    }));
-    return [name, { ...server, headers }];
+    if ("headers" in server && server.headers !== undefined) {
+      const headers = Object.fromEntries(
+        Object.entries(server.headers).map(([header, value]) => [header, piConfigHeader(value)]),
+      );
+      return [name, { ...server, headers }];
+    }
+    if ("env" in server && server.env !== undefined) {
+      const env = Object.fromEntries(
+        Object.entries(server.env).map(([variable, value]) => [variable, piConfigLiteral(value)]),
+      );
+      return [name, { ...server, env }];
+    }
+    return [name, server];
   }));
 }
 
@@ -719,7 +755,7 @@ export interface PiPreparedConfiguration {
   skillPaths: string[];
   /** The configured Fabric module tools, loaded. */
   customTools: ToolDefinition[];
-  /** The MCP servers from the agent directory's mcp.json, with header references expanded. */
+  /** The MCP servers for the SDK session, with header references expanded; never written to disk. */
   mcpServers: Record<string, McpServerConfig>;
 }
 
@@ -743,13 +779,16 @@ export async function preparePiConfiguration(input: AdapterStartInput): Promise<
       },
     );
   }
-  // Validated here, before anything starts; mcp.json keeps header references unexpanded.
-  const mcpConfiguration = selectPiMcpServers(
-    input.config,
-    input.runtimeContext.environment.env ?? {},
-    process.env,
-    { expandHeaders: false },
+  // Validated here, before anything starts. The SDK session gets the servers in memory with
+  // header references expanded; mcp.json, which only Pi's terminal UI reads, keeps them as
+  // references in Pi's own syntax.
+  const environment = input.runtimeContext.environment.env ?? {};
+  const mcpServers = selectPiMcpServers(input.config, environment, process.env);
+  const nativeMcpServers = piNativeMcpServers(
+    selectPiMcpServers(input.config, environment, process.env, { expandHeaders: false }),
   );
+  const terminal = terminalEnabled(input.config);
+  const keepState = keepsState(input);
   const pi = await loadPiSdk();
   let workspace: string;
   try {
@@ -764,6 +803,14 @@ export async function preparePiConfiguration(input: AdapterStartInput): Promise<
   const apiKeyEnv = selected.api_key_env;
   if (apiKeyEnv === undefined || apiKeyEnv === null || apiKeyEnv.length === 0) {
     throw new LifecycleError("pi_api_key_env_required", "The selected Pi model requires api_key_env");
+  }
+  if (terminal && !ENVIRONMENT_VARIABLE_NAME.test(apiKeyEnv)) {
+    // Pi's terminal UI reads the key through a ${NAME} reference in models.json.
+    throw new LifecycleError(
+      "pi_api_key_env_invalid",
+      "Pi's terminal interface requires api_key_env to be a valid environment variable name",
+      { metadata: { field: "models.api_key_env" } },
+    );
   }
   const apiKey = credentialValue(input, apiKeyEnv);
   if (apiKey === undefined || apiKey.length === 0) {
@@ -800,38 +847,86 @@ export async function preparePiConfiguration(input: AdapterStartInput): Promise<
     catalogEntry.maxTokens ?? 0,
     catalogEntry.contextWindow ?? 0,
   );
-  const configuration: PiNativeConfiguration = {
-    agentDir: agentDirectory(runtimeDirectory(input)),
-    sessionDir: sessionDirectory(runtimeDirectory(input)),
-    keepState: keepsState(input),
-    workspace,
-    provider: selected.provider,
-    ...(providerBaseUrl === undefined ? {} : { baseUrl: providerBaseUrl }),
-    model: modelDefinition as Record<string, unknown>,
-    apiKeyEnv,
-    compactionReserveTokens,
-    extensionPaths: [...extensionPaths],
-    skillPaths,
-    ...(systemInstruction?.content === undefined ? {} : { systemPrompt: systemInstruction.content }),
-    toolsEnabled: input.config.tools?.enabled,
-    toolsBlocked: input.config.tools?.blocked ?? [],
-    customTools: await Promise.all(
-      Object.entries(input.config.tools?.definitions ?? {}).map(async ([name, definition]) => ({
-        name,
-        ...(await resolveToolModule(workspace, definition.ref)),
-        settings: definition.settings ?? {},
-      })),
-    ),
-    mcpServers: mcpConfiguration,
-  };
+  const customToolModules = await Promise.all(
+    Object.entries(input.config.tools?.definitions ?? {}).map(async ([name, definition]) => ({
+      name,
+      ...(await resolveToolModule(workspace, definition.ref)),
+      settings: definition.settings ?? {},
+    })),
+  );
+  // Without the terminal interface or kept state no other process reads Pi's files, so, as
+  // before the files were shared, they live in a private temporary directory that stop removes.
+  const ephemeral = !terminal && !keepState;
+  let runtimeDir: string;
+  try {
+    runtimeDir = ephemeral ? await mkdtemp(join(tmpdir(), "nemo-fabric-pi-")) : runtimeDirectory(input);
+  } catch (error) {
+    throw directoryUnavailable(error);
+  }
+  try {
+    return await writeConfiguration({
+      pi,
+      selected,
+      apiKey,
+      mcpServers,
+      extensionPaths,
+      skillPaths,
+      customTools,
+      configuration: {
+        runtimeDir,
+        ephemeral,
+        agentDir: agentDirectory(runtimeDir),
+        sessionDir: sessionDirectory(runtimeDir),
+        keepState,
+        workspace,
+        provider: selected.provider,
+        ...(providerBaseUrl === undefined ? {} : { baseUrl: providerBaseUrl }),
+        model: modelDefinition as Record<string, unknown>,
+        apiKeyEnv,
+        compactionReserveTokens,
+        extensionPaths: [...extensionPaths],
+        skillPaths,
+        ...(systemInstruction?.content === undefined ? {} : { systemPrompt: systemInstruction.content }),
+        toolsEnabled: input.config.tools?.enabled,
+        toolsBlocked: input.config.tools?.blocked ?? [],
+        customTools: customToolModules,
+        mcpServers: nativeMcpServers,
+      },
+    });
+  } catch (error) {
+    if (ephemeral) await rm(runtimeDir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+}
 
+function directoryUnavailable(error: unknown): LifecycleError {
+  return new LifecycleError("pi_runtime_directory_unavailable", "Pi's runtime directory could not be written", {
+    metadata: { cause: error instanceof Error ? error.message : String(error) },
+  });
+}
+
+/** Write the configuration to its agent directory and load the selected model from those files. */
+async function writeConfiguration(options: {
+  pi: PiSdkModules;
+  selected: AgentModelConfig;
+  apiKey: string;
+  mcpServers: Record<string, McpServerConfig>;
+  extensionPaths: string[];
+  skillPaths: string[];
+  customTools: ToolDefinition[];
+  configuration: PiNativeConfiguration;
+}): Promise<PiPreparedConfiguration> {
+  const { pi, selected, apiKey, configuration } = options;
   // Pi's own files are the configuration: the SDK session loads them as Pi's CLI and terminal UI do.
-  const agentDir = configuration.agentDir;
-  await writeAgentDirectory(configuration);
+  try {
+    await writeAgentDirectory(configuration);
+  } catch (error) {
+    throw directoryUnavailable(error);
+  }
   const modelRuntime = await pi.ModelRuntime.create({
     // The key stays in memory; models.json only names its variable.
     credentials: new pi.InMemoryCredentialStore(),
-    modelsPath: join(agentDir, "models.json"),
+    modelsPath: join(configuration.agentDir, "models.json"),
     allowModelNetwork: false,
     refreshOnCreate: false,
   });
@@ -858,10 +953,14 @@ export async function preparePiConfiguration(input: AdapterStartInput): Promise<
   if (model === undefined) {
     throw new LifecycleError("pi_model_unknown", "The selected provider and model are not present in Pi's catalog");
   }
-  const mcpServers = await readMcpServers(
-    agentDir,
-    input.runtimeContext.environment.env ?? {},
-    process.env,
-  );
-  return { pi, configuration, modelRuntime, model, extensionPaths, skillPaths, customTools, mcpServers };
+  return {
+    pi,
+    configuration,
+    modelRuntime,
+    model,
+    extensionPaths: options.extensionPaths,
+    skillPaths: options.skillPaths,
+    customTools: options.customTools,
+    mcpServers: options.mcpServers,
+  };
 }

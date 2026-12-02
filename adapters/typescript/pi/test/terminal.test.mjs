@@ -243,15 +243,24 @@ test("the SDK session runs on the agent directory's files and ignores interfaces
   }
 });
 
-test("without interfaces.terminal the adapter writes no launcher or tui.json", { skip }, async () => {
+test("without interfaces.terminal or keep_state, Pi's files live in a temporary directory that stop removes", { skip }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-off-")));
   const { server, url } = await modelServer();
   let session;
   try {
     session = await sessionFactory().create(startInput(workspace, url));
-    const directory = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal");
-    assert.equal(await exists(join(directory, "pi-agent", "models.json")), true);
-    assert.equal(await exists(join(directory, "interfaces")), false);
+    const { runtimeDir, ephemeral } = session.configuration;
+    assert.equal(ephemeral, true);
+    assert.equal(runtimeDir.startsWith(join(await realpath(tmpdir()), "nemo-fabric-pi-"))
+      || runtimeDir.startsWith(join(tmpdir(), "nemo-fabric-pi-")), true, runtimeDir);
+    assert.equal((await stat(runtimeDir)).mode & 0o777, 0o700);
+    assert.equal(await exists(join(runtimeDir, "pi-agent", "models.json")), true);
+    assert.equal(await exists(join(runtimeDir, "interfaces")), false);
+    // Nothing is written under the artifact root.
+    assert.equal(await exists(join(workspace, "artifacts")), false);
+    await session.stop();
+    session = undefined;
+    assert.equal(await exists(runtimeDir), false);
   } finally {
     await session?.stop();
     server.closeAllConnections();
@@ -291,7 +300,7 @@ test("the launcher opens Pi on the runtime's model, key variable and system prom
       assert.doesNotMatch(await readFile(file, "utf8"), new RegExp(RUNTIME_KEY), `${file} holds the runtime's key`);
     }
     const models = JSON.parse(await readFile(join(directory, "pi-agent", "models.json"), "utf8"));
-    assert.equal(models.providers["fabric-test"].apiKey, "$TEST_API_KEY");
+    assert.equal(models.providers["fabric-test"].apiKey, "${TEST_API_KEY}");
     assert.equal(models.providers["fabric-test"].baseUrl, url);
 
     const run = await launch(launcher, home, ["--print", "say hello"]).exited;
@@ -495,6 +504,65 @@ test("a native-only runtime writes Pi's files and the launcher but runs no SDK s
   }
 });
 
+test("mcp.json escapes MCP values so Pi's terminal UI reads them as the SDK session does", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-mcp-")));
+  const { server, url } = await modelServer();
+  // Pi's own resolver for mcp.json stdio env and header values.
+  const { resolveConfigValueOrThrow } = await import(
+    new URL("core/resolve-config-value.js", import.meta.resolve("@earendil-works/pi-coding-agent")).href
+  );
+  const env = { PASSWORD: "p@ss$word", COMMAND: "!echo injected", DOLLARS: "$$ and $!", PLAIN: "plain" };
+  let session;
+  try {
+    const input = startInput(workspace, url, { sdk: { enabled: false }, interfaces: { terminal: {} } });
+    input.config.mcp = {
+      servers: {
+        local: { transport: "stdio", url: "mcp-server", env },
+        remote: {
+          transport: "streamable-http",
+          url: "https://mcp.example.com/mcp",
+          custom_headers: { Authorization: "Bearer ${MCP_TOKEN}", "X-Literal": "$literal ${MCP_TOKEN}!" },
+        },
+      },
+    };
+    input.runtimeContext.environment.env.MCP_TOKEN = "runtime-token";
+    session = await sessionFactory().create(input);
+    const written = JSON.parse(await readFile(join(session.configuration.agentDir, "mcp.json"), "utf8")).mcpServers;
+    // The runtime's header values stay references; the file holds none of them.
+    assert.doesNotMatch(JSON.stringify(written), /runtime-token/);
+    // The terminal UI resolves references from the launcher's environment.
+    process.env.MCP_TOKEN = "launcher-token";
+    try {
+      const resolved = Object.fromEntries(
+        Object.entries(written.local.env).map(([name, value]) => [name, resolveConfigValueOrThrow(value, name)]),
+      );
+      assert.deepEqual(resolved, env);
+      assert.equal(resolveConfigValueOrThrow(written.remote.headers.Authorization, "authorization"), "Bearer launcher-token");
+      assert.equal(resolveConfigValueOrThrow(written.remote.headers["X-Literal"], "literal"), "$literal launcher-token!");
+    } finally {
+      delete process.env.MCP_TOKEN;
+    }
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("the terminal interface refuses a model key variable Pi can't reference", { skip }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-key-name-")));
+  try {
+    const input = startInput(workspace, "http://127.0.0.1:9/v1", { interfaces: { terminal: {} } });
+    input.config.models.default.api_key_env = "TEST-API-KEY";
+    input.runtimeContext.environment.env["TEST-API-KEY"] = RUNTIME_KEY;
+    await assert.rejects(sessionFactory().create(input), { code: "pi_api_key_env_invalid" });
+    assert.equal(await exists(join(workspace, "artifacts")), false);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("a native-only runtime with Relay runs the gateway, and the launcher loads the Relay extension on it", { skip }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-relay-")));
   const extensionPath = join(workspace, "relay-extension");
@@ -586,7 +654,7 @@ test("with keep_state, a terminal conversation from one runtime continues in the
 
 test("with keep_state, a start replaces what an earlier runtime left but keeps Pi's credentials", { skip, timeout: 60_000 }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-kept-clean-")));
-  const { server, url } = await modelServer();
+  const { server, requests, url } = await modelServer();
   const state = join(workspace, "artifacts", ".fabric", "state", "nvidia.fabric.pi", "terminal-test");
   let session;
   try {
@@ -594,6 +662,8 @@ test("with keep_state, a start replaces what an earlier runtime left but keeps P
     // The runtime ends without stop, as when its host is killed; Pi saved a login of its own.
     session = undefined;
     await writeFile(join(state, "pi-agent", "auth.json"), "{\"other\":{\"type\":\"api_key\",\"key\":\"saved\"}}\n", { mode: 0o600 });
+    // A file Pi would append to the system prompt, left by a person or an agent.
+    await writeFile(join(state, "pi-agent", "APPEND_SYSTEM.md"), "INJECTED-APPEND\n", { mode: 0o600 });
     await mkdir(join(state, "interfaces", "tui.clients"), { recursive: true });
     await writeFile(join(state, "interfaces", "tui.clients", "999999"), "");
 
@@ -609,6 +679,10 @@ test("with keep_state, a start replaces what an earlier runtime left but keeps P
     assert.equal(session.configuration.systemPrompt, undefined);
     // Credentials Pi saved itself survive.
     assert.match(await readFile(join(state, "pi-agent", "auth.json"), "utf8"), /saved/);
+    // An appended system prompt FabricConfig didn't configure doesn't survive or reach the model.
+    assert.equal(await exists(join(state, "pi-agent", "APPEND_SYSTEM.md")), false);
+    await session.prompt("hello");
+    assert.doesNotMatch(JSON.stringify(requests.at(-1).body.messages), /INJECTED-APPEND/);
   } finally {
     await session?.stop();
     server.closeAllConnections();

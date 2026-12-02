@@ -5,6 +5,7 @@
 // runtime's Pi configuration (native-configuration.ts), with the model key in
 // memory, MCP connections the session tracks, and Relay capture.
 
+import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -255,6 +256,13 @@ function unsupportedSessionAction(name: string): never {
   throw new LifecycleError("pi_unsupported_session_operation", `Pi session operation ${name} is not supported`);
 }
 
+/** Remove the runtime directory when it is a private temporary one (no terminal interface or kept state). */
+async function removeEphemeralDirectory(configuration: PiNativeConfiguration): Promise<void> {
+  if (configuration.ephemeral) {
+    await rm(configuration.runtimeDir, { recursive: true, force: true });
+  }
+}
+
 class PiSdkSessionHandle implements PiSessionHandle {
   readonly relay?: PiRelayRuntime;
   private readonly session: AgentSession;
@@ -378,28 +386,32 @@ class PiSdkSessionHandle implements PiSessionHandle {
       return;
     }
     this.stopped = true;
-    // The runtime's agent directory stays: it holds no secrets, and like other adapters'
-    // runtime directories it remains under the artifact root for inspection.
+    // A temporary runtime directory goes with the session. Otherwise it stays, as the other
+    // adapters' runtime directories do: the terminal UI's conversations, or the agent's kept state.
     let failure: unknown;
     try {
-      await this.session.abort();
-    } catch (error) {
-      failure = error;
-    }
-    try {
-      await this.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-    } catch (error) {
-      failure ??= error;
-    }
-    try {
-      this.unsubscribeTurnCounter();
-    } catch (error) {
-      failure ??= error;
-    }
-    try {
-      this.session.dispose();
-    } catch (error) {
-      failure ??= error;
+      try {
+        await this.session.abort();
+      } catch (error) {
+        failure = error;
+      }
+      try {
+        await this.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+      } catch (error) {
+        failure ??= error;
+      }
+      try {
+        this.unsubscribeTurnCounter();
+      } catch (error) {
+        failure ??= error;
+      }
+      try {
+        this.session.dispose();
+      } catch (error) {
+        failure ??= error;
+      }
+    } finally {
+      await removeEphemeralDirectory(this.configuration);
     }
     if (failure !== undefined) {
       throw failure;
@@ -463,6 +475,8 @@ export class PiSdkSessionFactory implements PiSessionFactory {
         noThemes: true,
         // The system prompt is <agent dir>/SYSTEM.md, which writeAgentDirectory wrote when one is configured.
         noContextFiles: true,
+        // Discovery would append <agent dir>/APPEND_SYSTEM.md, which FabricConfig never configures.
+        appendSystemPrompt: [],
       });
       await resourceLoader.reload();
       const extensionResult = resourceLoader.getExtensions();
@@ -574,6 +588,9 @@ export class PiSdkSessionFactory implements PiSessionFactory {
       await relay?.stop().catch(() => {
         process.stderr.write("NeMo Relay cleanup failed after Pi adapter startup error\n");
       });
+      if (handle === undefined) {
+        await removeEphemeralDirectory(configuration);
+      }
       throw error;
     }
   }
