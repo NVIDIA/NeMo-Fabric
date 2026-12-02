@@ -929,6 +929,62 @@ test("stop signals a terminal UI whose heartbeat writes fail, by its intact regi
   }
 });
 
+test("stop signals a terminal UI whose heartbeats write partially and fail", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-partial-write-")));
+  const { server, url } = await modelServer();
+  const interfaces = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces");
+  let session;
+  let child;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    const extension = join(workspace, "fabric-terminal.mjs");
+    await writeFile(extension, await readFile(join(interfaces, "fabric-terminal.ts"), "utf8"));
+    // After the first registration, every write puts a few bytes on disk, then fails (as on a
+    // full disk). syncBuiltinESMExports makes the supervisor's named import see the patch.
+    const host = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const write = fs.writeFileSync;
+      let writes = 0;
+      fs.writeFileSync = (path, data, options) => {
+        writes += 1;
+        if (writes === 1) return write(path, data, options);
+        write(path, String(data).slice(0, 3), options);
+        throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      };
+      syncBuiltinESMExports();
+      const [extension] = process.argv.slice(1);
+      const handlers = {};
+      (await import(extension)).default({ on: (name, handler) => { handlers[name] = handler; } });
+      handlers.session_start({}, { ui: { notify() {} }, shutdown() {} });
+      setInterval(() => {}, 1_000);
+    `;
+    child = spawn(process.execPath, ["--input-type=module", "-e", host, extension], { detached: true, stdio: "ignore" });
+    const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
+    const registration = join(interfaces, "tui.clients", String(child.pid));
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(registration) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    const identity = await readFile(registration, "utf8");
+    assert.match(identity, /^(proc|ps):/);
+    // Several partial, failed heartbeats later, the staging file holds a fragment and the
+    // registration still holds the whole identity.
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    assert.equal((await readFile(`${registration}.tmp`, "utf8")).length, 3);
+    assert.equal(await readFile(registration, "utf8"), identity);
+    process.kill(child.pid, "SIGSTOP");
+    await session.stop();
+    session = undefined;
+    const exit = await exited;
+    assert.ok(["SIGTERM", "SIGKILL"].includes(exit.signal), `exit ${exit.code} ${exit.signal}`);
+  } finally {
+    if (child !== undefined) try { process.kill(-child.pid, "SIGKILL"); } catch {}
+    await session?.stop().catch(() => undefined);
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("stop doesn't signal a freshly registered PID whose identity doesn't match", { skip, timeout: 60_000 }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-reused-")));
   const { server, url } = await modelServer();
