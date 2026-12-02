@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# RustSec vulnerability advisories fail CI without a severity threshold.
+# No advisory exceptions are introduced by this gate.
+[advisories]
+ignore = []
