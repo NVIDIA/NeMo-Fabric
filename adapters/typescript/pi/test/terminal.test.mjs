@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { connect, createServer as createNetServer } from "node:net";
@@ -375,6 +376,13 @@ test("stopping the runtime closes an open terminal UI before the session stops",
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     assert.deepEqual(await readdir(registry), [String(terminal.child.pid)]);
+    // The launch helper registers first; a heartbeat shows Pi itself, and its handlers, are up.
+    const registration = join(registry, String(terminal.child.pid));
+    const registered = (await stat(registration)).mtimeMs;
+    while ((await stat(registration)).mtimeMs === registered) {
+      assert.ok(Date.now() < deadline, "the terminal UI never sent a heartbeat");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
 
     const started = Date.now();
     await session.stop();
@@ -604,6 +612,107 @@ test("the environment socket keeps every variable name, including __proto__, and
     assert.equal(fetched.EMPTY, "");
   } finally {
     await server.close();
+  }
+});
+
+const LAUNCH_HELPER = new URL("../dist/terminal-launch.js", import.meta.url).pathname;
+/** A stand-in for the pi CLI: prints what it was started with, then waits. */
+const STAND_IN_CLI = `console.log(JSON.stringify({ pid: process.pid, value: process.env.FROM_RUNTIME ?? null }));
+setTimeout(() => {}, Number(process.argv[2] ?? 0));
+`;
+
+function runHelper(descriptor, cli, args = []) {
+  const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", LAUNCH_HELPER, descriptor, cli, ...args], {
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+  const exited = new Promise((resolve) => child.once("close", (code, signal) => resolve({ code, signal, stdout, stderr })));
+  return { child, exited };
+}
+
+test("the launch helper registers before it fetches the runtime's environment", { timeout: 30_000 }, async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-helper-order-")));
+  const socket = join(directory, "env.sock");
+  let registeredAtFetch;
+  let helper;
+  const server = createNetServer((connection) => {
+    registeredAtFetch = existsSync(join(directory, "tui.clients", String(helper.child.pid)));
+    connection.end(JSON.stringify({ version: 1, env: { FROM_RUNTIME: "from-runtime" } }));
+  });
+  await new Promise((resolve) => server.listen(socket, resolve));
+  try {
+    await writeFile(join(directory, "tui.json"), JSON.stringify({ env_socket: socket }));
+    await writeFile(join(directory, "cli.mjs"), STAND_IN_CLI);
+    helper = runHelper(join(directory, "tui.json"), join(directory, "cli.mjs"));
+    const run = await helper.exited;
+    assert.equal(run.code, 0, run.stderr);
+    // A stop that closes the socket before scanning sees every process that got the environment.
+    assert.equal(registeredAtFetch, true);
+    // execve kept the PID, under which it registered, and the runtime's value reached it.
+    assert.deepEqual(JSON.parse(run.stdout), { pid: helper.child.pid, value: "from-runtime" });
+  } finally {
+    server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("the launch helper refuses to start Pi when it can't register", { timeout: 30_000 }, async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-helper-register-")));
+  const socket = join(directory, "env.sock");
+  let fetched = false;
+  const server = createNetServer((connection) => {
+    fetched = true;
+    connection.end(JSON.stringify({ version: 1, env: {} }));
+  });
+  await new Promise((resolve) => server.listen(socket, resolve));
+  try {
+    await writeFile(join(directory, "tui.json"), JSON.stringify({ env_socket: socket }));
+    // The registry can't be created: a file is in its place.
+    await writeFile(join(directory, "tui.clients"), "");
+    await writeFile(join(directory, "cli.mjs"), STAND_IN_CLI);
+    const run = await runHelper(join(directory, "tui.json"), join(directory, "cli.mjs")).exited;
+    assert.equal(run.code, 1);
+    assert.match(run.stderr, /registration/);
+    assert.equal(run.stdout, "");
+    assert.equal(fetched, false);
+  } finally {
+    server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("stop kills a launch suspended after it registered", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-paused-launch-")));
+  const { server, url } = await modelServer();
+  let session;
+  let helper;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { sdk: { enabled: false }, interfaces: { terminal: {} } }));
+    const interfaces = join(session.configuration.runtimeDir, "interfaces");
+    await writeFile(join(workspace, "cli.mjs"), STAND_IN_CLI);
+    helper = runHelper(join(interfaces, "tui.json"), join(workspace, "cli.mjs"), ["60000"]);
+    const registration = join(interfaces, "tui.clients", String(helper.child.pid));
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(registration) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(existsSync(registration), true);
+    // Suspended mid-launch, before Pi's own supervisor would ever heartbeat.
+    process.kill(helper.child.pid, "SIGSTOP");
+    await session.stop();
+    session = undefined;
+    // Without a handler, SIGTERM's default action kills even a stopped process; with one,
+    // the group SIGKILL after the grace period does. Either way stop ended the launch.
+    const run = await helper.exited;
+    assert.ok(["SIGTERM", "SIGKILL"].includes(run.signal), `exit ${run.code} ${run.signal}`);
+  } finally {
+    if (helper !== undefined) try { process.kill(-helper.child.pid, "SIGKILL"); } catch {}
+    await session?.stop().catch(() => undefined);
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
   }
 });
 

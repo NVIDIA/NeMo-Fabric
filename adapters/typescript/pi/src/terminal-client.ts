@@ -4,7 +4,38 @@
 // The terminal launch helper's side of the runtime's environment socket. It uses only
 // Node built-ins, so the helper loads nothing else before it starts Pi.
 
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { connect } from "node:net";
+
+/**
+ * This process's identity, as the adapter's processIdentity() and the generated
+ * supervisor extension compute it: `proc:<start ticks>` from /proc, else `ps:<lstart>`
+ * read with TZ=UTC and LC_ALL=C, else "". It doesn't change across execve.
+ */
+export function ownProcessIdentity(): string {
+  try {
+    const stat = readFileSync("/proc/self/stat", "utf8");
+    const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    if (start !== undefined && /^\d+$/u.test(start)) return `proc:${start}`;
+  } catch {
+    // No /proc: ask ps.
+  }
+  // The launcher's PATH is the person's, so look in the usual places too.
+  for (const ps of ["ps", "/bin/ps", "/usr/bin/ps"]) {
+    try {
+      const start = execFileSync(ps, ["-o", "lstart=", "-p", String(process.pid)], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
+      }).trim().replace(/\s+/gu, " ");
+      if (start.length > 0) return `ps:${start}`;
+    } catch {
+      // Try the next location.
+    }
+  }
+  return "";
+}
 
 const FETCH_TIMEOUT_MS = 5_000;
 
