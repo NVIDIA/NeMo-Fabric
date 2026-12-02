@@ -64,6 +64,7 @@ def test_pi_descriptor_declares_the_supported_surface():
         "skills",
         "mcp",
         "mcp.tool_filters",
+        "runtime.keep_state",
     ]
     assert descriptor["config"]["system_instruction_modes"] == ["replace"]
     assert descriptor["settings_schema"]["properties"]["relay_extension_path"] == {
@@ -133,6 +134,16 @@ def test_pi_descriptor_validates_module_tool_definitions():
             }
         }
     }
+
+
+def test_pi_descriptor_plans_kept_state(tmp_path: Path):
+    # The Python SDK has no typed keep_state field; the mapping carries it to core.
+    mapping = config().to_mapping()
+    mapping["runtime"] = {"keep_state": True, "artifacts": str(tmp_path / "artifacts")}
+
+    plan = Fabric().plan(FabricConfig.from_mapping(mapping), base_dir=ROOT)
+
+    assert plan.adapter_descriptor["descriptor"]["adapter_id"] == "nvidia.fabric.pi"
 
 
 def test_pi_descriptor_plans_and_projects_the_selected_model():

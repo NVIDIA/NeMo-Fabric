@@ -69,6 +69,20 @@ function components(pluginConfig: RelayPluginConfig): unknown[] {
   return value;
 }
 
+/** The names of the enabled ATOF stream sinks in a Relay plugin configuration. */
+export function atofStreamSinkNames(pluginConfig: RelayPluginConfig): string[] {
+  const names: string[] = [];
+  for (const component of components(pluginConfig)) {
+    if (!isRecord(component) || component.kind !== "observability" || component.enabled === false) continue;
+    const atof = isRecord(component.config) ? component.config.atof : undefined;
+    if (!isRecord(atof) || atof.enabled !== true || !Array.isArray(atof.sinks)) continue;
+    for (const sink of atof.sinks) {
+      if (isRecord(sink) && sink.type === "stream" && typeof sink.name === "string") names.push(sink.name);
+    }
+  }
+  return names;
+}
+
 function relayModelName(input: AdapterStartInput): string {
   const models = input.config.models ?? {};
   const entries = Object.values(models);

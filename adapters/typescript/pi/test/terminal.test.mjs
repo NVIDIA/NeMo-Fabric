@@ -1,0 +1,734 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { PiSdkSessionFactory } from "../dist/pi-sdk.js";
+import { sdkEnabled } from "../dist/settings.js";
+import { PiNativeOnlySessionFactory } from "../dist/native-only.js";
+import { launcherScript, terminalArguments, terminalEnabled, withTerminalInterface } from "../dist/terminal.js";
+
+const [major, minor] = process.versions.node.split(".").map(Number);
+const skip = major > 22 || (major === 22 && minor >= 19) ? false : "Pi requires Node >=22.19";
+
+/** The factory the adapter's CLI composes: the terminal interface around the SDK session. */
+function sessionFactory() {
+  return withTerminalInterface(new PiSdkSessionFactory());
+}
+
+/** A session handle that records whether it was stopped. */
+function fakeHandle(configuration) {
+  return {
+    configuration,
+    stopped: false,
+    async prompt() { return { accepted: true, turnStarted: false, turnCount: 0 }; },
+    async check() { return { outcome: "passed" }; },
+    async stop() { this.stopped = true; },
+  };
+}
+
+const RUNTIME_KEY = "runtime-key-never-written";
+const TERMINAL_KEY = "terminal-key-from-launcher-environment";
+const SYSTEM_PROMPT = "You are the NeMo Fabric terminal test agent.";
+
+async function modelServer() {
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    requests.push({
+      path: request.url,
+      authorization: request.headers.authorization,
+      body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+    });
+    const frame = (value) =>
+      `data: ${JSON.stringify({ id: "chatcmpl-1", object: "chat.completion.chunk", created: 0, model: "test-model", ...value })}\n\n`;
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.end(
+      frame({ choices: [{ index: 0, delta: { role: "assistant", content: "terminal-answer" }, finish_reason: "stop" }] }) +
+        frame({ choices: [], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } }) +
+        "data: [DONE]\n\n",
+    );
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { server, requests, url: `http://127.0.0.1:${server.address().port}/v1` };
+}
+
+function startInput(workspace, baseUrl, settings) {
+  return {
+    agentName: "terminal-test",
+    baseDir: workspace,
+    config: {
+      models: {
+        default: {
+          provider: "fabric-test",
+          model: "test-model",
+          base_url: baseUrl,
+          api_key_env: "TEST_API_KEY",
+          extensions: {
+            api: "openai-completions",
+            context_window: 32768,
+            max_tokens: 1024,
+            input: ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        },
+      },
+      instructions: { system: { mode: "replace", content: SYSTEM_PROMPT } },
+      tools: { enabled: ["read", "ls"], blocked: [] },
+      ...(settings === undefined ? {} : { harness: { settings } }),
+    },
+    runtimeContext: {
+      artifacts: {},
+      environment: {
+        control_location: "external_control",
+        environment_id: "terminal-test",
+        ownership: "caller_owned",
+        provider: "local",
+        workspace,
+        env: { TEST_API_KEY: RUNTIME_KEY },
+      },
+      invocation_id: "start",
+      request_id: "start",
+      runtime_id: "rt-terminal",
+    },
+  };
+}
+
+/** Run the launcher as a person would: a bare environment plus the model key, from another directory. */
+function launch(launcher, home, args, options = {}) {
+  const child = spawn("/bin/sh", [launcher, ...args], {
+    cwd: home,
+    env: { PATH: process.env.PATH, HOME: home, TEST_API_KEY: TERMINAL_KEY },
+    stdio: [options.stdin ?? "ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+  const exited = new Promise((resolve) => child.once("close", (code, signal) => resolve({ code, signal, stdout, stderr })));
+  return { child, exited };
+}
+
+async function exists(path) {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function filesUnder(directory) {
+  const files = [];
+  for (const entry of await readdir(directory, { withFileTypes: true, recursive: true })) {
+    if (entry.isFile()) files.push(join(entry.parentPath, entry.name));
+  }
+  return files;
+}
+
+test("terminalEnabled follows interfaces.terminal and its enabled switch", () => {
+  assert.equal(terminalEnabled({}), false);
+  assert.equal(terminalEnabled({ harness: { settings: { interfaces: {} } } }), false);
+  assert.equal(terminalEnabled({ harness: { settings: { interfaces: { terminal: {} } } } }), true);
+  assert.equal(terminalEnabled({ harness: { settings: { interfaces: { terminal: { enabled: false } } } } }), false);
+  assert.throws(() => terminalEnabled({ harness: { settings: { interfaces: { terminal: true } } } }), /schema/);
+});
+
+test("sdkEnabled is on unless sdk.enabled is false", () => {
+  assert.equal(sdkEnabled({}), true);
+  assert.equal(sdkEnabled({ harness: { settings: { sdk: {} } } }), true);
+  assert.equal(sdkEnabled({ harness: { settings: { sdk: { enabled: false } } } }), false);
+  assert.throws(() => sdkEnabled({ harness: { settings: { sdk: false } } }), /schema/);
+});
+
+test("terminal arguments reproduce the embedded session's isolation and tool policy", () => {
+  const plan = {
+    workspace: "/work",
+    provider: "p",
+    model: { id: "m" },
+    apiKeyEnv: "K",
+    compactionReserveTokens: 1,
+    extensionPaths: ["/work/ext.ts"],
+    skillPaths: ["/skills/review"],
+    toolsEnabled: ["read", "ls"],
+    toolsBlocked: ["bash"],
+    customTools: [],
+    mcpServers: { docs: { type: "http", url: "https://example.com/mcp" } },
+  };
+  const args = terminalArguments(plan, ["/rt/interfaces/fabric-terminal.ts"]);
+  for (const flag of ["--no-approve", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files"]) {
+    assert.ok(args.includes(flag), flag);
+  }
+  assert.ok(args.includes("/rt/interfaces/fabric-terminal.ts"));
+  assert.deepEqual(args.slice(args.indexOf("--tools"), args.indexOf("--tools") + 2), ["--tools", "read,ls"]);
+  assert.deepEqual(args.slice(args.indexOf("--exclude-tools"), args.indexOf("--exclude-tools") + 2), ["--exclude-tools", "bash"]);
+  assert.ok(args.includes("builtin:mcp"));
+  assert.ok(args.includes("/work/ext.ts"));
+  assert.ok(args.includes("/skills/review"));
+  assert.ok(terminalArguments({ ...plan, toolsEnabled: [] }, []).includes("--no-tools"));
+  assert.throws(() => terminalArguments({ ...plan, toolsBlocked: ["a,b"] }, []), /tool name/);
+});
+
+test("the launcher quotes its paths and refuses to run without the tui.json descriptor", () => {
+  const script = launcherScript({
+    node: "/usr/bin/node",
+    cli: "/opt/pi/cli.js",
+    agentDir: "/a'b",
+    sessionDir: "/s",
+    workspace: "/w",
+    descriptor: "/m",
+    args: ["--no-approve"],
+  });
+  assert.match(script, /^#!\/bin\/sh\n/);
+  assert.match(script, /if \[ ! -e '\/m' \]; then/);
+  assert.match(script, /export PI_CODING_AGENT_DIR='\/a'\\''b'/);
+  assert.match(script, /exec '\/usr\/bin\/node' '\/opt\/pi\/cli.js' '--no-approve' "\$@"\n$/);
+});
+
+test("the terminal factory passes a session through unchanged without interfaces.terminal", async () => {
+  const handle = fakeHandle(undefined);
+  const factory = withTerminalInterface({ create: async () => handle });
+  assert.equal(await factory.create(startInput("/nonexistent", "http://127.0.0.1:9/v1")), handle);
+  await assert.rejects(
+    factory.create(startInput("/nonexistent", "http://127.0.0.1:9/v1", { interfaces: { terminal: "on" } })),
+    /schema/,
+  );
+});
+
+test("the terminal factory stops the session when it can't write the terminal interface", async () => {
+  const handle = fakeHandle(undefined);
+  const factory = withTerminalInterface({ create: async () => handle });
+  await assert.rejects(
+    factory.create(startInput("/nonexistent", "http://127.0.0.1:9/v1", { interfaces: { terminal: {} } })),
+    (error) => error.code === "pi_terminal_unavailable",
+  );
+  assert.equal(handle.stopped, true);
+});
+
+test("the SDK session runs on the agent directory's files and ignores interfaces.terminal", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-sdk-")));
+  const { server, requests, url } = await modelServer();
+  const directory = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal");
+  let session;
+  try {
+    session = await new PiSdkSessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    // The terminal interface is the wrapper's; the session only writes Pi's own files.
+    assert.equal(await exists(join(directory, "interfaces")), false);
+    assert.deepEqual((await readdir(join(directory, "pi-agent"))).sort(), ["SYSTEM.md", "models.json", "settings.json"]);
+    assert.equal(session.configuration.agentDir, join(directory, "pi-agent"));
+    // A prompt goes out with what the files say: endpoint, model and system prompt.
+    const outcome = await session.prompt("hello");
+    assert.equal(outcome.text, "terminal-answer");
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].body.model, "test-model");
+    assert.match(JSON.stringify(requests[0].body.messages[0]), new RegExp(SYSTEM_PROMPT));
+    // The SDK keeps the key in memory: the request uses it although models.json only names the variable.
+    assert.equal(requests[0].authorization, `Bearer ${RUNTIME_KEY}`);
+    assert.equal(session.configuration.provider, "fabric-test");
+    assert.equal(session.configuration.apiKeyEnv, "TEST_API_KEY");
+    assert.equal(session.configuration.systemPrompt, SYSTEM_PROMPT);
+    assert.doesNotMatch(JSON.stringify(session.configuration), new RegExp(RUNTIME_KEY));
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("without interfaces.terminal the adapter writes no launcher or tui.json", { skip }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-off-")));
+  const { server, url } = await modelServer();
+  let session;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url));
+    const directory = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal");
+    assert.equal(await exists(join(directory, "pi-agent", "models.json")), true);
+    assert.equal(await exists(join(directory, "interfaces")), false);
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("the launcher opens Pi on the runtime's model, key variable and system prompt", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-")));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-home-")));
+  const { server, requests, url } = await modelServer();
+  const directory = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal");
+  const launcher = join(directory, "interfaces", "terminal");
+  const descriptor = join(directory, "interfaces", "tui.json");
+  let session;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    // The attachment file is owner-only and versioned, with Pi's own launcher mode.
+    assert.equal((await stat(descriptor)).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(await readFile(descriptor, "utf8")), {
+      version: 1,
+      mode: "launcher",
+      launcher: "terminal",
+      runtime_id: "rt-terminal",
+      workspace,
+      agent_dir: join(directory, "pi-agent"),
+      session_dir: join(directory, "pi-sessions"),
+    });
+    assert.equal((await stat(launcher)).mode & 0o777, 0o700);
+    assert.equal((await stat(join(directory, "interfaces"))).mode & 0o777, 0o700);
+    // As for Hermes's native interfaces, terminal turns aren't observed, so activity is unknown.
+    const health = await session.check("ready");
+    assert.equal(health.outcome, "passed");
+    assert.equal(health.activity, "unknown");
+    for (const file of await filesUnder(directory)) {
+      assert.doesNotMatch(await readFile(file, "utf8"), new RegExp(RUNTIME_KEY), `${file} holds the runtime's key`);
+    }
+    const models = JSON.parse(await readFile(join(directory, "pi-agent", "models.json"), "utf8"));
+    assert.equal(models.providers["fabric-test"].apiKey, "$TEST_API_KEY");
+    assert.equal(models.providers["fabric-test"].baseUrl, url);
+
+    const run = await launch(launcher, home, ["--print", "say hello"]).exited;
+    assert.equal(run.code, 0, run.stderr);
+    assert.match(run.stdout, /terminal-answer/);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].path, "/v1/chat/completions");
+    assert.equal(requests[0].authorization, `Bearer ${TERMINAL_KEY}`);
+    assert.equal(requests[0].body.model, "test-model");
+    assert.match(JSON.stringify(requests[0].body.messages[0]), new RegExp(SYSTEM_PROMPT));
+    assert.deepEqual(requests[0].body.tools.map((tool) => tool.function.name).sort(), ["ls", "read"]);
+    // The terminal UI keeps its own session, under the runtime's directory, not the person's home.
+    assert.ok((await filesUnder(join(directory, "pi-sessions"))).some((file) => file.endsWith(".jsonl")));
+    assert.equal(await exists(join(home, ".pi")), false);
+
+    await session.stop();
+    session = undefined;
+    assert.equal(await exists(descriptor), false);
+    const refused = await launch(launcher, home, ["--print", "again"]).exited;
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, /not running/);
+    assert.equal(requests.length, 1);
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("stopping the runtime closes an open terminal UI before the session stops", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-stop-")));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-home-")));
+  const { server, url } = await modelServer();
+  const directory = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal");
+  const registry = join(directory, "interfaces", "tui.clients");
+  let session;
+  let terminal;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    // RPC mode keeps Pi running without a TTY while its stdin stays open, as a terminal UI would.
+    terminal = launch(join(directory, "interfaces", "terminal"), home, ["--mode", "rpc"], { stdin: "pipe" });
+    const deadline = Date.now() + 20_000;
+    while (!(await exists(registry)) || (await readdir(registry)).length === 0) {
+      assert.ok(Date.now() < deadline, "the terminal UI never registered");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.deepEqual(await readdir(registry), [String(terminal.child.pid)]);
+
+    const started = Date.now();
+    await session.stop();
+    session = undefined;
+    const exit = await terminal.exited;
+    // The terminal UI closes itself: shutdown() in TUI mode (exit 0); in RPC mode, which defers
+    // shutdown(), its own SIGTERM handler (exit 143). Either way the adapter didn't have to kill it.
+    assert.equal(exit.signal, null, "the terminal UI should shut itself down, not be killed");
+    assert.ok([0, 143].includes(exit.code), `exit ${exit.code}: ${exit.stderr}`);
+    assert.ok(Date.now() - started < 5_000, "stop waited for the terminal UI's grace period to expire");
+    assert.equal(await exists(registry), false, "stop leaves the terminal UI registrations behind");
+  } finally {
+    terminal?.child.kill("SIGKILL");
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+/**
+ * A registered terminal UI that doesn't close itself when tui.json goes away, leading its own
+ * process group as `openshell sandbox exec --tty` would start it, with a tool's child process in it.
+ */
+async function fakeTerminal(clients, { ignoreSigterm }) {
+  const source = `
+    import { spawn } from "node:child_process";
+    import { mkdirSync, writeFileSync } from "node:fs";
+    import { join } from "node:path";
+    const [clients, ignore] = process.argv.slice(1);
+    process.on("SIGTERM", () => { if (ignore !== "ignore") process.exit(143); });
+    const tool = spawn("sleep", ["60"], { stdio: "ignore" });
+    mkdirSync(clients, { recursive: true });
+    const beat = () => writeFileSync(join(clients, String(process.pid)), "");
+    beat();
+    setInterval(beat, 200);
+    console.log(tool.pid);
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", source, clients, ignoreSigterm ? "ignore" : "exit"], {
+    detached: true,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const tool = await new Promise((resolve) => child.stdout.setEncoding("utf8").once("data", (line) => resolve(Number(line.trim()))));
+  const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
+  return { child, tool, exited };
+}
+
+function running(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("stop sends SIGTERM to open terminal UIs at once", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-sigterm-")));
+  const { server, url } = await modelServer();
+  const clients = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces", "tui.clients");
+  let session;
+  let terminal;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    terminal = await fakeTerminal(clients, { ignoreSigterm: false });
+
+    const started = Date.now();
+    await session.stop();
+    session = undefined;
+    assert.deepEqual(await terminal.exited, { code: 143, signal: null });
+    assert.ok(Date.now() - started < 2_000, `stop took ${Date.now() - started} ms before signalling the terminal UI`);
+  } finally {
+    if (terminal !== undefined) {
+      for (const pid of [-terminal.child.pid, terminal.tool]) try { process.kill(pid, "SIGKILL"); } catch {}
+    }
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("stop kills an open terminal UI's process group five seconds after SIGTERM", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-sigkill-")));
+  const { server, url } = await modelServer();
+  const clients = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces", "tui.clients");
+  let session;
+  let terminal;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    terminal = await fakeTerminal(clients, { ignoreSigterm: true });
+    assert.ok(running(terminal.tool));
+
+    const started = Date.now();
+    await session.stop();
+    session = undefined;
+    const elapsed = Date.now() - started;
+    assert.deepEqual(await terminal.exited, { code: null, signal: "SIGKILL" });
+    assert.ok(elapsed >= 4_500 && elapsed < 7_000, `stop took ${elapsed} ms`);
+    const deadline = Date.now() + 1_000;
+    while (running(terminal.tool) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(running(terminal.tool), false, "the terminal UI's tool process outlived stop");
+  } finally {
+    if (terminal !== undefined) {
+      for (const pid of [-terminal.child.pid, terminal.tool]) try { process.kill(pid, "SIGKILL"); } catch {}
+    }
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("a native-only runtime writes Pi's files and the launcher but runs no SDK session",{ skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-native-only-")));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-native-only-home-")));
+  const { server, requests, url } = await modelServer();
+  const directory = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal");
+  const launcher = join(directory, "interfaces", "terminal");
+  const descriptor = join(directory, "interfaces", "tui.json");
+  let session;
+  try {
+    session = await sessionFactory().create(
+      startInput(workspace, url, { sdk: { enabled: false }, interfaces: { terminal: {} } }),
+    );
+    assert.equal(session.relay, undefined);
+    assert.equal(await exists(join(directory, "pi-agent", "models.json")), true);
+    assert.equal(await exists(descriptor), true);
+    for (const level of ["live", "active", "ready"]) {
+      const health = await session.check(level);
+      assert.equal(health.outcome, "passed", level);
+      assert.equal(health.activity, "unknown", level);
+    }
+
+    const run = await launch(launcher, home, ["--print", "say hello"]).exited;
+    assert.equal(run.code, 0, run.stderr);
+    assert.match(run.stdout, /terminal-answer/);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].authorization, `Bearer ${TERMINAL_KEY}`);
+
+    // A withdrawn interface fails the runtime's active and ready checks.
+    await rm(descriptor);
+    assert.equal((await session.check("live")).outcome, "passed");
+    assert.equal((await session.check("ready")).reason_code, "endpoint_unavailable");
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a native-only runtime with Relay runs the gateway, and the launcher loads the Relay extension on it", { skip }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-relay-")));
+  const extensionPath = join(workspace, "relay-extension");
+  const started = [];
+  const relayFactory = {
+    async start(_input, model) {
+      const relay = {
+        extensionPath,
+        extensionEnvironment: { NEMO_RELAY_PI_GATEWAY_URL: "http://127.0.0.1:1", NEMO_RELAY_PI_OPENAI_UPSTREAM: model.baseUrl },
+        stop: async () => undefined,
+      };
+      started.push(relay);
+      return relay;
+    },
+  };
+  let session;
+  try {
+    const input = startInput(workspace, "http://127.0.0.1:9/v1", { sdk: { enabled: false }, interfaces: { terminal: {} } });
+    input.runtimeContext.telemetry = { relay_enabled: true };
+    session = await withTerminalInterface(new PiSdkSessionFactory(relayFactory), new PiNativeOnlySessionFactory(relayFactory)).create(input);
+    assert.equal(started.length, 1);
+    // The runtime stops the session's Relay gateway after the session.
+    assert.equal(session.relay, started[0]);
+    const launcher = await readFile(join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces", "terminal"), "utf8");
+    assert.match(launcher, /^export NEMO_RELAY_PI_GATEWAY_URL='http:\/\/127\.0\.0\.1:1'$/mu);
+    assert.match(launcher, /^export NEMO_RELAY_PI_OPENAI_UPSTREAM='http:\/\/127\.0\.0\.1:9\/v1'$/mu);
+    assert.ok(launcher.includes(`'--extension' '${extensionPath}'`), launcher);
+  } finally {
+    await session?.stop();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+/** A start of the agent's runtime `runtimeId` with `runtime.keep_state`: core passes the agent's state folder. */
+function keptInput(workspace, baseUrl, settings, runtimeId, stateDir) {
+  const input = startInput(workspace, baseUrl, settings);
+  input.runtimeContext.runtime_id = runtimeId;
+  input.runtimeContext.state_dir = stateDir;
+  return input;
+}
+
+function userTexts(request) {
+  return request.body.messages
+    .filter((message) => message.role === "user")
+    .map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content));
+}
+
+test("with keep_state, a terminal conversation from one runtime continues in the next", { skip, timeout: 90_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-kept-")));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-kept-home-")));
+  const { server, requests, url } = await modelServer();
+  const state = join(workspace, "artifacts", ".fabric", "state", "nvidia.fabric.pi", "terminal-test");
+  const launcher = join(state, "interfaces", "terminal");
+  let session;
+  try {
+    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-one", state));
+    // The whole Pi directory is the state folder, where NemoClaw looks for a kept agent's interfaces.
+    assert.deepEqual(JSON.parse(await readFile(join(state, "interfaces", "tui.json"), "utf8")), {
+      version: 1,
+      mode: "launcher",
+      launcher: "terminal",
+      runtime_id: "rt-one",
+      workspace,
+      agent_dir: join(state, "pi-agent"),
+      session_dir: join(state, "pi-sessions"),
+    });
+    const first = await launch(launcher, home, ["--print", "remember the word heron"]).exited;
+    assert.equal(first.code, 0, first.stderr);
+    await session.stop();
+    session = undefined;
+    assert.equal(await exists(join(workspace, "artifacts", ".fabric", "pi", "runtimes")), false);
+
+    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-two", state));
+    const second = await launch(launcher, home, ["--continue", "--print", "which word?"]).exited;
+    assert.equal(second.code, 0, second.stderr);
+    assert.equal(requests.length, 2);
+    // The second runtime's terminal UI resumed the first runtime's conversation.
+    const texts = userTexts(requests[1]);
+    assert.ok(texts.some((text) => text.includes("remember the word heron")), JSON.stringify(texts));
+    assert.ok(texts.some((text) => text.includes("which word?")), JSON.stringify(texts));
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("with keep_state, a start replaces what an earlier runtime left but keeps Pi's credentials", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-kept-clean-")));
+  const { server, url } = await modelServer();
+  const state = join(workspace, "artifacts", ".fabric", "state", "nvidia.fabric.pi", "terminal-test");
+  let session;
+  try {
+    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-one", state));
+    // The runtime ends without stop, as when its host is killed; Pi saved a login of its own.
+    session = undefined;
+    await writeFile(join(state, "pi-agent", "auth.json"), "{\"other\":{\"type\":\"api_key\",\"key\":\"saved\"}}\n", { mode: 0o600 });
+    await mkdir(join(state, "interfaces", "tui.clients"), { recursive: true });
+    await writeFile(join(state, "interfaces", "tui.clients", "999999"), "");
+
+    // The next runtime has no system prompt and no terminal interface.
+    const input = keptInput(workspace, url, undefined, "rt-two", state);
+    delete input.config.instructions;
+    session = await sessionFactory().create(input);
+    for (const stale of ["tui.json", "tui.clients", "terminal", "fabric-terminal.ts"]) {
+      assert.equal(await exists(join(state, "interfaces", stale)), false, stale);
+    }
+    // Pi's configuration comes from this runtime's FabricConfig alone.
+    assert.equal(await exists(join(state, "pi-agent", "SYSTEM.md")), false);
+    assert.equal(session.configuration.systemPrompt, undefined);
+    // Credentials Pi saved itself survive.
+    assert.match(await readFile(join(state, "pi-agent", "auth.json"), "utf8"), /saved/);
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("with keep_state, the next start closes a terminal UI left open by a killed runtime", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-kept-stale-")));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-kept-stale-home-")));
+  const { server, url } = await modelServer();
+  const state = join(workspace, "artifacts", ".fabric", "state", "nvidia.fabric.pi", "terminal-test");
+  const registry = join(state, "interfaces", "tui.clients");
+  let session;
+  let terminal;
+  try {
+    await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-one", state));
+    // rt-one's host is gone without stop; its terminal UI keeps running.
+    terminal = launch(join(state, "interfaces", "terminal"), home, ["--mode", "rpc"], { stdin: "pipe" });
+    const deadline = Date.now() + 20_000;
+    while (!(await exists(registry)) || (await readdir(registry)).length === 0) {
+      assert.ok(Date.now() < deadline, "the terminal UI never registered");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-two", state));
+    // The new runtime started only after the old terminal UI stopped writing to the state folder.
+    assert.notEqual(terminal.child.exitCode ?? terminal.child.signalCode, null, "rt-one's terminal UI still runs");
+    assert.equal(JSON.parse(await readFile(join(state, "interfaces", "tui.json"), "utf8")).runtime_id, "rt-two");
+  } finally {
+    terminal?.child.kill("SIGKILL");
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("with keep_state, the SDK session's conversation is kept where the terminal UI finds it", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-kept-sdk-")));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-kept-sdk-home-")));
+  const { server, requests, url } = await modelServer();
+  const state = join(workspace, "artifacts", ".fabric", "state", "nvidia.fabric.pi", "terminal-test");
+  let session;
+  try {
+    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-one", state));
+    assert.equal((await session.prompt("invoked through the SDK")).text, "terminal-answer");
+    await session.stop();
+    session = undefined;
+
+    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-two", state));
+    const run = await launch(join(state, "interfaces", "terminal"), home, ["--continue", "--print", "and now?"]).exited;
+    assert.equal(run.code, 0, run.stderr);
+    assert.ok(userTexts(requests.at(-1)).some((text) => text.includes("invoked through the SDK")));
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+/** Run `action` while recording what the adapter writes to stderr. */
+async function capturingStderr(action) {
+  const written = [];
+  const write = process.stderr.write;
+  process.stderr.write = (chunk, ...rest) => {
+    written.push(String(chunk));
+    return write.call(process.stderr, chunk, ...rest);
+  };
+  try {
+    return { result: await action(), stderr: written.join("") };
+  } finally {
+    process.stderr.write = write;
+  }
+}
+
+/** A Relay factory whose runtime carries `sinks` as its ATOF sinks. */
+function relayWithAtofSinks(workspace, sinks) {
+  return {
+    async start() {
+      return {
+        extensionPath: join(workspace, "relay-extension"),
+        extensionEnvironment: {},
+        pluginConfig: {
+          version: 1,
+          components: [{ kind: "observability", enabled: true, config: { version: 4, atof: { enabled: true, sinks } } }],
+        },
+        stop: async () => undefined,
+      };
+    },
+  };
+}
+
+test("a native-only runtime warns that Fabric's invocation stream doesn't reach the terminal TUI", { skip }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-native-only-stream-")));
+  const collector = { type: "stream", url: "http://127.0.0.1:4319/atof", transport: "ndjson", name: "nemo-fabric-stream" };
+  const own = { type: "stream", url: "https://example.test/events", name: "team-events" };
+  const start = async (sinks) => {
+    const relay = relayWithAtofSinks(workspace, sinks);
+    const input = startInput(workspace, "http://127.0.0.1:9/v1", { sdk: { enabled: false }, interfaces: { terminal: {} } });
+    input.runtimeContext.telemetry = { relay_enabled: true };
+    return capturingStderr(async () => {
+      const session = await withTerminalInterface(new PiSdkSessionFactory(relay), new PiNativeOnlySessionFactory(relay)).create(input);
+      await session.stop();
+    });
+  };
+  try {
+    // streaming=True adds the collector's sink, which only invoke_stream() reads.
+    const warned = await start([collector, own]);
+    const lines = warned.stderr.split("\n").filter((line) => line.includes("nemo-fabric-stream"));
+    assert.equal(lines.length, 1, warned.stderr);
+    assert.match(lines[0], /sdk\.enabled is false/);
+    // A sink of the caller's own still receives the terminal TUI's Relay events: no warning.
+    const quiet = await start([own]);
+    assert.doesNotMatch(quiet.stderr, /warning/i);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
