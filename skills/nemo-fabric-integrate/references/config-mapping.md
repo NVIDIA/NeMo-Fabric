@@ -96,9 +96,12 @@ harness behavior. `directories`, `bundled`, and `duplicates` need an adapter
 whose descriptor advertises them, so check with `plan()` or `doctor()`. The
 adapter checks the folders when the runtime starts and reports loaded,
 skipped, and clashing skills under `output.skills`. Refer to
-[Configure Skills](https://github.com/NVIDIA/NeMo-Fabric/blob/main/docs/integrations/harness/skills.mdx). For controlled Codex runs, use the adapter's
-[explicit skill discovery](https://github.com/NVIDIA/NeMo-Fabric/blob/main/docs/integrations/harness/codex.mdx#explicit-skill-discovery)
-and verify the observed inventory in `output.skills.loaded`.
+[Configure Skills](https://github.com/NVIDIA/NeMo-Fabric/blob/main/docs/integrations/harness/skills.mdx).
+
+For controlled Codex runs, set `harness.settings.skill_discovery` to `explicit`
+and supply the allowed paths in `skills.paths`. An empty path list requests an
+empty inventory. Check the names in `output.skills.loaded`. Explicit discovery
+requires an API key via the selected model's `api_key_env`.
 
 Filtered per-server MCP configurations require adapter support for both `mcp`
 and `mcp.tool_filters`. An unfiltered server with `allowed_tools=None` and an
