@@ -1026,9 +1026,9 @@ def prepare_codex_relay(
                 "base_dir": base_dir,
                 "config": config.to_mapping(),
                 "runtime_context": context.to_mapping(),
-            }
+            },
+            relay_release=contract.version,
         )
-        relay_version.validate_atif_options(contract.version, plugin_config)
         config_path, plugin_config_path = common_utils.write_relay_configs(
             # Codex execution remains SDK-owned; Relay runs only as a gateway.
             relay_config=http_config,

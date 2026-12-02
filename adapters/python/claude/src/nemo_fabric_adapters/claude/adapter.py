@@ -596,9 +596,9 @@ def prepare_claude_relay(
                 "base_dir": base_dir,
                 "config": {"models": {"default": model.to_mapping()}},
                 "runtime_context": runtime_context.to_mapping(),
-            }
+            },
+            relay_release=contract.version,
         )
-        relay_version.validate_atif_options(contract.version, plugin_config)
         config_path, plugin_config_path = common_utils.write_relay_configs(
             relay_config={"agents": {"claude": {"command": "claude"}}, **http_config},
             plugin_config=plugin_config,

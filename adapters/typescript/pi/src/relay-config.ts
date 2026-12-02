@@ -277,7 +277,7 @@ export async function normalizeRelayOutputDirs(
   }
 }
 
-export async function loadRelayPluginConfig(input: AdapterStartInput): Promise<RelayPluginConfig> {
+export async function readRelayPluginConfig(): Promise<RelayPluginConfig> {
   const configPath = process.env.FABRIC_RELAY_CONFIG_PATH;
   if (!configPath) {
     throw new Error("FABRIC_RELAY_CONFIG_PATH is required when Relay is enabled");
@@ -311,7 +311,6 @@ export async function loadRelayPluginConfig(input: AdapterStartInput): Promise<R
   }
   pluginConfig.version ??= 1;
   pluginConfig.components ??= [];
-  await normalizeRelayOutputDirs(pluginConfig, input);
   return pluginConfig;
 }
 
