@@ -57,7 +57,15 @@ Run `openclaw doctor --fix` with the 2026.9.34 executable and the same path sett
 
 Managed runtimes and NeMo Fabric-owned services use temporary state by default. Set `runtime.keep_state=true` to retain the native Gateway home across restarts.
 
-For retained state moving from 2026.9.34 to 2026.11.13, run offline maintenance before starting the new Gateway. Preserve a private copy of the active generated configuration and its include files before stopping the NeMo Fabric runtime; the adapter removes its active configuration on stop. Inline a copy of the retained `fabric/plugins.json` as the maintenance copy's `plugins` object, replacing its `$include`; Doctor refuses to rewrite include-owned configuration. Keep any other relative includes valid. Leave the retained plugin settings and ownership record untouched; the adapter translates their prompt permission when writing the new release's native configuration. After stopping the Gateway, create and verify a fresh backup of the retained state, workspace, and configuration before running Doctor. An earlier migration backup may omit newer sessions and is not a rollback point for this upgrade. With the Gateway stopped, run the 2026.11.13 executable's `openclaw doctor --fix --non-interactive` against the retained `OPENCLAW_STATE_DIR` and the copied `OPENCLAW_CONFIG_PATH`, with the configuration's required environment references available. Restart after Doctor succeeds, and keep the verified backup for rollback. The adapter leaves this maintenance step to the operator.
+For retained state of a NeMo Fabric-managed Gateway moving from 2026.9.34 to 2026.11.13, perform offline maintenance:
+
+1. Before stopping the old runtime or releasing its prepared service, preserve a private copy of the active generated configuration and its include files. The adapter removes its active configuration on stop.
+2. Stop the Gateway, then create and verify a fresh backup of retained state, workspace, and configuration before running Doctor. An earlier migration backup may omit newer sessions and is not a rollback point for this upgrade.
+3. In the maintenance copy, replace the `plugins` object's `$include` with a copy of the retained `fabric/plugins.json` contents. Doctor refuses to rewrite include-owned configuration. Keep other relative includes valid. Leave the retained plugin settings and ownership record untouched; the adapter translates their prompt permission when writing the new release's native configuration.
+4. With the Gateway stopped, run the 2026.11.13 executable's `openclaw doctor --fix --non-interactive` against the retained `OPENCLAW_STATE_DIR` and the maintenance `OPENCLAW_CONFIG_PATH`, with the configuration's required environment references available.
+5. Restart after Doctor succeeds, and keep the verified backup for rollback. NeMo Fabric leaves this maintenance step to the operator.
+
+For a caller-owned Gateway, its deployment owner backs up and upgrades the native state and configuration with OpenClaw's Doctor command, using that deployment's existing state and configuration paths. NeMo Fabric's generated configuration and `fabric/plugins.json` are not required.
 
 ## Configuration
 
