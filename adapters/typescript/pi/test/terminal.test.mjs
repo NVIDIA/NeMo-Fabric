@@ -1020,6 +1020,41 @@ test("stop keeps a terminal UI whose identity can't be read just before SIGKILL"
   }
 });
 
+test("stop keeps a terminal UI that a denied signal leaves running", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-eperm-")));
+  const { server, url } = await modelServer();
+  const clients = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces", "tui.clients");
+  const kill = process.kill;
+  let session;
+  let terminal;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    terminal = await fakeTerminal(clients, { ignoreSigterm: false, recordStart: true });
+    const target = terminal.child.pid;
+    // Every real signal to the terminal UI, group or process, is denied, as for a process
+    // another user owns; liveness probes (signal 0) still work.
+    process.kill = (pid, signal) => {
+      if (Math.abs(pid) === target && signal !== 0) {
+        throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+      }
+      return kill.call(process, pid, signal);
+    };
+    await assert.rejects(session.stop(), { code: "pi_interface_cleanup_incomplete" });
+    process.kill = kill;
+    assert.equal(await exists(join(clients, String(target))), true);
+    assert.equal(running(target), true);
+  } finally {
+    process.kill = kill;
+    if (terminal !== undefined) {
+      for (const pid of [-terminal.child.pid, terminal.tool]) try { process.kill(pid, "SIGKILL"); } catch {}
+    }
+    await session?.stop().catch(() => undefined);
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("stop doesn't signal a freshly registered PID whose identity doesn't match", { skip, timeout: 60_000 }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-reused-")));
   const { server, url } = await modelServer();
