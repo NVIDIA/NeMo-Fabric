@@ -2,21 +2,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The launch helper the terminal launcher execs: `node terminal-launch.js <tui.json>
-// <pi cli> [pi arguments...]`. It registers this process with the runtime, reads the
-// runtime's attachment file, fetches the runtime's environment (environment.env and
-// the model key) over the runtime's owner-only socket, and replaces itself with
-// `node <pi cli> [pi arguments...]` under that environment. execve keeps the PID and
+// <runtime id> <pi cli> [pi arguments...]`. It registers this process with the runtime,
+// reads the runtime's attachment file and checks it belongs to that runtime, fetches the
+// runtime's environment (environment.env and the model key) over the runtime's
+// owner-only socket, and replaces itself with `node <pi cli> [pi arguments...]` under
+// that environment. execve keeps the PID and
 // the process identity, so the terminal UI's supervisor keeps the same registration,
 // and Node reads startup variables such as NODE_OPTIONS and NODE_EXTRA_CA_CERTS as it
 // would for the SDK session's process. No secret is written to disk.
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { fetchTerminalEnvironment, isRecord, ownProcessIdentity } from "./terminal-client.js";
 
-const [descriptorPath, cli, ...args] = process.argv.slice(2);
+const [descriptorPath, runtimeId, cli, ...args] = process.argv.slice(2);
 let registration: string | undefined;
 
 function unavailable(reason: string): never {
@@ -40,7 +41,7 @@ function reasonOf(error: unknown): string {
   return error instanceof SyntaxError ? "invalid response" : "error";
 }
 
-if (descriptorPath === undefined || cli === undefined) unavailable("usage");
+if (descriptorPath === undefined || runtimeId === undefined || cli === undefined) unavailable("usage");
 
 // Register before fetching the environment. Stop closes the environment socket before it
 // scans registrations, so any process that obtained the runtime's environment is
@@ -52,7 +53,10 @@ try {
   const clients = join(dirname(descriptorPath), "tui.clients");
   mkdirSync(clients, { recursive: true, mode: 0o700 });
   registration = join(clients, String(process.pid));
-  writeFileSync(registration, identity, { mode: 0o600 });
+  // Written whole, then renamed into place: a registration never holds a partial identity.
+  const staging = `${registration}.tmp`;
+  writeFileSync(staging, identity, { mode: 0o600 });
+  renameSync(staging, registration);
 } catch (error) {
   unavailable(`registration ${reasonOf(error)}`);
 }
@@ -61,6 +65,9 @@ let socketPath: string;
 try {
   const descriptor: unknown = JSON.parse(readFileSync(descriptorPath, "utf8"));
   if (!isRecord(descriptor) || typeof descriptor.env_socket !== "string") unavailable("no env_socket");
+  // With runtime.keep_state, a later runtime of the agent publishes tui.json at the same
+  // path; this launcher's arguments belong to the runtime that wrote it.
+  if (descriptor.runtime_id !== runtimeId) unavailable("another runtime");
   socketPath = descriptor.env_socket;
 } catch (error) {
   unavailable(error instanceof SyntaxError ? "invalid tui.json" : reasonOf(error));

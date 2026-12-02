@@ -4,12 +4,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { connect, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { PiSdkSessionFactory } from "../dist/pi-sdk.js";
 import { sdkEnabled } from "../dist/settings.js";
@@ -203,13 +204,14 @@ test("the launcher quotes its paths and refuses to run without the tui.json desc
     sessionDir: "/s",
     workspace: "/w",
     descriptor: "/m",
+    runtimeId: "rt-launcher",
     args: ["--no-approve"],
   });
   assert.match(script, /^#!\/bin\/sh\n/);
   assert.match(script, /if \[ ! -e '\/m' \]; then/);
   assert.match(script, /export PI_CODING_AGENT_DIR='\/a'\\''b'/);
   // The launch helper fetches the runtime's environment, then runs the CLI with the arguments.
-  assert.match(script, /exec '\/usr\/bin\/node' '--disable-warning=ExperimentalWarning' '\/opt\/fabric\/terminal-launch.js' '\/m' '\/opt\/pi\/cli.js' '--no-approve' "\$@"\n$/);
+  assert.match(script, /exec '\/usr\/bin\/node' '--disable-warning=ExperimentalWarning' '\/opt\/fabric\/terminal-launch.js' '\/m' 'rt-launcher' '\/opt\/pi\/cli.js' '--no-approve' "\$@"\n$/);
 });
 
 test("the terminal factory passes a session through unchanged without interfaces.terminal", async () => {
@@ -615,14 +617,16 @@ test("the environment socket keeps every variable name, including __proto__, and
   }
 });
 
-const LAUNCH_HELPER = new URL("../dist/terminal-launch.js", import.meta.url).pathname;
+const LAUNCH_HELPER = fileURLToPath(new URL("../dist/terminal-launch.js", import.meta.url));
 /** A stand-in for the pi CLI: prints what it was started with, then waits. */
 const STAND_IN_CLI = `console.log(JSON.stringify({ pid: process.pid, value: process.env.FROM_RUNTIME ?? null }));
 setTimeout(() => {}, Number(process.argv[2] ?? 0));
 `;
 
-function runHelper(descriptor, cli, args = []) {
-  const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", LAUNCH_HELPER, descriptor, cli, ...args], {
+function runHelper(descriptor, cli, args = [], runtimeId = "rt-helper") {
+  const child = spawn(process.execPath, [
+    "--disable-warning=ExperimentalWarning", LAUNCH_HELPER, descriptor, runtimeId, cli, ...args,
+  ], {
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -645,7 +649,7 @@ test("the launch helper registers before it fetches the runtime's environment", 
   });
   await new Promise((resolve) => server.listen(socket, resolve));
   try {
-    await writeFile(join(directory, "tui.json"), JSON.stringify({ env_socket: socket }));
+    await writeFile(join(directory, "tui.json"), JSON.stringify({ runtime_id: "rt-helper", env_socket: socket }));
     await writeFile(join(directory, "cli.mjs"), STAND_IN_CLI);
     helper = runHelper(join(directory, "tui.json"), join(directory, "cli.mjs"));
     const run = await helper.exited;
@@ -670,7 +674,7 @@ test("the launch helper refuses to start Pi when it can't register", { timeout: 
   });
   await new Promise((resolve) => server.listen(socket, resolve));
   try {
-    await writeFile(join(directory, "tui.json"), JSON.stringify({ env_socket: socket }));
+    await writeFile(join(directory, "tui.json"), JSON.stringify({ runtime_id: "rt-helper", env_socket: socket }));
     // The registry can't be created: a file is in its place.
     await writeFile(join(directory, "tui.clients"), "");
     await writeFile(join(directory, "cli.mjs"), STAND_IN_CLI);
@@ -685,6 +689,73 @@ test("the launch helper refuses to start Pi when it can't register", { timeout: 
   }
 });
 
+test("the launch helper refuses another runtime's tui.json", { timeout: 30_000 }, async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-helper-runtime-")));
+  const socket = join(directory, "env.sock");
+  let fetched = false;
+  const server = createNetServer((connection) => {
+    fetched = true;
+    connection.end(JSON.stringify({ version: 1, env: {} }));
+  });
+  await new Promise((resolve) => server.listen(socket, resolve));
+  try {
+    // A later runtime of the agent published at the same path (runtime.keep_state).
+    await writeFile(join(directory, "tui.json"), JSON.stringify({ runtime_id: "rt-later", env_socket: socket }));
+    await writeFile(join(directory, "cli.mjs"), STAND_IN_CLI);
+    const run = await runHelper(join(directory, "tui.json"), join(directory, "cli.mjs"), [], "rt-earlier").exited;
+    assert.equal(run.code, 1);
+    assert.match(run.stderr, /another runtime/);
+    assert.equal(fetched, false);
+    assert.equal(run.stdout, "");
+  } finally {
+    server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("the terminal interface refuses MCP headers that reference variables it sets", { skip }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-header-reserved-")));
+  try {
+    const input = startInput(workspace, "http://127.0.0.1:9/v1", { interfaces: { terminal: {} } });
+    input.config.mcp = { servers: { remote: { transport: "streamable-http", url: "https://mcp.example.com/mcp",
+      custom_headers: { Authorization: "Bearer ${TERM}" } } } };
+    input.runtimeContext.environment.env.TERM = "runtime-value";
+    await assert.rejects(sessionFactory().create(input), { code: "pi_mcp_header_variable_reserved" });
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("stop keeps, and doesn't signal, a live terminal UI whose registration can't be read", {
+  skip: skip || (process.getuid?.() === 0 ? "root reads any file" : false),
+  timeout: 60_000,
+}, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-unreadable-")));
+  const { server, url } = await modelServer();
+  const clients = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces", "tui.clients");
+  let session;
+  let terminal;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    terminal = await fakeTerminal(clients, { ignoreSigterm: false, recordStart: true });
+    // Suspended, so its registration stays unreadable.
+    process.kill(terminal.child.pid, "SIGSTOP");
+    const registration = join(clients, String(terminal.child.pid));
+    await chmod(registration, 0o000);
+    await assert.rejects(session.stop(), { code: "pi_interface_cleanup_incomplete" });
+    assert.equal(await exists(registration), true);
+    assert.equal(await survivesResume(terminal.child.pid), true);
+  } finally {
+    if (terminal !== undefined) {
+      for (const pid of [-terminal.child.pid, terminal.tool]) try { process.kill(pid, "SIGKILL"); } catch {}
+    }
+    await session?.stop().catch(() => undefined);
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("stop kills a launch suspended after it registered", { skip, timeout: 60_000 }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-paused-launch-")));
   const { server, url } = await modelServer();
@@ -694,7 +765,7 @@ test("stop kills a launch suspended after it registered", { skip, timeout: 60_00
     session = await sessionFactory().create(startInput(workspace, url, { sdk: { enabled: false }, interfaces: { terminal: {} } }));
     const interfaces = join(session.configuration.runtimeDir, "interfaces");
     await writeFile(join(workspace, "cli.mjs"), STAND_IN_CLI);
-    helper = runHelper(join(interfaces, "tui.json"), join(workspace, "cli.mjs"), ["60000"]);
+    helper = runHelper(join(interfaces, "tui.json"), join(workspace, "cli.mjs"), ["60000"], "rt-terminal");
     const registration = join(interfaces, "tui.clients", String(helper.child.pid));
     const deadline = Date.now() + 10_000;
     while (!existsSync(registration) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
@@ -1275,12 +1346,12 @@ test("the terminal interface warns that streamed SDK invocations share Relay's s
 
 test("the launcher clears Relay variables inherited from the person's shell", () => {
   const script = launcherScript({
-    node: "/node", helper: "/helper", cli: "/pi", agentDir: "/a", sessionDir: "/s", workspace: "/w", descriptor: "/d", args: [],
+    node: "/node", helper: "/helper", cli: "/pi", agentDir: "/a", sessionDir: "/s", workspace: "/w", descriptor: "/d", runtimeId: "rt", args: [],
   });
   assert.match(script, /^unset NEMO_RELAY_PI_COMMAND NEMO_RELAY_PI_GATEWAY_URL NEMO_RELAY_PI_OPENAI_UPSTREAM NEMO_RELAY_PI_ANTHROPIC_UPSTREAM$/m);
   // The runtime's own Relay variables are exported after the unset.
   const relay = launcherScript({
-    node: "/node", helper: "/helper", cli: "/pi", agentDir: "/a", sessionDir: "/s", workspace: "/w", descriptor: "/d", args: [],
+    node: "/node", helper: "/helper", cli: "/pi", agentDir: "/a", sessionDir: "/s", workspace: "/w", descriptor: "/d", runtimeId: "rt", args: [],
     environment: { NEMO_RELAY_PI_GATEWAY_URL: "http://127.0.0.1:1" },
   });
   assert.ok(relay.indexOf("unset ") < relay.indexOf("export NEMO_RELAY_PI_GATEWAY_URL="));

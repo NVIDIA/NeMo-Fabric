@@ -49,7 +49,7 @@ const CONNECTION_TIMEOUT_MS = 5_000;
 const ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
 
 /** The variables MCP HTTP headers reference, which the SDK session resolves from the runtime's environment. */
-function mcpHeaderVariables(config: AgentConfig): string[] {
+export function mcpHeaderVariables(config: AgentConfig): string[] {
   const names = new Set<string>();
   for (const server of Object.values(config.mcp?.servers ?? {})) {
     for (const value of Object.values(server.custom_headers ?? {})) {

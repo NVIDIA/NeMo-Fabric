@@ -18,7 +18,7 @@ import { LifecycleError, type AdapterStartInput } from "nemo-fabric-adapters-com
 
 import { agentDirectory, keepsState, runtimeDirectory, sessionDirectory, writeAgentDirectory } from "./agent-directory.js";
 import { terminalEnabled } from "./settings.js";
-import { LAUNCHER_ENV_NAMES, TERMINAL_ENV_NAMES } from "./terminal-environment.js";
+import { LAUNCHER_ENV_NAMES, mcpHeaderVariables, TERMINAL_ENV_NAMES } from "./terminal-environment.js";
 
 export interface PiNativeCustomTool {
   name: string;
@@ -842,6 +842,18 @@ export async function preparePiConfiguration(input: AdapterStartInput): Promise<
       "pi_api_key_env_invalid",
       "Pi's terminal interface requires api_key_env to be a valid environment variable name",
       { metadata: { field: "models.api_key_env" } },
+    );
+  }
+  const reservedHeaderVariables = terminal
+    ? mcpHeaderVariables(input.config).filter((name) => LAUNCHER_ENV_NAMES.has(name) || TERMINAL_ENV_NAMES.has(name))
+    : [];
+  if (reservedHeaderVariables.length > 0) {
+    // The terminal UI's environment never takes the runtime's value for these names, so a
+    // header that references one would resolve differently there than in the SDK session.
+    throw new LifecycleError(
+      "pi_mcp_header_variable_reserved",
+      "Pi's terminal interface sets the variables an MCP header references; reference other variables",
+      { metadata: { variables: reservedHeaderVariables } },
     );
   }
   if (terminal && (LAUNCHER_ENV_NAMES.has(apiKeyEnv) || TERMINAL_ENV_NAMES.has(apiKeyEnv))) {
