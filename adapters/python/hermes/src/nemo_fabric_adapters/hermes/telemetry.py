@@ -100,12 +100,11 @@ def validate_hermes_relay_compatibility() -> tuple[int, int, int]:
     return installed
 
 
-def write_hermes_relay_plugin_config(
+def load_hermes_relay_plugin_config(
     payload: dict[str, Any], *, relay_version: tuple[int, int, int]
-) -> tuple[Path, dict[str, Any]]:
-    """Stage Fabric's resolved Relay config for Hermes' bundled integration."""
+) -> dict[str, Any]:
+    """Prepare and validate Relay config before changing the Hermes home."""
 
-    common_utils.reject_ambient_relay_plugin_config()
     hermes_plugin_config = common_utils.load_relay_plugin_config(payload)
     validate_atif_options(relay_version, hermes_plugin_config)
     for component in hermes_plugin_config.get("components", []):
@@ -122,9 +121,16 @@ def write_hermes_relay_plugin_config(
             if isinstance(sink, dict) and sink.get("type") == "file":
                 if sink.get("mode") == "overwrite":
                     sink["mode"] = "append"
+    return hermes_plugin_config
+
+
+def write_hermes_relay_plugin_config(hermes_plugin_config: dict[str, Any]) -> Path:
+    """Stage the prepared config using the selected Hermes home."""
+
+    common_utils.reject_ambient_relay_plugin_config()
     _, plugin_config_path = common_utils.write_relay_configs(
         plugin_config=hermes_plugin_config
     )
     if plugin_config_path is None:
         raise RuntimeError("Hermes Relay plugin configuration was not generated")
-    return plugin_config_path, hermes_plugin_config
+    return plugin_config_path

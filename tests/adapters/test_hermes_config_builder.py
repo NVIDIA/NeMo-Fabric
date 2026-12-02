@@ -73,7 +73,7 @@ def test_dynamic_relay_plugins_reach_hermes_toml(
     wrapper_path = tmp_path / "relay.json"
     wrapper_path.write_text(json.dumps({"relay": {"config": resolved}}))
     os.environ["FABRIC_RELAY_CONFIG_PATH"] = str(wrapper_path)
-    config_path, staged = telemetry.write_hermes_relay_plugin_config(
+    staged = telemetry.load_hermes_relay_plugin_config(
         {
             "agent_name": "dynamic-plugin-test",
             "base_dir": str(tmp_path),
@@ -81,6 +81,7 @@ def test_dynamic_relay_plugins_reach_hermes_toml(
         },
         relay_version=(0, 11, 0),
     )
+    config_path = telemetry.write_hermes_relay_plugin_config(staged)
 
     with config_path.open("rb") as stream:
         saved = tomllib.load(stream)
@@ -127,17 +128,82 @@ def test_hermes_atif_overrides_require_supported_relay(
 
     if not supported:
         with pytest.raises(RelayAtifOptionsUnsupported, match="NeMo Relay >=0.11.0"):
-            telemetry.write_hermes_relay_plugin_config(payload, relay_version=version)
+            telemetry.load_hermes_relay_plugin_config(payload, relay_version=version)
         assert not (tmp_path / "relay-config" / "plugins.toml").exists()
         return
 
-    path, _ = telemetry.write_hermes_relay_plugin_config(payload, relay_version=version)
+    config = telemetry.load_hermes_relay_plugin_config(payload, relay_version=version)
+    path = telemetry.write_hermes_relay_plugin_config(config)
     with path.open("rb") as stream:
         observed = tomllib.load(stream)["components"][0]["config"]
     assert observed["atif"]["enabled"] is True
     for field, value in atif_overrides.items():
         assert observed["atif"][field] is value
     assert observed["atof"]["enabled"] is False
+
+
+async def test_unsupported_hermes_atif_override_preserves_kept_home(
+    monkeypatch, tmp_path
+):
+    from nemo_fabric_adapters.hermes.adapter import HermesRuntime
+
+    kept_home = tmp_path / "kept-home"
+    keep_file = kept_home / "interfaces" / "agent-config.json"
+    keep_file.parent.mkdir(parents=True)
+    keep_file.write_text("{}")
+    wrapper = tmp_path / "relay.json"
+    wrapper.write_text(
+        json.dumps(
+            {
+                "relay": {
+                    "config": {
+                        "version": 4,
+                        "atif": {"enabled": True, "include_observed_events": False},
+                    }
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("FABRIC_RELAY_CONFIG_PATH", str(wrapper))
+    monkeypatch.setenv("HOME", str(tmp_path / "original-home"))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "original-hermes"))
+    monkeypatch.setattr(
+        telemetry, "validate_hermes_relay_compatibility", lambda: (0, 10, 7)
+    )
+
+    payload = {
+        "base_dir": str(tmp_path),
+        "config": AgentConfig.from_mapping(
+            {
+                "harness": {"settings": {}},
+                "models": {"default": {"provider": "nvidia", "model": "test-model"}},
+            }
+        ),
+        "runtime_context": {
+            "runtime_id": "hermes-runtime",
+            "request_id": "test",
+            "invocation_id": "test",
+            "state_dir": str(kept_home),
+            "artifacts": {},
+            "environment": {
+                "environment_id": "env",
+                "provider": "test",
+                "control_location": "in_env_control",
+                "ownership": "caller_owned",
+                "workspace": str(tmp_path),
+            },
+            "telemetry": {
+                "relay_enabled": True,
+                "metadata": {"telemetry_providers": ["relay"]},
+            },
+        },
+    }
+    with pytest.raises(lifecycle.LifecycleError) as caught:
+        await HermesRuntime().start(payload)
+    assert caught.value.code == "hermes_relay_atif_options_unsupported"
+    assert keep_file.read_text() == "{}"
+    assert os.environ["HOME"] == str(tmp_path / "original-home")
+    assert os.environ["HERMES_HOME"] == str(tmp_path / "original-hermes")
 
 
 def test_build_hermes_config_omits_unset_values_without_hermes_agent():

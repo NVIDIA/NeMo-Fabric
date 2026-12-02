@@ -237,6 +237,17 @@ class HermesRuntime:
                 else None
             )
             relay_enabled = relay_release is not None
+            relay_plugin_config = None
+            if relay_release is not None:
+                relay_payload = {**payload, "config": agent_config.to_mapping()}
+                try:
+                    relay_plugin_config = telemetry.load_hermes_relay_plugin_config(
+                        relay_payload, relay_version=relay_release
+                    )
+                except RelayAtifOptionsUnsupported as error:
+                    raise lifecycle.LifecycleError(
+                        "hermes_relay_atif_options_unsupported", str(error)
+                    ) from error
             self._agent_config = agent_config
             self._settings = configuration._settings(agent_config)
             interface_ports = interfaces.interface_ports(self._settings)
@@ -332,19 +343,11 @@ class HermesRuntime:
                 self._mounted_plugin_links,
             )
 
-            if relay_release is not None:
-                relay_payload = {**payload, "config": agent_config.to_mapping()}
-                try:
-                    (
-                        self._relay_plugin_config_path,
-                        self._relay_plugin_config,
-                    ) = telemetry.write_hermes_relay_plugin_config(
-                        relay_payload, relay_version=relay_release
-                    )
-                except RelayAtifOptionsUnsupported as error:
-                    raise lifecycle.LifecycleError(
-                        "hermes_relay_atif_options_unsupported", str(error)
-                    ) from error
+            if relay_plugin_config is not None:
+                self._relay_plugin_config_path = telemetry.write_hermes_relay_plugin_config(
+                    relay_plugin_config
+                )
+                self._relay_plugin_config = relay_plugin_config
                 for name in telemetry.HERMES_RELAY_ENV_NAMES:
                     os.environ.pop(name, None)
                 os.environ["HERMES_NEMO_RELAY_PLUGINS_TOML"] = str(
