@@ -8,11 +8,12 @@
 // so they reach the terminal UI from memory and are never written to disk; the
 // launcher stays free of secrets. Stop closes the socket before it closes terminal UIs.
 
-import { chmod, mkdtemp, rm } from "node:fs/promises";
-import { createServer, type Server } from "node:net";
+import { chmod, lstat, mkdtemp, readdir, rm } from "node:fs/promises";
+import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 
+import type { AgentConfig } from "nemo-fabric-adapter-contract";
 import { LifecycleError, type AdapterStartInput } from "nemo-fabric-adapters-common";
 
 import { RELAY_ENV_NAMES } from "./relay.js";
@@ -27,24 +28,63 @@ export const LAUNCHER_ENV_NAMES: ReadonlySet<string> = new Set([
   ...RELAY_ENV_NAMES,
 ]);
 
+/** Variables that describe the person's terminal; the person's shell keeps them. */
+export const TERMINAL_ENV_NAMES: ReadonlySet<string> = new Set([
+  "TERM",
+  "COLORTERM",
+  "COLUMNS",
+  "LINES",
+  "TERM_PROGRAM",
+  "TERM_PROGRAM_VERSION",
+]);
+
 /** The private directory that holds a runtime's environment socket. */
 const SOCKET_DIRECTORY_PREFIX = "nemo-fabric-pi-tui-";
 const SOCKET_NAME = "env.sock";
+/** Linux limits a Unix socket path to 107 bytes; keep well inside it. */
+const SOCKET_PATH_MAX_BYTES = 100;
+/** How long a client may hold a connection before the server drops it. */
+const CONNECTION_TIMEOUT_MS = 5_000;
+
+const ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
+
+/** The variables MCP HTTP headers reference, which the SDK session resolves from the runtime's environment. */
+function mcpHeaderVariables(config: AgentConfig): string[] {
+  const names = new Set<string>();
+  for (const server of Object.values(config.mcp?.servers ?? {})) {
+    for (const value of Object.values(server.custom_headers ?? {})) {
+      for (const match of String(value).matchAll(ENV_REFERENCE)) names.add(match[1]!);
+    }
+  }
+  return [...names];
+}
 
 /**
- * What a terminal UI gets from the runtime: its environment.env and the model key under
- * its api_key_env name, as the embedded SDK session resolves them, without the variables
- * the launcher controls.
+ * What a terminal UI gets from the runtime: its environment.env, plus the model key and
+ * the variables MCP headers reference, which the SDK session also looks up in the
+ * adapter's own environment. The variables the launcher controls, and those that
+ * describe the person's terminal, are left out.
  */
 export function terminalEnvironment(input: AdapterStartInput, apiKeyEnv: string): Record<string, string> {
   const runtime = input.runtimeContext.environment.env ?? {};
-  const environment: Record<string, string> = {};
-  for (const [name, value] of Object.entries(runtime)) {
-    if (!LAUNCHER_ENV_NAMES.has(name)) environment[name] = value;
+  const environment: Record<string, string> = { ...runtime };
+  for (const name of [apiKeyEnv, ...mcpHeaderVariables(input.config)]) {
+    const value = runtime[name] ?? process.env[name];
+    if (value !== undefined && value.length > 0) environment[name] = value;
   }
-  const key = runtime[apiKeyEnv] ?? process.env[apiKeyEnv];
-  if (key !== undefined && key.length > 0 && !LAUNCHER_ENV_NAMES.has(apiKeyEnv)) environment[apiKeyEnv] = key;
+  for (const name of Object.keys(environment)) {
+    if (LAUNCHER_ENV_NAMES.has(name) || TERMINAL_ENV_NAMES.has(name)) delete environment[name];
+  }
   return environment;
+}
+
+/** A private directory for the socket, short enough for a Unix socket path. */
+async function socketDirectory(): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), SOCKET_DIRECTORY_PREFIX));
+  if (Buffer.byteLength(join(directory, SOCKET_NAME)) <= SOCKET_PATH_MAX_BYTES) return directory;
+  // A long TMPDIR: fall back to /tmp.
+  await rm(directory, { recursive: true, force: true });
+  return mkdtemp(join("/tmp", SOCKET_DIRECTORY_PREFIX));
 }
 
 /**
@@ -56,35 +96,50 @@ export function terminalEnvironment(input: AdapterStartInput, apiKeyEnv: string)
 export class PiTerminalEnvironmentServer {
   readonly socketPath: string;
   private readonly server: Server;
-  private closed = false;
+  private readonly connections: Set<Socket>;
+  private closing: Promise<void> | undefined;
+  private removed = false;
 
-  private constructor(socketPath: string, server: Server) {
+  private constructor(socketPath: string, server: Server, connections: Set<Socket>) {
     this.socketPath = socketPath;
     this.server = server;
+    this.connections = connections;
   }
 
   static async start(environment: Readonly<Record<string, string>>): Promise<PiTerminalEnvironmentServer> {
     const payload = `${JSON.stringify({ version: 1, env: environment })}\n`;
+    const connections = new Set<Socket>();
     let directory: string | undefined;
+    let server: Server | undefined;
     try {
       // mkdtemp creates the directory owner-only (0700); the socket is 0600 inside it.
-      directory = await mkdtemp(join(tmpdir(), SOCKET_DIRECTORY_PREFIX));
+      directory = await socketDirectory();
       const socketPath = join(directory, SOCKET_NAME);
-      const server = createServer((socket) => {
+      server = createServer((socket) => {
+        connections.add(socket);
+        socket.on("close", () => connections.delete(socket));
         socket.on("error", () => undefined);
+        // A client that never reads or closes can't hold the connection, or stop, open.
+        socket.setTimeout(CONNECTION_TIMEOUT_MS, () => socket.destroy());
         socket.end(payload);
       });
+      const listening = server;
       await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(socketPath, () => {
-          server.off("error", reject);
+        listening.once("error", reject);
+        listening.listen(socketPath, () => {
+          listening.off("error", reject);
           resolve();
         });
       });
-      server.unref();
+      listening.on("error", (error) => {
+        process.stderr.write(`Pi terminal environment socket error: ${error.message}\n`);
+      });
+      listening.unref();
       await chmod(socketPath, 0o600);
-      return new PiTerminalEnvironmentServer(socketPath, server);
+      return new PiTerminalEnvironmentServer(socketPath, listening, connections);
     } catch (error) {
+      for (const socket of connections) socket.destroy();
+      if (server?.listening === true) server.close();
       if (directory !== undefined) await rm(directory, { recursive: true, force: true }).catch(() => undefined);
       throw new LifecycleError("pi_terminal_unavailable", "Pi's terminal environment socket could not be opened", {
         metadata: { cause: error instanceof Error ? error.message : String(error) },
@@ -92,22 +147,42 @@ export class PiTerminalEnvironmentServer {
     }
   }
 
-  /** Stop answering, then remove the socket and its directory. */
+  /** Stop answering, drop open connections, then remove the socket and its directory. */
   async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    await new Promise<void>((resolve) => this.server.close(() => resolve()));
-    await removeSocketDirectory(this.socketPath);
+    if (this.closing === undefined) {
+      // close() refuses new connections at once; its callback waits for open ones, so drop them.
+      this.closing = new Promise<void>((resolve) => this.server.close(() => resolve()));
+      for (const socket of this.connections) socket.destroy();
+    }
+    await this.closing;
+    if (!this.removed) {
+      await removeSocketDirectory(this.socketPath);
+      this.removed = true;
+    }
   }
 }
 
 /**
  * Remove a terminal environment socket's private directory, as a runtime that ended
- * without stop can leave it. Only a path this module created is removed.
+ * without stop can leave it. It removes only an absolute path this module created: a
+ * directory named for it, owned by this user, holding nothing but the socket. Removal
+ * is best effort: a failure is reported, never thrown, so it can't block a start.
  */
 export async function removeSocketDirectory(socketPath: unknown): Promise<void> {
-  if (typeof socketPath !== "string" || basename(socketPath) !== SOCKET_NAME) return;
+  if (typeof socketPath !== "string" || !isAbsolute(socketPath) || basename(socketPath) !== SOCKET_NAME) return;
   const directory = dirname(socketPath);
   if (!basename(directory).startsWith(SOCKET_DIRECTORY_PREFIX)) return;
-  await rm(directory, { recursive: true, force: true });
+  try {
+    const info = await lstat(directory);
+    if (!info.isDirectory() || (process.getuid !== undefined && info.uid !== process.getuid())) return;
+    const entries = await readdir(directory);
+    if (entries.some((entry) => entry !== SOCKET_NAME)) return;
+    await rm(directory, { recursive: true, force: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    process.stderr.write(
+      `Pi warning: the terminal environment socket directory ${directory} could not be removed: ` +
+      `${(error as NodeJS.ErrnoException).code ?? "error"}\n`,
+    );
+  }
 }

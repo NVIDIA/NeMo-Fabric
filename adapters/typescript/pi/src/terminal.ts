@@ -154,7 +154,9 @@ export function launcherScript(options: {
     `unset ${RELAY_ENV_NAMES.join(" ")}`,
     ...exports,
     `cd ${shellQuote(options.workspace)} || exit 1`,
-    `exec ${[options.node, options.helper, options.descriptor, options.cli, ...options.args].map(shellQuote).join(" ")} "$@"`,
+    // The helper uses process.execve, still experimental in Node; keep its warning off the TUI.
+    `exec ${[options.node, "--disable-warning=ExperimentalWarning", options.helper, options.descriptor, options.cli,
+      ...options.args].map(shellQuote).join(" ")} "$@"`,
     "",
   ].join("\n");
 }

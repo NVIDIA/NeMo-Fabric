@@ -4,37 +4,64 @@
 // The launch helper the terminal launcher execs: `node terminal-launch.js <tui.json>
 // <pi cli> [pi arguments...]`. It reads the runtime's attachment file, fetches the
 // runtime's environment (environment.env and the model key) over the runtime's
-// owner-only socket, adds it to its own environment in memory, and then runs the `pi`
-// CLI in this same process, so the terminal UI keeps this process's PID. It holds
-// nothing on disk.
+// owner-only socket, and replaces itself with `node <pi cli> [pi arguments...]` under
+// that environment. execve keeps the PID, and Node reads startup variables such as
+// NODE_OPTIONS and NODE_EXTRA_CA_CERTS as it would for the SDK session's process.
+// Nothing is written to disk.
 
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 import { fetchTerminalEnvironment, isRecord } from "./terminal-client.js";
 
-function unavailable(): never {
+function unavailable(reason: string): never {
+  // Only a reason code: an error message could quote part of a response.
   process.stderr.write(
-    "This NeMo Fabric runtime is not running, or its terminal environment is unavailable.\n",
+    `This NeMo Fabric runtime is not running, or its terminal environment is unavailable (${reason}).\n`,
   );
   process.exit(1);
 }
 
+function reasonOf(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (typeof code === "string") return code;
+  return error instanceof SyntaxError ? "invalid response" : "error";
+}
+
 const [descriptorPath, cli, ...args] = process.argv.slice(2);
-if (descriptorPath === undefined || cli === undefined) unavailable();
+if (descriptorPath === undefined || cli === undefined) unavailable("usage");
+
+let socketPath: string;
+try {
+  const descriptor: unknown = JSON.parse(readFileSync(descriptorPath, "utf8"));
+  if (!isRecord(descriptor) || typeof descriptor.env_socket !== "string") unavailable("no env_socket");
+  socketPath = descriptor.env_socket;
+} catch (error) {
+  unavailable(error instanceof SyntaxError ? "invalid tui.json" : reasonOf(error));
+}
 
 let environment: Record<string, string>;
 try {
-  const descriptor: unknown = JSON.parse(readFileSync(descriptorPath, "utf8"));
-  if (!isRecord(descriptor) || typeof descriptor.env_socket !== "string") unavailable();
-  environment = await fetchTerminalEnvironment(descriptor.env_socket);
-} catch {
-  unavailable();
+  environment = await fetchTerminalEnvironment(socketPath);
+} catch (error) {
+  unavailable(reasonOf(error));
 }
 
 // The runtime's values win for its names, so the terminal UI runs with the configuration
 // the SDK session uses; everything else comes from the person's shell.
-Object.assign(process.env, environment);
-// The pi CLI runs main(process.argv.slice(2)) when it loads.
-process.argv = [process.argv[0]!, cli, ...args];
-await import(pathToFileURL(cli).href);
+const merged: Record<string, string> = {};
+for (const [name, value] of Object.entries(process.env)) {
+  if (value !== undefined) merged[name] = value;
+}
+Object.assign(merged, environment);
+
+if (typeof process.execve === "function") {
+  // As the launcher's exec did: a fresh Node, same PID, with the merged environment.
+  process.execve(process.execPath, [process.execPath, cli, ...args], merged);
+} else {
+  // Without execve, run the CLI in this process; startup-only Node variables don't apply.
+  Object.assign(process.env, environment);
+  // The pi CLI runs main(process.argv.slice(2)) when it loads.
+  process.argv = [process.argv[0]!, cli, ...args];
+  await import(pathToFileURL(cli).href);
+}

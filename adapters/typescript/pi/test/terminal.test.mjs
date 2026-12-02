@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { connect, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -22,7 +23,13 @@ import {
   withTerminalInterface,
 } from "../dist/terminal.js";
 import { runtimeDirectory } from "../dist/agent-directory.js";
-import { LAUNCHER_ENV_NAMES, terminalEnvironment } from "../dist/terminal-environment.js";
+import {
+  LAUNCHER_ENV_NAMES,
+  PiTerminalEnvironmentServer,
+  removeSocketDirectory,
+  terminalEnvironment,
+} from "../dist/terminal-environment.js";
+import { fetchTerminalEnvironment } from "../dist/terminal-client.js";
 
 const [major, minor] = process.versions.node.split(".").map(Number);
 const skip = major > 22 || (major === 22 && minor >= 19) ? false : "Pi requires Node >=22.19";
@@ -201,7 +208,7 @@ test("the launcher quotes its paths and refuses to run without the tui.json desc
   assert.match(script, /if \[ ! -e '\/m' \]; then/);
   assert.match(script, /export PI_CODING_AGENT_DIR='\/a'\\''b'/);
   // The launch helper fetches the runtime's environment, then runs the CLI with the arguments.
-  assert.match(script, /exec '\/usr\/bin\/node' '\/opt\/fabric\/terminal-launch.js' '\/m' '\/opt\/pi\/cli.js' '--no-approve' "\$@"\n$/);
+  assert.match(script, /exec '\/usr\/bin\/node' '--disable-warning=ExperimentalWarning' '\/opt\/fabric\/terminal-launch.js' '\/m' '\/opt\/pi\/cli.js' '--no-approve' "\$@"\n$/);
 });
 
 test("the terminal factory passes a session through unchanged without interfaces.terminal", async () => {
@@ -836,6 +843,107 @@ test("the terminal environment is the runtime's environment.env and model key, w
     assert.deepEqual(terminalEnvironment(input, "FABRIC_TEST_PROCESS_KEY"), { FABRIC_TEST_PROCESS_KEY: "process-key" });
   } finally {
     delete process.env.FABRIC_TEST_PROCESS_KEY;
+  }
+});
+
+test("the terminal environment leaves the person's terminal variables and resolves MCP header variables as the SDK does", () => {
+  const input = startInput("/workspace", "http://127.0.0.1:9/v1");
+  input.runtimeContext.environment.env = { TEST_API_KEY: RUNTIME_KEY, TERM: "dumb", COLUMNS: "40", LOG_LEVEL: "debug" };
+  input.config.mcp = { servers: { remote: { transport: "streamable-http", url: "https://mcp.example.com/mcp",
+    custom_headers: { Authorization: "Bearer ${FABRIC_TEST_HEADER_TOKEN}" } } } };
+  process.env.FABRIC_TEST_HEADER_TOKEN = "from-adapter-process";
+  try {
+    assert.deepEqual(terminalEnvironment(input, "TEST_API_KEY"), {
+      TEST_API_KEY: RUNTIME_KEY,
+      LOG_LEVEL: "debug",
+      FABRIC_TEST_HEADER_TOKEN: "from-adapter-process",
+    });
+  } finally {
+    delete process.env.FABRIC_TEST_HEADER_TOKEN;
+  }
+});
+
+test("the environment client rejects a response that isn't the runtime's", async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-env-client-")));
+  const socket = join(directory, "s.sock");
+  const server = createNetServer((connection) => connection.end(JSON.stringify({ version: 2, env: {} })));
+  await new Promise((resolve) => server.listen(socket, resolve));
+  try {
+    await assert.rejects(fetchTerminalEnvironment(socket), /unexpected response/);
+    await assert.rejects(fetchTerminalEnvironment(join(directory, "missing.sock")), { code: "ENOENT" });
+  } finally {
+    server.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("stop isn't held up by a client that keeps the environment socket open", { timeout: 30_000 }, async () => {
+  const server = await PiTerminalEnvironmentServer.start({ VALUE: "x" });
+  // Connects and never reads or closes, as a suspended launch helper would.
+  const client = connect(server.socketPath);
+  client.pause();
+  await new Promise((resolve) => client.once("connect", resolve));
+  const started = Date.now();
+  await server.close();
+  assert.ok(Date.now() - started < 2_000, `close took ${Date.now() - started} ms`);
+  assert.equal(await exists(dirname(server.socketPath)), false);
+  client.destroy();
+});
+
+test("socket directory removal only removes a directory it created", async () => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-socket-removal-")));
+  try {
+    // Holding something besides the socket: left alone.
+    const crowded = join(base, "nemo-fabric-pi-tui-crowded");
+    await mkdir(crowded);
+    await writeFile(join(crowded, "env.sock"), "");
+    await writeFile(join(crowded, "other"), "");
+    await removeSocketDirectory(join(crowded, "env.sock"));
+    assert.equal(await exists(crowded), true);
+    // Not named for a socket directory, or not absolute: left alone.
+    const other = join(base, "other-directory");
+    await mkdir(other);
+    await writeFile(join(other, "env.sock"), "");
+    await removeSocketDirectory(join(other, "env.sock"));
+    await removeSocketDirectory("nemo-fabric-pi-tui-x/env.sock");
+    assert.equal(await exists(other), true);
+    // Its own directory: removed.
+    const own = join(base, "nemo-fabric-pi-tui-own");
+    await mkdir(own);
+    await writeFile(join(own, "env.sock"), "");
+    await removeSocketDirectory(join(own, "env.sock"));
+    assert.equal(await exists(own), false);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("Node startup variables from the runtime's environment take effect in the terminal UI", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-node-options-")));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-node-options-home-")));
+  const { server, url } = await modelServer();
+  let session;
+  try {
+    const marker = join(workspace, "preloaded");
+    const preload = join(workspace, "preload.cjs");
+    await writeFile(preload, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, String(process.pid));\n`);
+    const input = startInput(workspace, url, { sdk: { enabled: false }, interfaces: { terminal: {} } });
+    // Node reads NODE_OPTIONS only when it starts, so this shows the terminal UI's Node started with it.
+    input.runtimeContext.environment.env.NODE_OPTIONS = `--require ${preload}`;
+    session = await sessionFactory().create(input);
+    const launched = launch(join(session.configuration.runtimeDir, "interfaces", "terminal"), home,
+      ["--print", "say hello"], { env: { PATH: process.env.PATH, HOME: home } });
+    const run = await launched.exited;
+    assert.equal(run.code, 0, run.stderr);
+    assert.doesNotMatch(run.stderr, /ExperimentalWarning/);
+    // execve keeps the PID the launcher started.
+    assert.equal(await readFile(marker, "utf8"), String(launched.child.pid));
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
   }
 });
 
