@@ -289,6 +289,21 @@ def prepare(
     policy_path = folder / PLUGINS_FILE
     owned_path = folder / OWNED_FILE
     agent = _read_object(policy_path, kind="plugin settings")
+    entries = agent.get("entries")
+    if openclaw_version == "2026.9.34" and isinstance(entries, dict):
+        for entry in entries.values():
+            hooks = entry.get("hooks") if isinstance(entry, dict) else None
+            if isinstance(hooks, dict) and "allowPromptModification" in hooks:
+                # Merging first could discard the record's shadowed values.
+                raise lifecycle.LifecycleError(
+                    "openclaw_plugin_state_invalid",
+                    "Retained plugin settings use the OpenClaw 2026.11.13 "
+                    "permission format; OpenClaw 2026.9.34 cannot start with "
+                    "them. Stop the Gateway and restore the matching "
+                    "pre-upgrade state, workspace, and configuration backup "
+                    "before restarting.",
+                    metadata={"path": str(policy_path)},
+                )
     owned = _read_object(owned_path, kind="plugin ownership record")
     pending = owned.pop("pending", None)
     if isinstance(pending, dict):

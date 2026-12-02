@@ -191,6 +191,17 @@ async def test_native_session_survives_openclaw_upgrade(
             requests = (await client.get(api_server + "/_requests")).json()
             assert nonce in json.dumps(requests)
 
+        policy_files = (plugin_path, plugin_path.with_name("plugins.owned.json"))
+        before_rollback = {path: path.read_bytes() for path in policy_files}
+        command.unlink()
+        command.symlink_to(os.environ["FABRIC_OPENCLAW_TEST_COMMAND"])
+        with pytest.raises(FabricRuntimeError, match="pre-upgrade.*backup"):
+            async with await fabric.start_runtime(
+                native_config, base_dir=tmp_path, session_ref=reference
+            ):
+                pytest.fail("The older executable must not start on upgraded policy")
+        assert {path: path.read_bytes() for path in policy_files} == before_rollback
+
 
 async def test_native_and_sdk_share_gateway_configuration(
     tmp_path, api_server, unused_tcp_port, native_config, dispatch_tool

@@ -65,7 +65,9 @@ For retained state of a NeMo Fabric-managed Gateway moving from 2026.9.34 to 202
 4. With the Gateway stopped, run the 2026.11.13 executable's `openclaw doctor --fix --non-interactive` against the retained `OPENCLAW_STATE_DIR` and the maintenance `OPENCLAW_CONFIG_PATH`, with the configuration's required environment references available.
 5. Restart after Doctor succeeds, and keep the verified backup for rollback. NeMo Fabric leaves this maintenance step to the operator.
 
-To roll back to OpenClaw 2026.9.34, stop the Gateway and restore the matching pre-upgrade state, workspace, and configuration from the verified backup. Restore `fabric/plugins.json` and `fabric/plugins.owned.json` together as part of that state. Changing only the executable while reusing state touched by 2026.11.13 is unsupported and can lose saved plugin permissions, even if the newer Gateway failed to start.
+To roll back to OpenClaw 2026.9.34, stop the Gateway and restore the matching pre-upgrade state, workspace, and configuration from the verified backup. Restore `fabric/plugins.json` and `fabric/plugins.owned.json` together as part of that state. Changing only the executable while reusing state touched by 2026.11.13 is unsupported, even if the newer Gateway failed to start.
+
+Before 2026.9.34 managed startup or service preparation, NeMo Fabric rejects retained plugin entries containing `hooks.allowPromptModification`, whether `true` or `false`, without rewriting either plugin file. This guard recognizes the newer plugin-policy format; the backup-restore procedure remains required for databases and other retained state.
 
 For a caller-owned Gateway, its deployment owner backs up and upgrades the native state and configuration with OpenClaw's Doctor command, using that deployment's existing state and configuration paths. NeMo Fabric's generated configuration and `fabric/plugins.json` are not required.
 
