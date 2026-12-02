@@ -160,6 +160,8 @@ navigation:
         path: ./integrations/harness/openclaw/openclaw-dashboard.mdx
       - page: Terminal TUI
         path: ./integrations/harness/openclaw/openclaw-tui.mdx
+      - page: State Maintenance
+        path: ./integrations/harness/openclaw/openclaw-maintenance.mdx
     - page: OpenHands
       path: ./integrations/harness/openhands.mdx
     - page: OpenCode
