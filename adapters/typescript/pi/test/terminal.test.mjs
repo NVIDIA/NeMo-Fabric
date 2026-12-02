@@ -17,7 +17,8 @@ import {
   terminalArguments,
   terminalEnabled,
   terminalEnvironmentWarnings,
-  processStartTime,
+  processIdentity,
+  supervisorExtension,
   terminalStreamingWarnings,
   withTerminalInterface,
 } from "../dist/terminal.js";
@@ -387,22 +388,23 @@ test("stopping the runtime closes an open terminal UI before the session stops",
 async function fakeTerminal(clients, { ignoreSigterm, recordStart = false }) {
   const source = `
     import { spawn } from "node:child_process";
-    import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+    import { mkdirSync, writeFileSync } from "node:fs";
     import { join } from "node:path";
-    const [clients, ignore, record] = process.argv.slice(1);
+    const [clients, ignore, record, terminalModule] = process.argv.slice(1);
     process.on("SIGTERM", () => { if (ignore !== "ignore") process.exit(143); });
     const tool = spawn("sleep", ["60"], { stdio: "ignore" });
     mkdirSync(clients, { recursive: true });
-    // As the supervisor extension records it: this process's start time from /proc.
-    const stat = record === "record" ? readFileSync("/proc/self/stat", "utf8") : "";
-    const start = stat ? stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] : "";
-    const beat = () => writeFileSync(join(clients, String(process.pid)), start);
+    // As the supervisor extension records it: this process's identity.
+    const identity = record === "record"
+      ? await (await import(terminalModule)).processIdentity(process.pid) : "";
+    const beat = () => writeFileSync(join(clients, String(process.pid)), identity);
     beat();
     setInterval(beat, 200);
     console.log(tool.pid);
   `;
   const child = spawn(process.execPath, [
     "--input-type=module", "-e", source, clients, ignoreSigterm ? "ignore" : "exit", recordStart ? "record" : "",
+    new URL("../dist/terminal.js", import.meta.url).href,
   ], {
     detached: true,
     stdio: ["ignore", "pipe", "inherit"],
@@ -421,16 +423,46 @@ function running(pid) {
   }
 }
 
-test("processStartTime reads a Linux process's start time and is undefined elsewhere", async () => {
-  const start = await processStartTime("self");
-  if (process.platform === "linux") assert.match(start, /^\d+$/);
-  else assert.equal(start, undefined);
+test("processIdentity identifies a running process by its start time", async () => {
+  const identity = await processIdentity(process.pid);
+  assert.match(identity, process.platform === "linux" ? /^proc:\d+$/ : /^ps:\S/);
+  assert.equal(await processIdentity(process.pid), identity);
 });
 
-test("stop closes a suspended terminal UI whose heartbeat went stale", {
-  skip: skip || (process.platform === "linux" ? false : "process identity needs /proc"),
-  timeout: 60_000,
-}, async () => {
+test("the supervisor registers a terminal UI before it checks the attachment file", { timeout: 30_000 }, async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-supervisor-")));
+  try {
+    const descriptor = join(directory, "tui.json");
+    const clients = join(directory, "tui.clients");
+    const extension = join(directory, "fabric-terminal.mjs");
+    await writeFile(extension, supervisorExtension(descriptor, clients, "rt-supervisor"));
+    // No attachment file: the runtime has withdrawn the interface. A terminal UI that
+    // checks now must already be registered, so a stop scanning before this check sees it.
+    const host = `
+      import { existsSync } from "node:fs";
+      import { join } from "node:path";
+      const [extension, clients] = process.argv.slice(1);
+      const handlers = {};
+      (await import(extension)).default({ on: (name, handler) => { handlers[name] = handler; } });
+      handlers.session_start({}, { ui: { notify() {} }, shutdown() {
+        console.log(JSON.stringify({ registered: existsSync(join(clients, String(process.pid))) }));
+        process.exit(0);
+      } });
+    `;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", host, extension, clients], {
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    let stdout = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+    const code = await new Promise((resolve) => child.once("close", resolve));
+    assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(stdout), { registered: true });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("stop closes a suspended terminal UI whose heartbeat went stale", { skip, timeout: 60_000 }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-suspended-")));
   const { server, url } = await modelServer();
   const clients = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces", "tui.clients");
@@ -752,6 +784,17 @@ test("the terminal interface refuses a base_url with credentials", { skip }, asy
   try {
     const input = startInput(workspace, "http://user:secret@127.0.0.1:9/v1", { interfaces: { terminal: {} } });
     await assert.rejects(sessionFactory().create(input), { code: "pi_base_url_credentials_unsupported" });
+    assert.equal(await exists(join(workspace, "artifacts")), false);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("the terminal interface refuses a malformed base_url before writing anything", { skip }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-url-invalid-")));
+  try {
+    const input = startInput(workspace, "http://user:secret@localhost:99999/v1", { interfaces: { terminal: {} } });
+    await assert.rejects(sessionFactory().create(input), { code: "pi_base_url_invalid" });
     assert.equal(await exists(join(workspace, "artifacts")), false);
   } finally {
     await rm(workspace, { recursive: true, force: true });

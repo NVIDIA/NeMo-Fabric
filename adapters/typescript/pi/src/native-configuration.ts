@@ -741,14 +741,27 @@ async function resolveSkillPaths(baseDir: string, configured: string[]): Promise
   return resolved;
 }
 
-/** Whether a URL carries a user name or password. */
-function urlHasCredentials(value: string | null | undefined): boolean {
-  if (value === undefined || value === null) return false;
+/**
+ * Refuse a base_url that would be kept on disk and either fails to parse, so its parts
+ * can't be checked, or carries a user name or password.
+ */
+function rejectPersistedBaseUrl(value: string | null | undefined): void {
+  if (value === undefined || value === null) return;
+  let url: URL;
   try {
-    const url = new URL(value);
-    return url.username.length > 0 || url.password.length > 0;
+    url = new URL(value);
   } catch {
-    return false;
+    throw new LifecycleError("pi_base_url_invalid", "The selected model's base_url is not a valid URL", {
+      metadata: { field: "models.base_url" },
+    });
+  }
+  if (url.username.length > 0 || url.password.length > 0) {
+    throw new LifecycleError(
+      "pi_base_url_credentials_unsupported",
+      "Pi's terminal interface and runtime.keep_state keep the model endpoint on disk; remove the user name and " +
+      "password from base_url and supply credentials through api_key_env",
+      { metadata: { field: "models.base_url" } },
+    );
   }
 }
 
@@ -817,14 +830,10 @@ export async function preparePiConfiguration(input: AdapterStartInput): Promise<
   if (apiKeyEnv === undefined || apiKeyEnv === null || apiKeyEnv.length === 0) {
     throw new LifecycleError("pi_api_key_env_required", "The selected Pi model requires api_key_env");
   }
-  if ((terminal || keepState) && urlHasCredentials(selected.base_url)) {
-    // models.json, and with Relay the terminal launcher, keep the endpoint on disk.
-    throw new LifecycleError(
-      "pi_base_url_credentials_unsupported",
-      "Pi's terminal interface and runtime.keep_state keep the model endpoint on disk; remove the user name and " +
-      "password from base_url and supply credentials through api_key_env",
-      { metadata: { field: "models.base_url" } },
-    );
+  if (terminal || keepState) {
+    // models.json, and with Relay the terminal launcher, keep the endpoint on disk, so it
+    // is checked before anything is written.
+    rejectPersistedBaseUrl(selected.base_url);
   }
   if (terminal && !ENVIRONMENT_VARIABLE_NAME.test(apiKeyEnv)) {
     // Pi's terminal UI reads the key through a ${NAME} reference in models.json.
