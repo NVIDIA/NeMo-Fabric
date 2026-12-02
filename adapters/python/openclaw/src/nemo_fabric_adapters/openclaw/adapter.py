@@ -1845,7 +1845,7 @@ class OpenClawRuntime:
             # The agent's plugin commands write through the include.
             state_config = openclaw_plugins.state_folder(state_dir)
             plugin_section = openclaw_plugins.prepare(
-                state_config, generated.pop("plugins", {})
+                state_config, generated.pop("plugins", {}), openclaw_version=version
             )
             generated["plugins"] = dict(openclaw_plugins.INCLUDE)
             config_path = state_config / openclaw_plugins.CONFIG_FILE

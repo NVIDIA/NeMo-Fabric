@@ -57,7 +57,7 @@ Run `openclaw doctor --fix` with the 2026.9.34 executable and the same path sett
 
 Managed runtimes and NeMo Fabric-owned services use temporary state by default. Set `runtime.keep_state=true` to retain the native Gateway home across restarts.
 
-For retained state moving from 2026.9.34 to 2026.11.13, run offline maintenance before starting the new Gateway. Preserve a private copy of the active generated configuration and its include files before stopping the Fabric runtime; the adapter removes its active configuration on stop. Keep relative includes valid in the maintenance copy. With the Gateway stopped, run the 2026.11.13 executable's `openclaw doctor --fix --non-interactive` against the retained `OPENCLAW_STATE_DIR` and the copied `OPENCLAW_CONFIG_PATH`, with the configuration's required environment references available. Restart after Doctor succeeds, and keep the verified backup for rollback. The adapter leaves this maintenance step to the operator.
+For retained state moving from 2026.9.34 to 2026.11.13, run offline maintenance before starting the new Gateway. Preserve a private copy of the active generated configuration and its include files before stopping the NeMo Fabric runtime; the adapter removes its active configuration on stop. Inline a copy of the retained `fabric/plugins.json` as the maintenance copy's `plugins` object, replacing its `$include`; Doctor refuses to rewrite include-owned configuration. Keep any other relative includes valid. Leave the retained plugin settings and ownership record untouched; the adapter translates their prompt permission when writing the new release's native configuration. With the Gateway stopped, run the 2026.11.13 executable's `openclaw doctor --fix --non-interactive` against the retained `OPENCLAW_STATE_DIR` and the copied `OPENCLAW_CONFIG_PATH`, with the configuration's required environment references available. Restart after Doctor succeeds, and keep the verified backup for rollback. The adapter leaves this maintenance step to the operator.
 
 ## Configuration
 
@@ -199,9 +199,9 @@ With native browser or terminal access enabled, runtime activity is `unknown`; h
 
 `harness.settings.plugins.bundled.entries` turns plugins that ship with OpenClaw on or off. `harness.settings.plugins.external` lists prepared plugin folders in `paths` and their plugins in `entries`. At start, every entry with `enabled: true` must be loaded by the Gateway. With `runtime.keep_state=true`, plugins the agent installs stay after a restart. Refer to [Plugins](../../../docs/integrations/harness/openclaw/openclaw.mdx#plugins).
 
-Fabric 0.7 keeps `hooks.allowPromptInjection` as its public option on both releases. The adapter maps it to native `allowPromptModification` on OpenClaw 2026.11.13, preserving both granted and denied permissions.
+NeMo Fabric 0.7 keeps `hooks.allowPromptInjection` as its public option on both releases. The adapter maps it to native `allowPromptModification` on OpenClaw 2026.11.13, preserving both granted and denied permissions.
 
-`agents.defaults.heartbeat` is supported on OpenClaw 2026.9.34. On 2026.11.13, the adapter rejects it with `openclaw_unsupported_heartbeat` before starting the Gateway. Use the offline upgrade procedure above and run `openclaw doctor --fix` to convert an existing heartbeat monitor into a saved scheduled job. Remove `harness.settings.agents.defaults.heartbeat` from the Fabric configuration and manage that job through OpenClaw automations.
+`agents.defaults.heartbeat` is supported on OpenClaw 2026.9.34. On 2026.11.13, the adapter rejects it with `openclaw_unsupported_heartbeat` before starting the Gateway. Use the offline upgrade procedure above and run `openclaw doctor --fix` to convert an existing heartbeat monitor into a saved scheduled job. Remove `harness.settings.agents.defaults.heartbeat` from the NeMo Fabric configuration and manage that job through OpenClaw automations.
 
 ## Cold Resume
 

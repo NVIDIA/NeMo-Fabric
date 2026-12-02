@@ -140,8 +140,19 @@ async def test_native_session_survives_openclaw_upgrade(
         result = await first.invoke(input="Remember " + nonce)
         assert result.status == "succeeded"
         config_path = next((tmp_path / "retained").rglob("fabric/openclaw.json"))
+        plugin_path = config_path.with_name("plugins.json")
+        retained_plugins = json.loads(plugin_path.read_text())
+        retained_plugins.setdefault("entries", {})["memory-core"] = {
+            "enabled": False,
+            "hooks": {"allowPromptInjection": False},
+        }
+        plugin_path.write_text(json.dumps(retained_plugins))
         maintenance_config = config_path.with_name("upgrade-maintenance.json")
-        maintenance_config.write_text(config_path.read_text())
+        maintenance = json.loads(config_path.read_text())
+        # Doctor refuses to rewrite include-owned configuration. Flatten only
+        # this disposable maintenance copy, preserving retained plugin ownership.
+        maintenance["plugins"] = retained_plugins
+        maintenance_config.write_text(json.dumps(maintenance))
         maintenance_config.chmod(0o600)
 
     async with httpx.AsyncClient(trust_env=False) as client:
@@ -172,6 +183,9 @@ async def test_native_session_survives_openclaw_upgrade(
             native_config, base_dir=tmp_path, session_ref=reference
         ) as upgraded:
             assert upgraded.session_ref == reference
+            assert json.loads(plugin_path.read_text())["entries"]["memory-core"][
+                "hooks"
+            ] == {"allowPromptModification": False}
             result = await upgraded.invoke(input="Continue the retained conversation")
             assert result.status == "succeeded"
             requests = (await client.get(api_server + "/_requests")).json()

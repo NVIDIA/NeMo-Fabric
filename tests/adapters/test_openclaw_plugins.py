@@ -1077,3 +1077,95 @@ async def test_keep_state_with_invalid_plugin_state_fails_start(
     assert (folder / "plugins.json").read_text() == "{broken"
     assert not (folder / "openclaw.json").exists()
     assert not (tmp_path / "gateway.pid").exists()
+
+
+@posix_only
+@pytest.mark.parametrize("origin", ["agent", "shadowed", "edited"])
+@pytest.mark.parametrize("permitted", [False, True])
+async def test_upgrade_preserves_retained_plugin_prompt_policy(
+    tmp_path, mock_openclaw, capture, origin, permitted
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    folder = openclaw_plugins.state_folder(state_dir)
+    policy_path = folder / openclaw_plugins.PLUGINS_FILE
+    policy = {
+        "entries": {
+            "memory-core": {
+                "enabled": False,
+                "hooks": {"allowPromptInjection": permitted},
+            }
+        }
+    }
+    policy_path.write_text(json.dumps(policy))
+    if origin != "agent":
+        openclaw_plugins.prepare(
+            folder,
+            {
+                "entries": {
+                    "memory-core": {"hooks": {"allowPromptInjection": not permitted}}
+                }
+            },
+        )
+    if origin == "edited":
+        policy_path.write_text(json.dumps(policy))
+    os.environ["FAKE_OPENCLAW_VERSION"] = "2026.11.13"
+    runtime = adapter.OpenClawRuntime()
+    try:
+        await _start(runtime, tmp_path, _config(mock_openclaw), state_dir=state_dir)
+        assert json.loads(policy_path.read_text())["entries"]["memory-core"][
+            "hooks"
+        ] == {"allowPromptModification": permitted}
+    finally:
+        await runtime.stop()
+
+    for authored, expected in [
+        (
+            _bundled(
+                {
+                    "memory-core": {
+                        "enabled": False,
+                        "hooks": {"allowPromptInjection": not permitted},
+                    }
+                }
+            ),
+            not permitted,
+        ),
+        (None, permitted),
+    ]:
+        runtime = adapter.OpenClawRuntime()
+        try:
+            await _start(
+                runtime, tmp_path, _config(mock_openclaw, authored), state_dir=state_dir
+            )
+            assert json.loads(policy_path.read_text())["entries"]["memory-core"][
+                "hooks"
+            ] == {"allowPromptModification": expected}
+        finally:
+            await runtime.stop()
+
+
+@pytest.mark.parametrize("permitted", [False, True])
+def test_conflicting_retained_prompt_permissions_fail_without_writing(
+    tmp_path, permitted
+):
+    folder = openclaw_plugins.state_folder(tmp_path)
+    policy_path = folder / openclaw_plugins.PLUGINS_FILE
+    before = json.dumps(
+        {
+            "entries": {
+                "example": {
+                    "hooks": {
+                        "allowPromptInjection": permitted,
+                        "allowPromptModification": not permitted,
+                    }
+                }
+            }
+        }
+    )
+    policy_path.write_text(before)
+    with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+        openclaw_plugins.prepare(folder, {}, openclaw_version="2026.11.13")
+    assert caught.value.code == "openclaw_plugin_state_invalid"
+    assert policy_path.read_text() == before
+    assert not (folder / openclaw_plugins.OWNED_FILE).exists()
