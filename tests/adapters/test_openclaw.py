@@ -376,16 +376,11 @@ def test_authored_plugin_prompt_policy_maps_to_the_native_version(
 
 @pytest.mark.parametrize("every", ["0m", "30m"])
 async def test_retired_heartbeat_setting_has_offline_migration_guidance(
-    tmp_path, mock_openclaw, every
+    tmp_path, monkeypatch, every
 ):
-    os.environ.update(
-        {
-            "FAKE_OPENCLAW_VERSION": "2026.11.13",
-            "FAKE_OPENCLAW_CAPTURE": str(tmp_path / "config.json"),
-            "FAKE_OPENCLAW_REQUEST": str(tmp_path / "request.json"),
-        }
-    )
-    config = _config(mock_openclaw)
+    version_probe = AsyncMock(return_value="OpenClaw 2026.11.13 (fabric test)")
+    monkeypatch.setattr(adapter, "_command_output", version_probe)
+    config = _config(Path(sys.executable))
     config.harness.settings["agents"] = {"defaults": {"heartbeat": {"every": every}}}
     runtime = adapter.OpenClawRuntime()
     try:
@@ -399,7 +394,7 @@ async def test_retired_heartbeat_setting_has_offline_migration_guidance(
     )
     assert "openclaw doctor --fix" in str(caught.value)
     assert "saved scheduled job" in str(caught.value)
-    assert not (tmp_path / "config.json").exists()
+    version_probe.assert_awaited_once()
 
 
 _SETPRIV_RUNS = 'shift 3\nexec "$@"\n'
