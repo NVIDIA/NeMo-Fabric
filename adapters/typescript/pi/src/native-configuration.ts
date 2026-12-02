@@ -18,6 +18,7 @@ import { LifecycleError, type AdapterStartInput } from "nemo-fabric-adapters-com
 
 import { agentDirectory, keepsState, runtimeDirectory, sessionDirectory, writeAgentDirectory } from "./agent-directory.js";
 import { terminalEnabled } from "./settings.js";
+import { LAUNCHER_ENV_NAMES, TERMINAL_ENV_NAMES } from "./terminal-environment.js";
 
 export interface PiNativeCustomTool {
   name: string;
@@ -840,6 +841,14 @@ export async function preparePiConfiguration(input: AdapterStartInput): Promise<
     throw new LifecycleError(
       "pi_api_key_env_invalid",
       "Pi's terminal interface requires api_key_env to be a valid environment variable name",
+      { metadata: { field: "models.api_key_env" } },
+    );
+  }
+  if (terminal && (LAUNCHER_ENV_NAMES.has(apiKeyEnv) || TERMINAL_ENV_NAMES.has(apiKeyEnv))) {
+    // The terminal UI's environment never takes the runtime's value for these names.
+    throw new LifecycleError(
+      "pi_api_key_env_invalid",
+      `Pi's terminal interface sets ${apiKeyEnv} itself; name the model key with another variable`,
       { metadata: { field: "models.api_key_env" } },
     );
   }

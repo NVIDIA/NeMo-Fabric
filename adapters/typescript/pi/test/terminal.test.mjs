@@ -400,7 +400,7 @@ test("stopping the runtime closes an open terminal UI before the session stops",
  * A registered terminal UI that doesn't close itself when tui.json goes away, leading its own
  * process group as `openshell sandbox exec --tty` would start it, with a tool's child process in it.
  */
-async function fakeTerminal(clients, { ignoreSigterm, recordStart = false }) {
+async function fakeTerminal(clients, { ignoreSigterm, recordStart = false, identity = "" }) {
   const source = `
     import { spawn } from "node:child_process";
     import { mkdirSync, writeFileSync } from "node:fs";
@@ -411,14 +411,21 @@ async function fakeTerminal(clients, { ignoreSigterm, recordStart = false }) {
     mkdirSync(clients, { recursive: true });
     // As the supervisor extension records it: this process's identity.
     const identity = record === "record"
-      ? await (await import(terminalModule)).processIdentity(process.pid) : "";
-    const beat = () => writeFileSync(join(clients, String(process.pid)), identity);
+      ? await (await import(terminalModule)).processIdentity(process.pid) : record;
+    const beat = () => {
+      try {
+        mkdirSync(clients, { recursive: true });
+        writeFileSync(join(clients, String(process.pid)), identity);
+      } catch {
+        // Stop removed the registrations; keep running as a terminal UI would until signalled.
+      }
+    };
     beat();
     setInterval(beat, 200);
     console.log(tool.pid);
   `;
   const child = spawn(process.execPath, [
-    "--input-type=module", "-e", source, clients, ignoreSigterm ? "ignore" : "exit", recordStart ? "record" : "",
+    "--input-type=module", "-e", source, clients, ignoreSigterm ? "ignore" : "exit", recordStart ? "record" : identity,
     new URL("../dist/terminal.js", import.meta.url).href,
   ], {
     detached: true,
@@ -436,6 +443,30 @@ function running(pid) {
   } catch {
     return false;
   }
+}
+
+/** Whether a process is gone or a zombie awaiting reaping, within a bounded wait. */
+async function terminated(pid, timeoutMs = 3_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (!running(pid)) return true;
+    try {
+      const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+      if (stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z")) return true;
+    } catch {
+      // No /proc: only the liveness probe applies.
+    }
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+/** Resume a stopped process and report whether it is still running a moment later. */
+async function survivesResume(pid) {
+  process.kill(pid, "SIGCONT");
+  // A pending SIGTERM is delivered on resume, and the fixture's handler exits at once.
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  return running(pid);
 }
 
 test("processIdentity identifies a running process by its start time", async () => {
@@ -515,12 +546,71 @@ test("a terminal UI that can't identify itself closes instead of running unmanag
   }
 });
 
-test("stop warns about, and doesn't signal, a stale terminal UI it can't verify", { skip, timeout: 60_000 }, async () => {
+test("a terminal UI that can't register closes instead of running unregistered", { timeout: 30_000 }, async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-supervisor-register-")));
+  try {
+    const descriptor = join(directory, "tui.json");
+    await writeFile(descriptor, JSON.stringify({ runtime_id: "rt-supervisor" }));
+    // tui.clients can't be created: its parent is a file.
+    const blocker = join(directory, "blocker");
+    await writeFile(blocker, "");
+    const extension = join(directory, "fabric-terminal.mjs");
+    await writeFile(extension, supervisorExtension(descriptor, join(blocker, "tui.clients"), "rt-supervisor"));
+    const host = `
+      const [extension] = process.argv.slice(1);
+      const handlers = {};
+      (await import(extension)).default({ on: (name, handler) => { handlers[name] = handler; } });
+      handlers.session_start({}, { ui: { notify(message) { console.error(message); } }, shutdown() { process.exit(0); } });
+    `;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", host, extension], { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    const code = await new Promise((resolve) => child.once("close", resolve));
+    assert.equal(code, 0, stderr);
+    assert.match(stderr, /couldn't register/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("the terminal interface refuses a model key named like a variable the launcher sets", { skip }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-key-reserved-")));
+  try {
+    for (const name of ["PI_OFFLINE", "TERM"]) {
+      const input = startInput(workspace, "http://127.0.0.1:9/v1", { interfaces: { terminal: {} } });
+      input.config.models.default.api_key_env = name;
+      input.runtimeContext.environment.env[name] = RUNTIME_KEY;
+      await assert.rejects(sessionFactory().create(input), { code: "pi_api_key_env_invalid" }, name);
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("the environment socket keeps every variable name, including __proto__, and empty header values", async () => {
+  const input = startInput("/workspace", "http://127.0.0.1:9/v1");
+  input.runtimeContext.environment.env = JSON.parse('{"__proto__":"proto-value","ORDINARY":"1","EMPTY":""}');
+  input.config.mcp = { servers: { remote: { transport: "streamable-http", url: "https://mcp.example.com/mcp",
+    custom_headers: { Authorization: "Bearer pre${EMPTY}post" } } } };
+  const environment = terminalEnvironment(input, "TEST_API_KEY");
+  assert.equal(Object.hasOwn(environment, "__proto__"), true);
+  assert.equal(environment.EMPTY, "");
+  const server = await PiTerminalEnvironmentServer.start(environment);
+  try {
+    const fetched = await fetchTerminalEnvironment(server.socketPath);
+    assert.equal(Object.hasOwn(fetched, "__proto__"), true);
+    assert.equal(Object.getOwnPropertyDescriptor(fetched, "__proto__").value, "proto-value");
+    assert.equal(fetched.ORDINARY, "1");
+    assert.equal(fetched.EMPTY, "");
+  } finally {
+    await server.close();
+  }
+});
+
+test("stop doesn't signal a stale terminal UI it can't verify, keeps it for a retry and reports it", { skip, timeout: 60_000 }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-unverified-")));
   const { server, url } = await modelServer();
   const clients = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces", "tui.clients");
-  const write = process.stderr.write;
-  let warnings = "";
   let session;
   let terminal;
   try {
@@ -530,18 +620,44 @@ test("stop warns about, and doesn't signal, a stale terminal UI it can't verify"
     process.kill(terminal.child.pid, "SIGSTOP");
     await new Promise((resolve) => setTimeout(resolve, 3_500));
 
-    process.stderr.write = (chunk, ...rest) => {
-      warnings += String(chunk);
-      return write.call(process.stderr, chunk, ...rest);
-    };
+    await assert.rejects(session.stop(), { code: "pi_interface_cleanup_incomplete" });
+    // Kept for a retry.
+    assert.equal(await exists(join(clients, String(terminal.child.pid))), true);
+    // Neither SIGTERM nor SIGKILL was sent: resumed, it keeps running.
+    assert.equal(await survivesResume(terminal.child.pid), true);
+    // Once the process is gone, a retried stop completes.
+    for (const pid of [-terminal.child.pid, terminal.tool]) try { process.kill(pid, "SIGKILL"); } catch {}
+    await terminal.exited;
     await session.stop();
     session = undefined;
-    process.stderr.write = write;
-    assert.match(warnings, new RegExp(`terminal UI ${terminal.child.pid} stopped its heartbeat`));
-    // Not signalled: an unverifiable PID could belong to another process.
+    assert.equal(await exists(clients), false);
+  } finally {
+    if (terminal !== undefined) {
+      for (const pid of [-terminal.child.pid, terminal.tool]) try { process.kill(pid, "SIGKILL"); } catch {}
+    }
+    await session?.stop().catch(() => undefined);
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("stop doesn't signal a freshly registered PID whose identity doesn't match", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-reused-")));
+  const { server, url } = await modelServer();
+  const clients = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces", "tui.clients");
+  let session;
+  let terminal;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    // As when a terminal UI died without removing its registration and another process
+    // took its PID: the heartbeat is current, but the recorded identity is someone else's.
+    terminal = await fakeTerminal(clients, { ignoreSigterm: false, identity: "proc:1" });
+    await session.stop();
+    session = undefined;
+    await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal(running(terminal.child.pid), true);
   } finally {
-    process.stderr.write = write;
     if (terminal !== undefined) {
       for (const pid of [-terminal.child.pid, terminal.tool]) try { process.kill(pid, "SIGKILL"); } catch {}
     }
@@ -569,7 +685,7 @@ test("stop closes a suspended terminal UI whose heartbeat went stale", { skip, t
     session = undefined;
     // SIGTERM waits while the process is stopped; the group SIGKILL after the grace period doesn't.
     assert.deepEqual(await terminal.exited, { code: null, signal: "SIGKILL" });
-    assert.equal(running(terminal.tool), false);
+    assert.equal(await terminated(terminal.tool), true);
   } finally {
     if (terminal !== undefined) {
       for (const pid of [-terminal.child.pid, terminal.tool]) try { process.kill(pid, "SIGKILL"); } catch {}
@@ -625,8 +741,8 @@ test("stop kills an open terminal UI's process group five seconds after SIGTERM"
     assert.deepEqual(await terminal.exited, { code: null, signal: "SIGKILL" });
     assert.ok(elapsed >= 4_500 && elapsed < 7_000, `stop took ${elapsed} ms`);
     const deadline = Date.now() + 1_000;
-    while (running(terminal.tool) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal(running(terminal.tool), false, "the terminal UI's tool process outlived stop");
+    assert.equal(await terminated(terminal.tool, Math.max(deadline - Date.now(), 0)), true,
+      "the terminal UI's tool process outlived stop");
   } finally {
     if (terminal !== undefined) {
       for (const pid of [-terminal.child.pid, terminal.tool]) try { process.kill(pid, "SIGKILL"); } catch {}
@@ -832,7 +948,7 @@ test("the terminal environment is the runtime's environment.env and model key, w
     PI_CODING_AGENT_DIR: "/elsewhere",
     NEMO_RELAY_PI_GATEWAY_URL: "http://127.0.0.1:1",
   };
-  assert.deepEqual(terminalEnvironment(input, "TEST_API_KEY"), { TEST_API_KEY: RUNTIME_KEY, GITHUB_TOKEN: "ghp-runtime" });
+  assert.deepEqual({ ...terminalEnvironment(input, "TEST_API_KEY") }, { TEST_API_KEY: RUNTIME_KEY, GITHUB_TOKEN: "ghp-runtime" });
   for (const name of ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "NEMO_RELAY_PI_GATEWAY_URL"]) {
     assert.ok(LAUNCHER_ENV_NAMES.has(name), name);
   }
@@ -840,7 +956,7 @@ test("the terminal environment is the runtime's environment.env and model key, w
   input.runtimeContext.environment.env = {};
   process.env.FABRIC_TEST_PROCESS_KEY = "process-key";
   try {
-    assert.deepEqual(terminalEnvironment(input, "FABRIC_TEST_PROCESS_KEY"), { FABRIC_TEST_PROCESS_KEY: "process-key" });
+    assert.deepEqual({ ...terminalEnvironment(input, "FABRIC_TEST_PROCESS_KEY") }, { FABRIC_TEST_PROCESS_KEY: "process-key" });
   } finally {
     delete process.env.FABRIC_TEST_PROCESS_KEY;
   }
@@ -853,7 +969,7 @@ test("the terminal environment leaves the person's terminal variables and resolv
     custom_headers: { Authorization: "Bearer ${FABRIC_TEST_HEADER_TOKEN}" } } } };
   process.env.FABRIC_TEST_HEADER_TOKEN = "from-adapter-process";
   try {
-    assert.deepEqual(terminalEnvironment(input, "TEST_API_KEY"), {
+    assert.deepEqual({ ...terminalEnvironment(input, "TEST_API_KEY") }, {
       TEST_API_KEY: RUNTIME_KEY,
       LOG_LEVEL: "debug",
       FABRIC_TEST_HEADER_TOKEN: "from-adapter-process",

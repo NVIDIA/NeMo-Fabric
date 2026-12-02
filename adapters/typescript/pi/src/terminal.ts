@@ -25,7 +25,7 @@ import { promisify } from "node:util";
 import type { AdapterCheckResult, CheckLevel } from "nemo-fabric-adapter-contract";
 import { LifecycleError, type AdapterStartInput } from "nemo-fabric-adapters-common";
 
-import { keepsState, runtimeDirectory } from "./agent-directory.js";
+import { agentDirectory, keepsState, runtimeDirectory } from "./agent-directory.js";
 import type { PiNativeConfiguration, PiNativeCustomTool } from "./native-configuration.js";
 import { FABRIC_STREAM_SINK, PiNativeOnlySessionFactory } from "./native-only.js";
 import { atofStreamSinkNames } from "./relay-config.js";
@@ -192,8 +192,10 @@ function identity() {
   // The launcher's PATH is the person's, so look in the usual places too.
   for (const ps of ["ps", "/bin/ps", "/usr/bin/ps"]) {
     try {
+      // lstart follows TZ and the locale; fix both so the runtime reads the same text.
       const start = execFileSync(ps, ["-o", "lstart=", "-p", String(process.pid)], {
         encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+        env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
       }).trim().replace(/\\s+/g, " ");
       if (start.length > 0) return "ps:" + start;
     } catch {
@@ -222,7 +224,7 @@ function close(message) {
 // /fork), so one process-wide heartbeat serves every session, and it holds only
 // the current session's context.
 const STATE = Symbol.for("nemo-fabric.pi.terminal-supervisor");
-const supervisor = (globalThis[STATE] ??= { context: undefined, stopping: false, timer: undefined });
+const supervisor = (globalThis[STATE] ??= { context: undefined, stopping: false, timer: undefined, registered: false });
 
 function published() {
   try {
@@ -247,8 +249,14 @@ function beat() {
   try {
     mkdirSync(CLIENTS, { recursive: true, mode: 0o700 });
     writeFileSync(ENTRY, IDENTITY, { mode: 0o600 });
+    supervisor.registered = true;
   } catch {
-    // Retried on the next heartbeat; the runtime may be withdrawing the interface.
+    // Unregistered, stop couldn't find this terminal UI: don't run that way. A later
+    // heartbeat that fails is retried; the registration from earlier ones remains.
+    if (!supervisor.registered) {
+      close("Pi couldn't register with the NeMo Fabric runtime; closing Pi.");
+      return;
+    }
   }
   if (!published()) {
     close("The NeMo Fabric runtime stopped; closing Pi.");
@@ -259,7 +267,14 @@ export default function (pi) {
   if (supervisor.timer === undefined) {
     supervisor.timer = setInterval(beat, ${TERMINAL_HEARTBEAT_MS});
     supervisor.timer.unref?.();
-    process.once("exit", () => rmSync(ENTRY, { force: true }));
+    process.once("exit", () => {
+      // Best effort: a throw here would make process.exit() itself throw.
+      try {
+        rmSync(ENTRY, { force: true });
+      } catch {
+        // The registration directory is unusable; stop finds no registration either way.
+      }
+    });
   }
   pi.on("session_start", (_event, ctx) => {
     supervisor.context = ctx;
@@ -442,9 +457,16 @@ export class PiTerminal {
    */
   async withdraw(): Promise<void> {
     if (this.withdrawn) return;
-    await rm(this.descriptorPath, { force: true });
-    // No new launch gets the runtime's environment once stop has begun.
+    let unpublishError: unknown;
+    try {
+      await rm(this.descriptorPath, { force: true });
+    } catch (error) {
+      unpublishError = error;
+    }
+    // No new launch gets the runtime's environment once stop has begun, even if the
+    // attachment file couldn't be removed.
     await this.server.close();
+    if (unpublishError !== undefined) throw unpublishError;
     // Withdrawn only once the terminal UIs are closed, so a retried stop closes them again.
     await closeTerminals(this.clients);
     this.withdrawn = true;
@@ -459,7 +481,17 @@ export class PiTerminal {
 async function closeTerminals(clients: string): Promise<void> {
   // The attachment file is already gone. A terminal UI registers before it checks that file,
   // so any terminal UI that saw it published is registered now; any other closes itself.
-  await stopTerminals(await liveTerminals(clients), TERMINAL_STOP_GRACE_MS);
+  const { live, unverified } = await liveTerminals(clients);
+  await stopTerminals(live, TERMINAL_STOP_GRACE_MS);
+  if (unverified.length > 0) {
+    // Keep these registrations for a retry; remove the ones just closed.
+    for (const pid of live) await rm(join(clients, String(pid)), { force: true });
+    throw new LifecycleError(
+      "pi_interface_cleanup_incomplete",
+      "A Pi terminal UI stopped its heartbeat and its process couldn't be verified, so it wasn't signalled",
+      { metadata: { pids: unverified } },
+    );
+  }
   await rm(clients, { recursive: true, force: true });
 }
 
@@ -500,7 +532,11 @@ export async function processIdentity(pid: number): Promise<string | undefined> 
     // No /proc: ask ps.
   }
   try {
-    const { stdout } = await execFileAsync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
+    // lstart follows TZ and the locale; fix both so it matches what the supervisor recorded.
+    const { stdout } = await execFileAsync("ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8",
+      env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
+    });
     const start = stdout.trim().replace(/\s+/gu, " ");
     if (start.length > 0) return `ps:${start}`;
   } catch {
@@ -517,45 +553,49 @@ export async function processIdentity(pid: number): Promise<string | undefined> 
  * signalled, since that could hit an unrelated process, but stop warns about it: the
  * terminal UI closes itself when it resumes and finds the attachment file gone.
  */
-async function liveTerminals(clients: string): Promise<number[]> {
+async function liveTerminals(clients: string): Promise<{ live: number[]; unverified: number[] }> {
   let entries: string[];
   try {
     entries = await readdir(clients);
   } catch {
-    return [];
+    return { live: [], unverified: [] };
   }
   const live: number[] = [];
+  const unverified: number[] = [];
   for (const name of entries) {
     const path = join(clients, name);
     const pid = Number(name);
     try {
       if (Number.isSafeInteger(pid) && pid > 1 && alive(pid)) {
-        // A heartbeat from the future (clock skew on a shared volume) is not current.
-        const age = Date.now() - (await stat(path)).mtimeMs;
-        const fresh = age >= -TERMINAL_HEARTBEAT_MS && age < TERMINAL_HEARTBEAT_STALE_MS;
-        if (fresh) {
-          live.push(pid);
-          continue;
-        }
         const recorded = (await readFile(path, "utf8")).trim();
         const current = recorded.length > 0 ? await processIdentity(pid) : undefined;
-        if (current === undefined) {
-          process.stderr.write(
-            `Pi warning: terminal UI ${pid} stopped its heartbeat and its process identity can't be verified, ` +
-            "so stop doesn't signal it; it closes itself when it resumes\n",
-          );
-        } else if (current === recorded) {
-          live.push(pid);
+        if (current !== undefined) {
+          // The recorded identity decides, fresh or not: a match is this terminal UI, even
+          // suspended; a mismatch is a later process reusing the PID of one that died.
+          if (current === recorded) {
+            live.push(pid);
+            continue;
+          }
+        } else {
+          // A heartbeat from the future (clock skew on a shared volume) is not current.
+          const age = Date.now() - (await stat(path)).mtimeMs;
+          if (age >= -TERMINAL_HEARTBEAT_MS && age < TERMINAL_HEARTBEAT_STALE_MS) {
+            // Unverifiable but heartbeating within the stale limit: this terminal UI.
+            live.push(pid);
+            continue;
+          }
+          // Unverifiable and stale: don't signal what could be another process, and keep
+          // the registration so a retried stop can verify it.
+          unverified.push(pid);
           continue;
         }
-        // Otherwise another process reuses the PID: drop the registration unsignalled.
       }
     } catch {
       // Removed while reading: that terminal UI exited.
     }
     await rm(path, { force: true });
   }
-  return live;
+  return { live, unverified };
 }
 
 /**
@@ -686,9 +726,11 @@ export class PiTerminalSessionHandle implements PiSessionHandle {
     try {
       await this.terminal.withdraw();
     } catch (error) {
-      failure = new LifecycleError("pi_interface_cleanup_failed", "Pi's terminal interface could not be withdrawn", {
-        metadata: { cause: error instanceof Error ? error.message : String(error) },
-      });
+      failure = error instanceof LifecycleError
+        ? error
+        : new LifecycleError("pi_interface_cleanup_failed", "Pi's terminal interface could not be withdrawn", {
+          metadata: { cause: error instanceof Error ? error.message : String(error) },
+        });
     }
     try {
       await this.inner.stop();
@@ -745,7 +787,15 @@ class PiTerminalInterface implements PiSessionFactory {
     if (!terminal) {
       return this.sdk.create(input);
     }
-    const handle = await (sdkEnabled(input.config) ? this.sdk : this.nativeOnly).create(input);
+    let handle: PiSessionHandle;
+    try {
+      handle = await (sdkEnabled(input.config) ? this.sdk : this.nativeOnly).create(input);
+    } catch (error) {
+      // A start that fails after writing Pi's files mustn't leave mcp.json, which can hold
+      // literal MCP stdio env values, in the kept runtime directory.
+      await rm(join(agentDirectory(runtimeDirectory(input)), "mcp.json"), { force: true }).catch(() => undefined);
+      throw error;
+    }
     let interfaceHandle: PiTerminal | undefined;
     try {
       if (handle.configuration === undefined) {

@@ -33,7 +33,8 @@ export function fetchTerminalEnvironment(socketPath: string, timeoutMs = FETCH_T
         if (!isRecord(message) || message.version !== 1 || !isRecord(message.env)) {
           throw new Error("unexpected response");
         }
-        const environment: Record<string, string> = {};
+        // A null-prototype map keeps every name, including "__proto__", as an own key.
+        const environment = Object.create(null) as Record<string, string>;
         for (const [name, value] of Object.entries(message.env)) {
           if (typeof value !== "string") throw new Error("unexpected response");
           environment[name] = value;

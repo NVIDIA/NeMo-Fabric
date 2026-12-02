@@ -49,11 +49,12 @@ try {
 
 // The runtime's values win for its names, so the terminal UI runs with the configuration
 // the SDK session uses; everything else comes from the person's shell.
-const merged: Record<string, string> = {};
+// A null-prototype map keeps every name, including "__proto__", as an own key.
+const merged = Object.create(null) as Record<string, string>;
 for (const [name, value] of Object.entries(process.env)) {
   if (value !== undefined) merged[name] = value;
 }
-Object.assign(merged, environment);
+for (const [name, value] of Object.entries(environment)) merged[name] = value;
 
 if (typeof process.execve === "function") {
   // As the launcher's exec did: a fresh Node, same PID, with the merged environment.

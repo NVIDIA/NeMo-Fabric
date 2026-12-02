@@ -67,10 +67,14 @@ function mcpHeaderVariables(config: AgentConfig): string[] {
  */
 export function terminalEnvironment(input: AdapterStartInput, apiKeyEnv: string): Record<string, string> {
   const runtime = input.runtimeContext.environment.env ?? {};
-  const environment: Record<string, string> = { ...runtime };
-  for (const name of [apiKeyEnv, ...mcpHeaderVariables(input.config)]) {
-    const value = runtime[name] ?? process.env[name];
-    if (value !== undefined && value.length > 0) environment[name] = value;
+  // A null-prototype map keeps every name, including "__proto__", as an own key.
+  const environment: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, runtime);
+  const key = runtime[apiKeyEnv] ?? process.env[apiKeyEnv];
+  if (key !== undefined && key.length > 0) environment[apiKeyEnv] = key;
+  for (const name of mcpHeaderVariables(input.config)) {
+    // As the SDK session expands them: the runtime's value, else the adapter's, empty included.
+    const value = Object.hasOwn(runtime, name) ? runtime[name] : process.env[name];
+    if (value !== undefined) environment[name] = value;
   }
   for (const name of Object.keys(environment)) {
     if (LAUNCHER_ENV_NAMES.has(name) || TERMINAL_ENV_NAMES.has(name)) delete environment[name];
