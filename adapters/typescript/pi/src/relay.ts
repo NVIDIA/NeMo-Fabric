@@ -10,7 +10,9 @@ import type { JsonObject } from "nemo-fabric-adapter-contract";
 
 import {
   collectRelayArtifacts,
-  loadRelayPluginConfig,
+  hasRelayAtifOverrides,
+  readRelayPluginConfig,
+  normalizeRelayOutputDirs,
   prepareRelayAtifMatchers,
   type RelayArtifact,
   type RelayAtifMatcher,
@@ -52,7 +54,7 @@ export interface PiRelayControllerFactory {
 export interface PiRelayDependencies {
   resolveCommand: typeof resolveRelayCommand;
   checkContract: typeof relayCliContract;
-  loadPluginConfig: typeof loadRelayPluginConfig;
+  loadPluginConfig: typeof readRelayPluginConfig;
   writeConfigs: typeof writeRelayConfigs;
   findPort: typeof findAvailableTcpPort;
   startGateway: typeof startRelayGateway;
@@ -228,7 +230,7 @@ export class PiRelayFactory implements PiRelayControllerFactory {
     this.dependencies = {
       resolveCommand: resolveRelayCommand,
       checkContract: relayCliContract,
-      loadPluginConfig: loadRelayPluginConfig,
+      loadPluginConfig: readRelayPluginConfig,
       writeConfigs: writeRelayConfigs,
       findPort: findAvailableTcpPort,
       startGateway: startRelayGateway,
@@ -280,13 +282,23 @@ export class PiRelayFactory implements PiRelayControllerFactory {
       let configPath: string;
       let pluginConfigPath: string;
       try {
-        pluginConfig = await this.dependencies.loadPluginConfig(input);
+        pluginConfig = await this.dependencies.loadPluginConfig();
+        if (contract.version[0] === 0 && contract.version[1] < 11 && hasRelayAtifOverrides(pluginConfig)) {
+          throw new LifecycleError(
+            "pi_relay_atif_options_unsupported",
+            `ATIF include_observed_events and include_llm_requests require NeMo Relay CLI >=0.11.0; the selected CLI is ${contract.version.join(".")}`,
+          );
+        }
+        await normalizeRelayOutputDirs(pluginConfig, input);
         ({ configPath, pluginConfigPath } = await this.dependencies.writeConfigs(
           pluginConfig,
           gatewayConfig,
         ));
         atifMatchers = await prepareRelayAtifMatchers(pluginConfig);
       } catch (error) {
+        if (error instanceof LifecycleError && error.code === "pi_relay_atif_options_unsupported") {
+          throw error;
+        }
         throw new LifecycleError(
           "pi_relay_configuration_failed",
           "NeMo Relay runtime configuration could not be prepared",

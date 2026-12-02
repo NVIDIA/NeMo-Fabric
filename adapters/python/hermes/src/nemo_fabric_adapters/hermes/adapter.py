@@ -36,6 +36,7 @@ from nemo_fabric_adapter_contract.models import AgentRunStatus
 from nemo_fabric_adapter_contract.models import RuntimeContext
 from nemo_fabric_adapters.common import instructions as common_instructions
 from nemo_fabric_adapters.hermes import sessions
+from nemo_fabric_adapters.common.relay_version import RelayAtifOptionsUnsupported
 from nemo_fabric_adapters.common import lifecycle
 from nemo_fabric_adapters.common import mcp_availability
 from nemo_fabric_adapters.hermes import configuration
@@ -230,11 +231,22 @@ class HermesRuntime:
                 payload.get("runtime_context")
             )
             telemetry.validate_hermes_telemetry_provider(runtime_context)
-            relay_enabled = bool(
-                runtime_context.telemetry and runtime_context.telemetry.relay_enabled
-            )
-            if relay_enabled:
+            relay_release = (
                 telemetry.validate_hermes_relay_compatibility()
+                if runtime_context.telemetry and runtime_context.telemetry.relay_enabled
+                else None
+            )
+            relay_enabled = relay_release is not None
+            relay_plugin_config = None
+            if relay_release is not None:
+                try:
+                    relay_plugin_config = telemetry.load_hermes_relay_plugin_config(
+                        relay_release
+                    )
+                except RelayAtifOptionsUnsupported as error:
+                    raise lifecycle.LifecycleError(
+                        "hermes_relay_atif_options_unsupported", str(error)
+                    ) from error
             self._agent_config = agent_config
             self._settings = configuration._settings(agent_config)
             interface_ports = interfaces.interface_ports(self._settings)
@@ -330,12 +342,12 @@ class HermesRuntime:
                 self._mounted_plugin_links,
             )
 
-            if relay_enabled:
+            if relay_plugin_config is not None:
                 relay_payload = {**payload, "config": agent_config.to_mapping()}
-                (
-                    self._relay_plugin_config_path,
-                    self._relay_plugin_config,
-                ) = telemetry.write_hermes_relay_plugin_config(relay_payload)
+                self._relay_plugin_config_path = telemetry.write_hermes_relay_plugin_config(
+                    relay_plugin_config, relay_payload
+                )
+                self._relay_plugin_config = relay_plugin_config
                 for name in telemetry.HERMES_RELAY_ENV_NAMES:
                     os.environ.pop(name, None)
                 os.environ["HERMES_NEMO_RELAY_PLUGINS_TOML"] = str(

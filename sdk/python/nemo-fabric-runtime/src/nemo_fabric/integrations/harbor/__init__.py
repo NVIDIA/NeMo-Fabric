@@ -4,5 +4,6 @@
 """Harbor integration for NeMo Fabric."""
 
 from nemo_fabric.integrations.harbor.fabric_agent import FabricAgent
+from nemo_fabric.integrations.harbor.models import HarborRelayExportOptions
 
-__all__ = ["FabricAgent"]
+__all__ = ["FabricAgent", "HarborRelayExportOptions"]

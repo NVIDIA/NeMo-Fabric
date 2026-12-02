@@ -76,6 +76,21 @@ function relayModelName(input: AdapterStartInput): string {
   return selected?.model || "unknown";
 }
 
+export function hasRelayAtifOverrides(pluginConfig: RelayPluginConfig): boolean {
+  return components(pluginConfig).some((component) => {
+    if (!isRecord(component) || component.kind !== "observability" || component.enabled === false) {
+      return false;
+    }
+    const config = component.config;
+    const atif = isRecord(config) ? config.atif : undefined;
+    return (
+      isRecord(atif) &&
+      atif.enabled === true &&
+      (typeof atif.include_observed_events === "boolean" || typeof atif.include_llm_requests === "boolean")
+    );
+  });
+}
+
 export function validateRelayObservability(pluginConfig: RelayPluginConfig): void {
   for (const component of components(pluginConfig)) {
     if (!isRecord(component) || component.enabled === false) {
@@ -262,7 +277,7 @@ export async function normalizeRelayOutputDirs(
   }
 }
 
-export async function loadRelayPluginConfig(input: AdapterStartInput): Promise<RelayPluginConfig> {
+export async function readRelayPluginConfig(): Promise<RelayPluginConfig> {
   const configPath = process.env.FABRIC_RELAY_CONFIG_PATH;
   if (!configPath) {
     throw new Error("FABRIC_RELAY_CONFIG_PATH is required when Relay is enabled");
@@ -296,7 +311,6 @@ export async function loadRelayPluginConfig(input: AdapterStartInput): Promise<R
   }
   pluginConfig.version ??= 1;
   pluginConfig.components ??= [];
-  await normalizeRelayOutputDirs(pluginConfig, input);
   return pluginConfig;
 }
 

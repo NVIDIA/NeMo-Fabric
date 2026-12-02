@@ -12,7 +12,7 @@ import {
   collectAtifArtifacts,
   collectRelayArtifacts,
   encodeToml,
-  loadRelayPluginConfig,
+  readRelayPluginConfig,
   normalizeRelayOutputDirs,
   prepareRelayAtifMatchers,
   validateRelayObservability,
@@ -59,6 +59,12 @@ function startInput(baseDir, options = {}) {
       ...(options.relay === false ? {} : { telemetry: { relay_enabled: true } }),
     },
   };
+}
+
+async function loadRelayPluginConfig(input) {
+  const config = await readRelayPluginConfig();
+  await normalizeRelayOutputDirs(config, input);
+  return config;
 }
 
 function observability(config) {
@@ -1220,6 +1226,25 @@ test("maps Relay setup failures to stable Pi adapter errors", async () => {
       }).start(input, model),
       (error) => error.code === "pi_relay_incompatible" && error.metadata.relay_error === "old",
     );
+    await assert.rejects(
+      new PiRelayFactory({
+        async resolveCommand() {
+          return "/opt/bin/nemo-relay";
+        },
+        async checkContract() {
+          return { version: [0, 10, 0] };
+        },
+        async loadPluginConfig() {
+          return observability({
+            atif: { enabled: true, include_llm_requests: false, output_directory: join(root, "atif") },
+          });
+        },
+      }).start(input, model),
+      (error) =>
+        error.code === "pi_relay_atif_options_unsupported" &&
+        error.message.includes("selected CLI is 0.10.0"),
+    );
+    assert.ok(!(await readdir(root)).includes("atif"));
     await assert.rejects(
       new PiRelayFactory({
         async resolveCommand() {

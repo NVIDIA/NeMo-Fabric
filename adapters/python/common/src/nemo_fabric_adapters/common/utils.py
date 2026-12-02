@@ -18,6 +18,7 @@ from typing import Any
 
 from nemo_fabric_adapter_contract.codec import JsonValue
 from nemo_fabric_adapter_contract.models import RuntimeContext
+from nemo_fabric_adapters.common.relay_version import validate_atif_options
 
 
 _FIELD_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
@@ -557,7 +558,19 @@ def validate_relay_observability(plugin_config: dict[str, Any]) -> None:
                 )
 
 
-def load_relay_plugin_config(payload: dict[str, Any]) -> dict[str, Any]:
+def load_relay_plugin_config(
+    payload: dict[str, Any], *, relay_release: tuple[int, int, int] | None = None
+) -> dict[str, Any]:
+    plugin_config = read_relay_plugin_config()
+    if relay_release is not None:
+        validate_atif_options(relay_release, plugin_config)
+    normalize_relay_output_dirs(plugin_config, payload)
+    return plugin_config
+
+
+def read_relay_plugin_config() -> dict[str, Any]:
+    """Read the resolved Relay config without preparing output directories."""
+
     config_path = os.environ.get("FABRIC_RELAY_CONFIG_PATH")
     if not config_path:
         raise RuntimeError("FABRIC_RELAY_CONFIG_PATH is required when Relay is enabled")
@@ -582,7 +595,6 @@ def load_relay_plugin_config(payload: dict[str, Any]) -> dict[str, Any]:
         plugin_config = {"version": 1, "components": components}
     plugin_config.setdefault("version", 1)
     plugin_config.setdefault("components", [])
-    normalize_relay_output_dirs(plugin_config, payload)
     return plugin_config
 
 

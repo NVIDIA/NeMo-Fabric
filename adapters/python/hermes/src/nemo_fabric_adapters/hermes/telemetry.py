@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from nemo_fabric_adapter_contract.models import RuntimeContext
+from nemo_fabric_adapters.common.relay_version import validate_atif_options
 import nemo_fabric_adapters.common.utils as common_utils
 
 
@@ -66,7 +67,7 @@ def validate_hermes_telemetry_provider(runtime_context: RuntimeContext) -> None:
 _STABLE_RELAY_VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(\d+)(?:\+\S+)?")
 
 
-def validate_hermes_relay_compatibility() -> None:
+def validate_hermes_relay_compatibility() -> tuple[int, int, int]:
     """Reject Hermes/Relay combinations that cannot activate Fabric telemetry."""
     try:
         relay_version = version("nemo-relay")
@@ -76,11 +77,8 @@ def validate_hermes_relay_compatibility() -> None:
             "adapter's relay extra in the Hermes environment"
         ) from error
     match = _STABLE_RELAY_VERSION.fullmatch(relay_version)
-    if match is None or not (0, 10, 0) <= (
-        int(match[1]),
-        int(match[2]),
-        int(match[3]),
-    ) < (0, 12, 0):
+    installed = (int(match[1]), int(match[2]), int(match[3])) if match else None
+    if installed is None or not (0, 10, 0) <= installed < (0, 12, 0):
         raise RuntimeError(
             f"Hermes Relay telemetry requires nemo-relay 0.10 or 0.11; found {relay_version}"
         )
@@ -99,14 +97,26 @@ def validate_hermes_relay_compatibility() -> None:
             "compatible upstream release"
         )
 
+    return installed
+
+
+def load_hermes_relay_plugin_config(
+    relay_version: tuple[int, int, int],
+) -> dict[str, Any]:
+    """Read and validate Relay config before changing the Hermes home."""
+
+    hermes_plugin_config = common_utils.read_relay_plugin_config()
+    validate_atif_options(relay_version, hermes_plugin_config)
+    return hermes_plugin_config
+
 
 def write_hermes_relay_plugin_config(
-    payload: dict[str, Any],
-) -> tuple[Path, dict[str, Any]]:
-    """Stage Fabric's resolved Relay config for Hermes' bundled integration."""
+    hermes_plugin_config: dict[str, Any], payload: dict[str, Any]
+) -> Path:
+    """Stage the prepared config using the selected Hermes home."""
 
     common_utils.reject_ambient_relay_plugin_config()
-    hermes_plugin_config = common_utils.load_relay_plugin_config(payload)
+    common_utils.normalize_relay_output_dirs(hermes_plugin_config, payload)
     for component in hermes_plugin_config.get("components", []):
         if component.get("kind") != "observability":
             continue
@@ -126,4 +136,4 @@ def write_hermes_relay_plugin_config(
     )
     if plugin_config_path is None:
         raise RuntimeError("Hermes Relay plugin configuration was not generated")
-    return plugin_config_path, hermes_plugin_config
+    return plugin_config_path

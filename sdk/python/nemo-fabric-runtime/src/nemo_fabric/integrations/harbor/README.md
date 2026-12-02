@@ -93,6 +93,14 @@ Use matching host bridge and task runner versions when enabling this transport. 
 
 ## Finalized Telemetry Artifacts
 
+With `fabric_telemetry=relay`, add
+`--ak 'fabric_relay_export={"atif":{"include_observed_events":false,"include_llm_requests":false},"atof":{"enabled":false}}'`
+to omit both optional ATIF payloads and disable raw ATOF export. The three
+switches are independent. Omitted ATIF switches defer to Relay, and ATOF stays
+enabled by default. Explicit ATIF switches require Relay 0.11.0 or later in
+the task environment. The finalized trajectory is still collected and
+validated. Check that custom verifiers can use the retained evidence.
+
 The task runner validates telemetry after the one-shot NeMo Fabric runtime shuts down. For Relay trajectories finalized during shutdown, it reads the runtime-owned plugin configuration and collects local ATIF files from that runtime's configured output directory. It validates the trajectory before promoting it to Harbor's `agent/trajectory.json`; ambiguous or malformed artifacts remain telemetry failures rather than changing the verifier reward. Remote-only output and nested filename templates are not collected by this fallback. Adapter invocation results and multi-turn behavior are unchanged.
 
 ## Native Resource Stats

@@ -52,6 +52,7 @@ from nemo_fabric import WorkflowConfig
 from nemo_fabric.integrations.harbor.models import FabricRunPayload
 from nemo_fabric.integrations.harbor.models import FabricRunnerFailure
 from nemo_fabric.integrations.harbor.models import HarborMcpServer
+from nemo_fabric.integrations.harbor.models import HarborRelayExportOptions
 
 
 def _inspect_adapter_profile(
@@ -225,6 +226,10 @@ else:
         fabric_telemetry: Literal["none", "relay"] = Field(
             default="none", description="Enable Relay-backed ATIF and ATOF telemetry."
         )
+        fabric_relay_export: HarborRelayExportOptions | None = Field(
+            default=None,
+            description="Override Relay ATIF sections and raw ATOF export.",
+        )
         fabric_provenance: ProvenanceConfig = Field(
             default_factory=ProvenanceConfig,
             description="Default-on software evidence; enabled=false skips host and guest collectors.",
@@ -357,6 +362,13 @@ else:
 
         @model_validator(mode="after")
         def validate_paths_and_install(self) -> "FabricAgentOptions":
+            if (
+                self.fabric_relay_export is not None
+                and self.fabric_telemetry != "relay"
+            ):
+                raise ValueError(
+                    "fabric_relay_export requires fabric_telemetry='relay'"
+                )
             if self.fabric_workflow_target_id is None and (
                 self.fabric_workflow_settings is not None
                 or self.fabric_target_descriptor is not None
@@ -436,6 +448,9 @@ else:
             fabric_timeout_sec: int | None = None,
             extra_env: dict[str, str] | None = None,
             *args: Any,
+            fabric_relay_export: HarborRelayExportOptions
+            | dict[str, Any]
+            | None = None,
             fabric_model_api_key_env: str | None = None,
             fabric_model_config: dict[str, Any] | ModelConfig | None = None,
             fabric_model_provider: str | None = None,
@@ -474,6 +489,7 @@ else:
                 fabric_blocked_tools=fabric_blocked_tools,
                 fabric_enabled_tools=fabric_enabled_tools,
                 fabric_telemetry=fabric_telemetry,
+                fabric_relay_export=fabric_relay_export,
                 fabric_python=fabric_python,
                 fabric_package=fabric_package,
                 fabric_venv_path=fabric_venv_path,
@@ -524,6 +540,7 @@ else:
                 else None
             )
             self.fabric_telemetry = options.fabric_telemetry
+            self.fabric_relay_export = options.fabric_relay_export
             self.fabric_python = options.fabric_python
             self.fabric_package = options.fabric_package
             self.fabric_venv_path = options.fabric_venv_path
@@ -795,6 +812,7 @@ else:
                 blocked_tools=self.fabric_blocked_tools,
                 enabled_tools=self.fabric_enabled_tools,
                 telemetry=self.fabric_telemetry,
+                relay_export=self.fabric_relay_export,
                 model_name=self.model_name,
                 mcp_servers=tuple(
                     HarborMcpServer.model_validate(server.model_dump(mode="python"))
@@ -1063,11 +1081,15 @@ def build_harbor_config(
     blocked_tools: list[str] | None = None,
     enabled_tools: list[str] | None = None,
     telemetry: Literal["none", "relay"] = "none",
+    relay_export: HarborRelayExportOptions | None = None,
     model_name: str | None = None,
     mcp_servers: tuple[HarborMcpServer, ...] = (),
     discovery_paths: tuple[str | Path, ...] = (),
 ) -> FabricConfig:
     """Construct the typed config controlled by Harbor agent inputs."""
+
+    if relay_export is not None and telemetry != "relay":
+        raise ValueError("relay_export requires telemetry='relay'")
 
     if workflow_target_id is None and workflow_settings is not None:
         raise ValueError("workflow_settings requires workflow_target_id")
@@ -1189,6 +1211,8 @@ def build_harbor_config(
             )
     if telemetry == "relay":
         relay_output = f"{artifact_root}/relay"
+        export = relay_export or HarborRelayExportOptions()
+        atof_enabled = export.atof.enabled is not False
         config.enable_relay(
             output_dir=relay_output,
             observability=RelayObservabilityConfig(
@@ -1197,16 +1221,20 @@ def build_harbor_config(
                     output_directory=relay_output,
                     filename_template="trajectory-{session_id}.atif.json",
                     agent_name=name,
+                    include_observed_events=export.atif.include_observed_events,
+                    include_llm_requests=export.atif.include_llm_requests,
                 ),
                 atof=RelayAtofConfig(
-                    enabled=True,
+                    enabled=atof_enabled,
                     sinks=[
                         RelayAtofFileSinkConfig(
                             output_directory=relay_output,
                             filename="events.atof.jsonl",
                             mode="overwrite",
                         )
-                    ],
+                    ]
+                    if atof_enabled
+                    else None,
                 ),
             ),
         )

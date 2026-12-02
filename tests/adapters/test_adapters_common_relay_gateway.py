@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, call
 import pytest
 
 import nemo_fabric_adapters.common.relay_gateway as relay_gateway
+from nemo_fabric_adapters.common import relay_version
 
 
 def test_resolve_relay_command_returns_absolute_executable(monkeypatch, tmp_path):
@@ -69,6 +70,33 @@ def test_relay_cli_contract_selects_compatible_contract(
     assert relay_gateway.relay_cli_contract(
         tmp_path / "nemo-relay"
     ) == relay_gateway.RelayCliContract(version=expected_version)
+
+
+@pytest.mark.parametrize("field", ["include_observed_events", "include_llm_requests"])
+@pytest.mark.parametrize("value", [False, True])
+def test_atif_field_override_requires_newer_cli(field, value):
+    legacy = relay_gateway.RelayCliContract(version=(0, 10, 2))
+    current = relay_gateway.RelayCliContract(version=(0, 11, 0))
+    atif = {"enabled": True}
+    plugin_config = {
+        "components": [
+            {
+                "kind": "observability",
+                "config": {"atif": atif, "atof": {"enabled": False}},
+            }
+        ]
+    }
+
+    relay_version.validate_atif_options(legacy.version, plugin_config)
+    atif[field] = value
+    with pytest.raises(
+        relay_version.RelayAtifOptionsUnsupported, match=r"selected release is 0\.10\.2"
+    ):
+        relay_version.validate_atif_options(legacy.version, plugin_config)
+    relay_version.validate_atif_options(current.version, plugin_config)
+
+    atif["enabled"] = False
+    relay_version.validate_atif_options(legacy.version, plugin_config)
 
 
 @pytest.mark.parametrize(
