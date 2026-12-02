@@ -462,6 +462,81 @@ test("the supervisor registers a terminal UI before it checks the attachment fil
   }
 });
 
+test("a terminal UI that can't identify itself closes instead of running unmanaged", { timeout: 30_000 }, async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-supervisor-identity-")));
+  try {
+    const descriptor = join(directory, "tui.json");
+    const clients = join(directory, "tui.clients");
+    await writeFile(descriptor, JSON.stringify({ runtime_id: "rt-supervisor" }));
+    const extension = join(directory, "fabric-terminal.mjs");
+    // As on a host with neither /proc nor ps.
+    const source = supervisorExtension(descriptor, clients, "rt-supervisor");
+    assert.match(source, /const IDENTITY = identity\(\);/);
+    await writeFile(extension, source.replace("const IDENTITY = identity();", 'const IDENTITY = "";'));
+    const host = `
+      import { existsSync } from "node:fs";
+      const [extension, clients] = process.argv.slice(1);
+      const handlers = {};
+      (await import(extension)).default({ on: (name, handler) => { handlers[name] = handler; } });
+      handlers.session_start({}, { ui: { notify(message) { console.error(message); } }, shutdown() {
+        console.log(JSON.stringify({ registered: existsSync(clients) }));
+        process.exit(0);
+      } });
+    `;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", host, extension, clients], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    const code = await new Promise((resolve) => child.once("close", resolve));
+    assert.equal(code, 0, stderr);
+    // It closes although the runtime is published, and never registers.
+    assert.deepEqual(JSON.parse(stdout), { registered: false });
+    assert.match(stderr, /can't identify its own process/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("stop warns about, and doesn't signal, a stale terminal UI it can't verify", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-unverified-")));
+  const { server, url } = await modelServer();
+  const clients = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces", "tui.clients");
+  const write = process.stderr.write;
+  let warnings = "";
+  let session;
+  let terminal;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    // A registration without an identity, as an older supervisor would write.
+    terminal = await fakeTerminal(clients, { ignoreSigterm: false });
+    process.kill(terminal.child.pid, "SIGSTOP");
+    await new Promise((resolve) => setTimeout(resolve, 3_500));
+
+    process.stderr.write = (chunk, ...rest) => {
+      warnings += String(chunk);
+      return write.call(process.stderr, chunk, ...rest);
+    };
+    await session.stop();
+    session = undefined;
+    process.stderr.write = write;
+    assert.match(warnings, new RegExp(`terminal UI ${terminal.child.pid} stopped its heartbeat`));
+    // Not signalled: an unverifiable PID could belong to another process.
+    assert.equal(running(terminal.child.pid), true);
+  } finally {
+    process.stderr.write = write;
+    if (terminal !== undefined) {
+      for (const pid of [-terminal.child.pid, terminal.tool]) try { process.kill(pid, "SIGKILL"); } catch {}
+    }
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("stop closes a suspended terminal UI whose heartbeat went stale", { skip, timeout: 60_000 }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-suspended-")));
   const { server, url } = await modelServer();

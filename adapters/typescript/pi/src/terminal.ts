@@ -181,17 +181,34 @@ function identity() {
   } catch {
     // No /proc: ask ps.
   }
-  try {
-    const start = execFileSync("ps", ["-o", "lstart=", "-p", String(process.pid)], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-    }).trim().replace(/\\s+/g, " ");
-    if (start.length > 0) return "ps:" + start;
-  } catch {
-    // No ps either; the adapter refuses to offer the interface on such a host.
+  // The launcher's PATH is the person's, so look in the usual places too.
+  for (const ps of ["ps", "/bin/ps", "/usr/bin/ps"]) {
+    try {
+      const start = execFileSync(ps, ["-o", "lstart=", "-p", String(process.pid)], {
+        encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+      }).trim().replace(/\\s+/g, " ");
+      if (start.length > 0) return "ps:" + start;
+    } catch {
+      // Try the next location.
+    }
   }
   return "";
 }
 const IDENTITY = identity();
+
+function close(message) {
+  supervisor.stopping = true;
+  clearInterval(supervisor.timer);
+  // The terminal UI acts on shutdown() at once; other modes defer it until a
+  // command finishes, so fall back to SIGTERM, which Pi also handles in order.
+  setTimeout(() => process.kill(process.pid, "SIGTERM"), ${TERMINAL_SELF_TERMINATE_MS});
+  try {
+    supervisor.context?.ui?.notify?.(message, "warning");
+    supervisor.context?.shutdown();
+  } catch {
+    // A context Pi has already torn down; the SIGTERM above still closes Pi.
+  }
+}
 
 // Pi reruns extension factories when a person switches sessions (/new, /resume,
 // /fork), so one process-wide heartbeat serves every session, and it holds only
@@ -209,6 +226,12 @@ function published() {
 
 function beat() {
   if (supervisor.stopping) return;
+  // Without an identity, stop couldn't tell this process from one that later reuses its
+  // PID, so it couldn't close a suspended terminal UI safely: don't run unmanaged.
+  if (IDENTITY === "") {
+    close("Pi can't identify its own process (no /proc or ps), so the NeMo Fabric runtime can't manage it; closing Pi.");
+    return;
+  }
   // Register before checking the attachment file. The runtime removes the file before it
   // scans the registrations, so a terminal UI that still sees the file is registered by
   // the time stop scans, and one that registers later finds the file gone and closes
@@ -220,17 +243,7 @@ function beat() {
     // Retried on the next heartbeat; the runtime may be withdrawing the interface.
   }
   if (!published()) {
-    supervisor.stopping = true;
-    clearInterval(supervisor.timer);
-    // The terminal UI acts on shutdown() at once; other modes defer it until a
-    // command finishes, so fall back to SIGTERM, which Pi also handles in order.
-    setTimeout(() => process.kill(process.pid, "SIGTERM"), ${TERMINAL_SELF_TERMINATE_MS});
-    try {
-      supervisor.context?.ui?.notify?.("The NeMo Fabric runtime stopped; closing Pi.", "warning");
-      supervisor.context?.shutdown();
-    } catch {
-      // A context Pi has already torn down; the SIGTERM above still closes Pi.
-    }
+    close("The NeMo Fabric runtime stopped; closing Pi.");
   }
 }
 
@@ -470,9 +483,11 @@ export async function processIdentity(pid: number): Promise<string | undefined> 
 
 /**
  * Registered terminal UIs that still run. A current heartbeat means the registration's
- * process runs; a stale one, as from a suspended terminal UI, still counts while the
- * process start time the terminal UI recorded matches the process under its PID. Other
- * registrations are removed unsignalled.
+ * process runs. A stale one, as from a suspended terminal UI, counts while the identity
+ * the terminal UI recorded matches the process under its PID; a mismatch means another
+ * process reuses the PID. A stale registration whose identity can't be compared is not
+ * signalled, since that could hit an unrelated process, but stop warns about it: the
+ * terminal UI closes itself when it resumes and finds the attachment file gone.
  */
 async function liveTerminals(clients: string): Promise<number[]> {
   let entries: string[];
@@ -490,13 +505,22 @@ async function liveTerminals(clients: string): Promise<number[]> {
         // A heartbeat from the future (clock skew on a shared volume) is not current.
         const age = Date.now() - (await stat(path)).mtimeMs;
         const fresh = age >= -TERMINAL_HEARTBEAT_MS && age < TERMINAL_HEARTBEAT_STALE_MS;
-        const recorded = (await readFile(path, "utf8")).trim();
-        const current = recorded.length > 0 ? await processIdentity(pid) : undefined;
-        // With a recorded identity the process must match it, fresh or not.
-        if (recorded.length > 0 && current !== undefined ? current === recorded : fresh) {
+        if (fresh) {
           live.push(pid);
           continue;
         }
+        const recorded = (await readFile(path, "utf8")).trim();
+        const current = recorded.length > 0 ? await processIdentity(pid) : undefined;
+        if (current === undefined) {
+          process.stderr.write(
+            `Pi warning: terminal UI ${pid} stopped its heartbeat and its process identity can't be verified, ` +
+            "so stop doesn't signal it; it closes itself when it resumes\n",
+          );
+        } else if (current === recorded) {
+          live.push(pid);
+          continue;
+        }
+        // Otherwise another process reuses the PID: drop the registration unsignalled.
       }
     } catch {
       // Removed while reading: that terminal UI exited.
