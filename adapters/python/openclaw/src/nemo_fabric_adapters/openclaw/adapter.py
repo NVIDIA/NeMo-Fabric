@@ -60,7 +60,7 @@ OPENCLAW_CHAT_MODEL = "openclaw/default"
 OPENCLAW_SERVICE_TYPE = "openclaw_gateway"
 OPENCLAW_ADAPTER_ID = "nvidia.fabric.openclaw"
 OPENCLAW_USAGE_EVIDENCE = "nvidia.fabric.openclaw.usage_evidence.v1"
-SUPPORTED_OPENCLAW_VERSIONS = frozenset({"2026.9.34"})
+SUPPORTED_OPENCLAW_VERSIONS = frozenset({"2026.9.34", "2026.11.13"})
 MAX_PORT_ATTEMPTS = 20
 MAX_DERIVED_PORT_OFFSET = 110
 MAX_TCP_PORT = 65_535
@@ -841,6 +841,7 @@ def _openclaw_config(
     service_mode: bool = False,
     dashboard: bool = False,
     skill_plan: openclaw_skills.SkillPlan | None = None,
+    openclaw_version: str = "2026.9.34",
 ) -> dict[str, Any]:
     model = _selected_model(config)
     model_id = _model_id(model)
@@ -931,7 +932,11 @@ def _openclaw_config(
                         "enabled": True,
                         "hooks": {
                             "allowConversationAccess": True,
-                            "allowPromptInjection": True,
+                            (
+                                "allowPromptModification"
+                                if openclaw_version == "2026.11.13"
+                                else "allowPromptInjection"
+                            ): True,
                         },
                         "config": {
                             "agentId": agent_id,
@@ -1820,6 +1825,7 @@ class OpenClawRuntime:
             service_mode=service is not None and service.get("operation") == "prepare",
             dashboard=dashboard_port is not None,
             skill_plan=skill_plan,
+            openclaw_version=version,
         )
         plugin_section = generated.get("plugins", {})
         if context.state_dir:

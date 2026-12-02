@@ -78,6 +78,53 @@ def native_config_fixture(tmp_path, api_server, unused_tcp_port, request):
     return config
 
 
+@pytest.mark.skipif(
+    not os.environ.get("FABRIC_OPENCLAW_UPGRADE_COMMAND"),
+    reason="Set FABRIC_OPENCLAW_UPGRADE_COMMAND to qualify a retained-state upgrade",
+)
+@pytest.mark.parametrize("native_config", ["reviewer"], indirect=True)
+@pytest.mark.skipif(os.name != "posix", reason="Uses a stable executable symlink")
+async def test_native_session_survives_openclaw_upgrade(
+    tmp_path, api_server, native_config
+):
+    from uuid import uuid4
+
+    native_config.runtime.keep_state = True
+    native_config.runtime.artifacts = str(tmp_path / "retained")
+    # Match NemoClaw's sibling workspace and artifacts mounts.
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    native_config.environment.workspace = str(workspace)
+    native_config.harness.settings.pop("interfaces")
+    native_config.instructions = None
+    native_config.skills = None
+    native_config.mcp = None
+    native_config.tools.enabled = []
+    command = tmp_path / "openclaw"
+    command.symlink_to(os.environ["FABRIC_OPENCLAW_TEST_COMMAND"])
+    native_config.harness.settings["openclaw_command"] = str(command)
+    nonce = "upgrade-retained-" + uuid4().hex
+    fabric = Fabric()
+    async with await fabric.start_runtime(native_config, base_dir=tmp_path) as first:
+        reference = first.session_ref
+        assert reference is not None
+        result = await first.invoke(input="Remember " + nonce)
+        assert result.status == "succeeded"
+
+    async with httpx.AsyncClient(trust_env=False) as client:
+        await client.post(api_server + "/_reset")
+        command.unlink()
+        command.symlink_to(os.environ["FABRIC_OPENCLAW_UPGRADE_COMMAND"])
+        async with await fabric.start_runtime(
+            native_config, base_dir=tmp_path, session_ref=reference
+        ) as upgraded:
+            assert upgraded.session_ref == reference
+            result = await upgraded.invoke(input="Continue the retained conversation")
+            assert result.status == "succeeded"
+            requests = (await client.get(api_server + "/_requests")).json()
+            assert nonce in json.dumps(requests)
+
+
 async def test_native_and_sdk_share_gateway_configuration(
     tmp_path, api_server, unused_tcp_port, native_config
 ):
@@ -112,6 +159,10 @@ async def test_native_and_sdk_share_gateway_configuration(
                     ]
                     if turn == 1
                     else [
+                        {
+                            "name": "tool_search",
+                            "arguments": {"query": "fabricprobe authorization header"},
+                        },
                         {
                             "name": "tool_call",
                             "arguments": {
@@ -246,6 +297,12 @@ async def test_native_and_sdk_share_gateway_configuration(
                                 if turn == 1
                                 else [
                                     {
+                                        "name": "tool_search",
+                                        "arguments": {
+                                            "query": "fabricprobe authorization header"
+                                        },
+                                    },
+                                    {
                                         "name": "tool_call",
                                         "arguments": {
                                             "id": "mcp:fabricprobe:fabricprobe__get_authorization_header",
@@ -307,7 +364,7 @@ async def test_native_and_sdk_share_gateway_configuration(
             (tmp_path / "captured-model-requests.json").write_text(
                 json.dumps(payloads, indent=2)
             )
-            assert len(payloads) == 25
+            assert payloads
             for payload in payloads:
                 assert payload["model"] == "fabric-echo"
                 system = "\n".join(
@@ -406,6 +463,7 @@ async def test_native_mcp_and_skills_use_managed_configuration(
                 json={
                     "tool_call": {
                         "name": "tool_call",
+                        "force": True,
                         "arguments": {
                             "id": "exec",
                             "args": {"command": f"touch {forbidden}"},

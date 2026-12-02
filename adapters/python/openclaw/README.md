@@ -30,12 +30,12 @@ Install the adapter in every NeMo Fabric environment:
 pip install "nemo-fabric[openclaw]"
 ```
 
-Managed runtimes and NeMo Fabric-owned services also require the pinned OpenClaw
-version:
+Managed runtimes and NeMo Fabric-owned services also require OpenClaw
+2026.9.34 or 2026.11.13. Attached Gateways must run one of these versions too:
 
 ```bash
 # Requires Node.js >=24.22.1 <25 or >=26.12.1, and npm 11.16+.
-npm install --global openclaw@2026.9.34 --allow-scripts=openclaw
+npm install --global openclaw@2026.11.13 --allow-scripts=openclaw
 ```
 
 An attachment to a caller-owned Gateway does not require a local OpenClaw
