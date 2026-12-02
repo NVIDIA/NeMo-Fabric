@@ -1385,6 +1385,102 @@ test("the terminal interface refuses a malformed base_url before writing anythin
   }
 });
 
+/** A loopback streamable-HTTP MCP server that records the headers each request carries. */
+async function httpMcpServer() {
+  const headers = [];
+  const server = createServer(async (request, response) => {
+    if (request.method !== "POST") {
+      response.writeHead(405).end();
+      return;
+    }
+    headers.push({ authorization: request.headers.authorization, token: request.headers["x-token"] });
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const message = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (message.id === undefined) {
+      response.writeHead(202).end();
+      return;
+    }
+    const result = message.method === "initialize"
+      ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "http-test", version: "1" } }
+      : message.method === "tools/list"
+        ? { tools: [{ name: "http_tool", description: "an HTTP MCP tool", inputSchema: { type: "object", properties: {} } }] }
+        : {};
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { server, headers, url: `http://127.0.0.1:${server.address().port}/mcp` };
+}
+
+test("the terminal UI sends MCP headers as the SDK session would, empty variables included", { skip, timeout: 90_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-mcp-headers-")));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-mcp-headers-home-")));
+  const { server, requests, url } = await modelServer();
+  const mcp = await httpMcpServer();
+  let session;
+  try {
+    const input = startInput(workspace, url, { sdk: { enabled: false }, interfaces: { terminal: {} } });
+    input.config.tools = { enabled: null, blocked: [] };
+    input.config.mcp = { servers: { remote: { transport: "streamable-http", url: mcp.url,
+      custom_headers: { Authorization: "Bearer pre${EMPTY_PART}post", "X-Token": "${MCP_TOKEN}" } } } };
+    input.runtimeContext.environment.env.EMPTY_PART = "";
+    input.runtimeContext.environment.env.MCP_TOKEN = "runtime-token";
+    session = await sessionFactory().create(input);
+    const written = await readFile(join(session.configuration.agentDir, "mcp.json"), "utf8");
+    // The empty value is resolved in the file; the token stays a reference, off disk.
+    assert.doesNotMatch(written, /EMPTY_PART|runtime-token/);
+    assert.match(written, /\$\{MCP_TOKEN\}/);
+    // The person's shell holds neither variable.
+    const run = await launch(join(session.configuration.runtimeDir, "interfaces", "terminal"), home,
+      ["--print", "say hello"], { env: { PATH: process.env.PATH, HOME: home } }).exited;
+    assert.equal(run.code, 0, run.stderr);
+    assert.ok(mcp.headers.length > 0, "Pi's terminal UI never reached the MCP server");
+    for (const sent of mcp.headers) assert.deepEqual(sent, { authorization: "Bearer prepost", token: "runtime-token" });
+    assert.ok(Object.keys(toolDescriptions(requests[0])).some((name) => name.includes("http_tool")));
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    mcp.server.closeAllConnections();
+    mcp.server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a heartbeat that fails to write leaves the registration's identity whole", { timeout: 30_000 }, async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-supervisor-heartbeat-")));
+  let child;
+  try {
+    const descriptor = join(directory, "tui.json");
+    const clients = join(directory, "tui.clients");
+    await writeFile(descriptor, JSON.stringify({ runtime_id: "rt-supervisor" }));
+    const extension = join(directory, "fabric-terminal.mjs");
+    await writeFile(extension, supervisorExtension(descriptor, clients, "rt-supervisor"));
+    const host = `
+      const [extension] = process.argv.slice(1);
+      const handlers = {};
+      (await import(extension)).default({ on: (name, handler) => { handlers[name] = handler; } });
+      handlers.session_start({}, { ui: { notify() {} }, shutdown() { process.exit(0); } });
+      setInterval(() => {}, 1_000);
+    `;
+    child = spawn(process.execPath, ["--input-type=module", "-e", host, extension], { stdio: "ignore" });
+    const registration = join(clients, String(child.pid));
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(registration) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    const identity = await readFile(registration, "utf8");
+    assert.match(identity, /^(proc|ps):/);
+    // Every later heartbeat now fails to write: its staging path is a directory.
+    await mkdir(`${registration}.tmp`);
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    assert.equal(running(child.pid), true);
+    assert.equal(await readFile(registration, "utf8"), identity);
+  } finally {
+    child?.kill("SIGKILL");
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("the terminal interface refuses a model key variable Pi can't reference", { skip }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-key-name-")));
   try {

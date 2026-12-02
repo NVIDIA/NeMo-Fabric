@@ -406,12 +406,14 @@ export function piConfigLiteral(value: string): string {
  * references stay references, which Pi's terminal UI resolves from its own
  * environment, and everything else is literal.
  */
-function piConfigHeader(value: string): string {
+function piConfigHeader(value: string, isEmpty: (variable: string) => boolean): string {
   let result = "";
   let index = 0;
   for (const match of value.matchAll(MCP_ENV_REFERENCE)) {
     result += piConfigLiteral(value.slice(index, match.index));
-    result += match[0];
+    // Pi treats an empty variable as missing, while the SDK session substitutes "". An empty
+    // value holds no secret, so it is resolved here; every other reference stays one.
+    if (!isEmpty(match[1]!)) result += match[0];
     index = match.index + match[0].length;
   }
   return result + piConfigLiteral(value.slice(index));
@@ -423,11 +425,14 @@ function piConfigHeader(value: string): string {
  * configuration-value syntax, so both paths read the same values and none runs a
  * shell command.
  */
-function piNativeMcpServers(servers: Record<string, McpServerConfig>): Record<string, McpServerConfig> {
+function piNativeMcpServers(
+  servers: Record<string, McpServerConfig>,
+  isEmpty: (variable: string) => boolean,
+): Record<string, McpServerConfig> {
   return Object.fromEntries(Object.entries(servers).map(([name, server]) => {
     if ("headers" in server && server.headers !== undefined) {
       const headers = Object.fromEntries(
-        Object.entries(server.headers).map(([header, value]) => [header, piConfigHeader(value)]),
+        Object.entries(server.headers).map(([header, value]) => [header, piConfigHeader(value, isEmpty)]),
       );
       return [name, { ...server, headers }];
     }
@@ -813,6 +818,8 @@ export async function preparePiConfiguration(input: AdapterStartInput): Promise<
   const mcpServers = selectPiMcpServers(input.config, environment, process.env);
   const nativeMcpServers = piNativeMcpServers(
     selectPiMcpServers(input.config, environment, process.env, { expandHeaders: false }),
+    // As expandMcpHeader resolves a reference: the runtime's environment, then the adapter's.
+    (variable) => (Object.hasOwn(environment, variable) ? environment[variable] : process.env[variable]) === "",
   );
   const terminal = terminalEnabled(input.config);
   const keepState = keepsState(input);
