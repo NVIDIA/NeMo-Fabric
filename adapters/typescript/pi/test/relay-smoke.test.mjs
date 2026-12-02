@@ -356,7 +356,8 @@ for (const sdk of [true, false]) {
         let output = "";
         child.stdout.on("data", (chunk) => { output += chunk; });
         child.stderr.on("data", (chunk) => { output += chunk; });
-        const code = await new Promise((resolve) => child.on("exit", resolve));
+        // close, not exit: both pipes are drained before the output assertions.
+        const code = await new Promise((resolve) => child.once("close", resolve));
         assert.equal(code, 0, output);
         assert.match(output, /relay terminal ok/u);
 

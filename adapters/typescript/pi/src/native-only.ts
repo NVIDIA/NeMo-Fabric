@@ -67,8 +67,8 @@ export function sdkOnlySettings(relay: PiRelayRuntime | undefined): string[] {
   if (relay?.pluginConfig !== undefined && atofStreamSinkNames(relay.pluginConfig).includes(FABRIC_STREAM_SINK)) {
     // The collector correlates records with invocations; terminal TUI turns aren't invocations.
     warnings.push(
-      `the Relay ATOF sink ${FABRIC_STREAM_SINK} (start_runtime(..., streaming=True)) only streams SDK invocations, ` +
-      "and sdk.enabled is false, so it has no effect on the terminal TUI",
+      `the Relay ATOF sink ${FABRIC_STREAM_SINK} (start_runtime(..., streaming=True)) can receive terminal TUI ` +
+      "records, but sdk.enabled is false, so no invocation delivers them through invoke_stream()",
     );
   }
   return warnings;

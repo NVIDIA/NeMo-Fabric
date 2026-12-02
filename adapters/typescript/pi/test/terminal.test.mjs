@@ -17,6 +17,7 @@ import {
   terminalArguments,
   terminalEnabled,
   terminalEnvironmentWarnings,
+  processStartTime,
   terminalStreamingWarnings,
   withTerminalInterface,
 } from "../dist/terminal.js";
@@ -383,21 +384,26 @@ test("stopping the runtime closes an open terminal UI before the session stops",
  * A registered terminal UI that doesn't close itself when tui.json goes away, leading its own
  * process group as `openshell sandbox exec --tty` would start it, with a tool's child process in it.
  */
-async function fakeTerminal(clients, { ignoreSigterm }) {
+async function fakeTerminal(clients, { ignoreSigterm, recordStart = false }) {
   const source = `
     import { spawn } from "node:child_process";
-    import { mkdirSync, writeFileSync } from "node:fs";
+    import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
     import { join } from "node:path";
-    const [clients, ignore] = process.argv.slice(1);
+    const [clients, ignore, record] = process.argv.slice(1);
     process.on("SIGTERM", () => { if (ignore !== "ignore") process.exit(143); });
     const tool = spawn("sleep", ["60"], { stdio: "ignore" });
     mkdirSync(clients, { recursive: true });
-    const beat = () => writeFileSync(join(clients, String(process.pid)), "");
+    // As the supervisor extension records it: this process's start time from /proc.
+    const stat = record === "record" ? readFileSync("/proc/self/stat", "utf8") : "";
+    const start = stat ? stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] : "";
+    const beat = () => writeFileSync(join(clients, String(process.pid)), start);
     beat();
     setInterval(beat, 200);
     console.log(tool.pid);
   `;
-  const child = spawn(process.execPath, ["--input-type=module", "-e", source, clients, ignoreSigterm ? "ignore" : "exit"], {
+  const child = spawn(process.execPath, [
+    "--input-type=module", "-e", source, clients, ignoreSigterm ? "ignore" : "exit", recordStart ? "record" : "",
+  ], {
     detached: true,
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -414,6 +420,44 @@ function running(pid) {
     return false;
   }
 }
+
+test("processStartTime reads a Linux process's start time and is undefined elsewhere", async () => {
+  const start = await processStartTime("self");
+  if (process.platform === "linux") assert.match(start, /^\d+$/);
+  else assert.equal(start, undefined);
+});
+
+test("stop closes a suspended terminal UI whose heartbeat went stale", {
+  skip: skip || (process.platform === "linux" ? false : "process identity needs /proc"),
+  timeout: 60_000,
+}, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-suspended-")));
+  const { server, url } = await modelServer();
+  const clients = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces", "tui.clients");
+  let session;
+  let terminal;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    terminal = await fakeTerminal(clients, { ignoreSigterm: false, recordStart: true });
+    // Suspended, as with Ctrl+Z: no heartbeat for longer than the stale limit.
+    process.kill(terminal.child.pid, "SIGSTOP");
+    await new Promise((resolve) => setTimeout(resolve, 3_500));
+
+    await session.stop();
+    session = undefined;
+    // SIGTERM waits while the process is stopped; the group SIGKILL after the grace period doesn't.
+    assert.deepEqual(await terminal.exited, { code: null, signal: "SIGKILL" });
+    assert.equal(running(terminal.tool), false);
+  } finally {
+    if (terminal !== undefined) {
+      for (const pid of [-terminal.child.pid, terminal.tool]) try { process.kill(pid, "SIGKILL"); } catch {}
+    }
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
 
 test("stop sends SIGTERM to open terminal UIs at once", { skip, timeout: 60_000 }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-sigterm-")));
@@ -590,7 +634,9 @@ async function toolsInput(workspace, url, settings) {
   input.config.tools = {
     enabled: null,
     blocked: [],
-    definitions: { fabric_tool: { kind: "module", ref: "fabric-tool.mjs", settings: { mode: "test" } } },
+    // An own "__proto__" key, as JSON settings can carry, must reach both paths.
+    definitions: { fabric_tool: { kind: "module", ref: "fabric-tool.mjs",
+      settings: JSON.parse('{"mode":"test","__proto__":{"own":true}}') } },
   };
   input.config.mcp = {
     servers: {
@@ -615,6 +661,7 @@ test("the terminal UI gets the SDK session's module tools and MCP servers", { sk
     await session.prompt("hello");
     const sdkTools = toolDescriptions(requests[0]);
     assert.match(sdkTools.fabric_tool, /"mode":"test"/);
+    assert.match(sdkTools.fabric_tool, /"__proto__":\{"own":true\}/);
     const mcpTool = Object.keys(sdkTools).find((name) => name.includes("echo_secret"));
     assert.ok(mcpTool, JSON.stringify(Object.keys(sdkTools)));
     assert.match(sdkTools[mcpTool], /secret="a\$b !c"/);
@@ -698,6 +745,17 @@ test("an empty artifact root resolves to <base_dir>/artifacts, as for Hermes", (
   const input = startInput("/base", "http://127.0.0.1:9/v1");
   input.runtimeContext.artifacts = { root: "" };
   assert.equal(runtimeDirectory(input), join("/base", "artifacts", ".fabric", "pi", "runtimes", "rt-terminal"));
+});
+
+test("the terminal interface refuses a base_url with credentials", { skip }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-url-credentials-")));
+  try {
+    const input = startInput(workspace, "http://user:secret@127.0.0.1:9/v1", { interfaces: { terminal: {} } });
+    await assert.rejects(sessionFactory().create(input), { code: "pi_base_url_credentials_unsupported" });
+    assert.equal(await exists(join(workspace, "artifacts")), false);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
 });
 
 test("the terminal interface refuses a model key variable Pi can't reference", { skip }, async () => {
