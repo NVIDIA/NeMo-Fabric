@@ -625,6 +625,15 @@
               "description": "Codex service tier for the thread.",
               "minLength": 1,
               "type": "string"
+            },
+            "skill_discovery": {
+              "default": "native",
+              "description": "Explicit mode restricts enabled Codex skills to the configured skill paths, including an empty inventory.",
+              "enum": [
+                "native",
+                "explicit"
+              ],
+              "type": "string"
             }
           },
           "required": [],
@@ -656,7 +665,7 @@
         "name": "nemo-fabric-adapters-codex",
         "version": "0.8.0"
       },
-      "sha256": "823aa2423aad2b524ffc47aaf88de71a56e2aaf5e7c1837768a7b5c829d0411c",
+      "sha256": "10b0b651b6d367b85c5850b139039a1aeae2a85422af27ab4a4761800ca5a490",
       "source": "adapters/python/codex/codex.fabric-adapter.json"
     },
     "nvidia.fabric.droid": {

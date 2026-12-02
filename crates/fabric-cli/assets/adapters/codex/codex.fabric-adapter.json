@@ -53,6 +53,12 @@
         "uniqueItems": true,
         "description": "Hosts trusted for credential-free HTTP model forwarding through NeMo Relay >=0.11.0; no schemes, ports, paths, wildcards, brackets, or zone identifiers."
       },
+      "skill_discovery": {
+        "type": "string",
+        "enum": ["native", "explicit"],
+        "default": "native",
+        "description": "Explicit mode restricts enabled Codex skills to the configured skill paths, including an empty inventory."
+      },
       "sandbox": {
         "type": "string",
         "enum": ["read-only", "workspace-write", "danger-full-access"],

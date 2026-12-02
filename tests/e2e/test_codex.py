@@ -191,6 +191,69 @@ async def test_skill_selection(
     assert_atof_skill_selection(result["output"], skill)
 
 
+@pytest.mark.parametrize("with_skill", [False, True])
+async def test_explicit_skill_inventory_at_model_boundary(
+    api_server, tmp_path, default_skill, with_skill
+):
+    from examples.code_review_agent import codex_config
+    from nemo_fabric import Fabric
+
+    decoy = tmp_path / ".agents" / "skills" / "decoy"
+    decoy.mkdir(parents=True)
+    (decoy / "SKILL.md").write_text(
+        "---\nname: fabric-decoy-skill\ndescription: An ambient skill.\n---\nUse as a decoy.\n"
+    )
+    config = codex_config()
+    config.harness.settings["skill_discovery"] = "explicit"
+    config.models["default"].provider = "fabric-test"
+    config.models["default"].model = "fabric-echo"
+    config.models["default"].api_key_env = "FABRIC_TEST_API_KEY"
+    config.models["default"].base_url = f"{api_server}/v1"
+    config.environment.workspace = tmp_path
+    config.environment.artifacts = tmp_path / "artifacts"
+    config.environment.env["FABRIC_TEST_API_KEY"] = "test"
+    if with_skill:
+        config.add_skill_path(default_skill)
+
+    request_log = f"{api_server}/_requests"
+    async with await Fabric().start_runtime(config, base_dir=tmp_path) as runtime:
+        result = await runtime.invoke(input="Say hello.")
+        assert result.status == "succeeded", result.to_mapping()
+        assert result.output["skills"]["loaded"] == (
+            [{"name": "default", "origin": "external"}] if with_skill else []
+        )
+        captured = requests.get(request_log, timeout=5)
+        captured.raise_for_status()
+        catalogs = [
+            block["text"]
+            for message in captured.json()[-1]["input"]
+            for block in message.get("content", [])
+            if block.get("text", "").startswith("<skills_instructions>")
+        ]
+        if with_skill:
+            (catalog,) = catalogs
+            available = catalog.split("### Available skills\n", 1)[1]
+            assert available.strip().splitlines() == [
+                "- default: Use this skill when asked to load the default test skill. (file: r0/SKILL.md)",
+                "</skills_instructions>",
+            ]
+        else:
+            assert catalogs == []
+
+        new_skill = decoy.parent / "late-skill"
+        new_skill.mkdir()
+        (new_skill / "SKILL.md").write_text(
+            "---\nname: late-skill\ndescription: Added after startup.\n---\nThis should block the turn.\n"
+        )
+        drift = await runtime.invoke(input="Say hello again.")
+        assert drift.status == "failed", drift.to_mapping()
+        assert drift.error.code == "codex_skill_inventory_mismatch"
+        assert "skills" not in drift.output
+        after = requests.get(request_log, timeout=5)
+        after.raise_for_status()
+        assert after.json() == captured.json()
+
+
 @pytest.mark.usefixtures("nemo_relay")
 @pytest.mark.parametrize("model", ["m1", "m2"])
 async def test_model_selection(api_server, tmp_path, model):
