@@ -473,8 +473,18 @@ export class PiTerminal {
     await this.server.close();
     // Close terminal UIs even then: a suspended one can't close itself. Withdrawn only once
     // the attachment file is gone and the terminal UIs are closed, so a retry repeats both.
-    await closeTerminals(this.clients);
+    let closeError: unknown;
+    try {
+      await closeTerminals(this.clients);
+    } catch (error) {
+      closeError = error;
+    }
+    if (unpublishError !== undefined && closeError !== undefined) {
+      // Both matter: tui.json may remain, and terminal UIs may still run.
+      throw new AggregateError([unpublishError, closeError], "Pi's terminal interface could not be withdrawn");
+    }
     if (unpublishError !== undefined) throw unpublishError;
+    if (closeError !== undefined) throw closeError;
     this.withdrawn = true;
   }
 }
@@ -531,6 +541,12 @@ async function stopTerminals(terminals: readonly RegisteredTerminal[], graceMs: 
     ...await signal(terminals.filter(({ pid }) => !exited.has(pid)), "SIGKILL"),
     ...await signal(terminals.filter(({ pid }) => exited.has(pid)), "SIGKILL", { groupOnly: true }),
   ];
+}
+
+/** Whether two identities come from the same source (/proc or ps), so comparing them means something. */
+function comparableIdentities(a: string, b: string): boolean {
+  const kind = (identity: string) => identity.slice(0, identity.indexOf(":") + 1);
+  return kind(a).length > 0 && kind(a) === kind(b);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -591,8 +607,9 @@ async function liveTerminals(clients: string): Promise<{ live: RegisteredTermina
     const path = join(clients, name);
     const pid = Number(name);
     if (!Number.isSafeInteger(pid) || pid <= 1 || !alive(pid)) {
-      // Not a registration (such as a staging file), or its process is gone.
-      await rm(path, { force: true });
+      // Not a registration (such as a staging file), or its process is gone. Best effort:
+      // a leftover that can't be removed doesn't stop the live terminal UIs from closing.
+      await rm(path, { recursive: true, force: true }).catch(() => undefined);
       continue;
     }
     let recorded: string;
@@ -605,7 +622,7 @@ async function liveTerminals(clients: string): Promise<{ live: RegisteredTermina
       continue;
     }
     const current = recorded.length > 0 ? await processIdentity(pid) : undefined;
-    if (current !== undefined) {
+    if (current !== undefined && comparableIdentities(current, recorded)) {
       // The recorded identity decides, fresh or not: a match is this terminal UI, even
       // suspended; a mismatch is a later process reusing the PID of one that died.
       if (current === recorded) live.push({ pid, identity: recorded });
@@ -675,7 +692,7 @@ async function signal(terminals: readonly RegisteredTerminal[], name: NodeJS.Sig
     const running = alive(pid);
     if (running) {
       const current = await processIdentity(pid);
-      if (current === undefined) {
+      if (current === undefined || !comparableIdentities(current, identity)) {
         // Can't tell whether it is still this terminal UI: don't signal, report it.
         unreadable.push(pid);
         continue;
@@ -769,7 +786,10 @@ export class PiTerminalSessionHandle implements PiSessionHandle {
       failure = error instanceof LifecycleError
         ? error
         : new LifecycleError("pi_interface_cleanup_failed", "Pi's terminal interface could not be withdrawn", {
-          metadata: { cause: error instanceof Error ? error.message : String(error) },
+          metadata: error instanceof AggregateError
+            // Every cause, each by its lifecycle code or error code where it has one.
+            ? { causes: error.errors.map(describeCleanupError) }
+            : { cause: describeCleanupError(error) },
         });
     }
     try {
@@ -782,6 +802,13 @@ export class PiTerminalSessionHandle implements PiSessionHandle {
     await removeTerminalMcpConfiguration(this.inner.configuration);
     if (failure !== undefined) throw failure;
   }
+}
+
+function describeCleanupError(error: unknown): string {
+  if (error instanceof LifecycleError) return error.code;
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (typeof code === "string") return code;
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**

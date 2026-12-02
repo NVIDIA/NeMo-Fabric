@@ -455,6 +455,11 @@ function running(pid) {
   }
 }
 
+/** An identity this host's lookup produces the same kind of, but for another process. */
+const SAME_KIND_OTHER_IDENTITY = process.platform === "linux" ? "proc:1" : "ps:Thu Jan 1 00:00:00 1970";
+/** An identity of the kind this host's lookup doesn't produce. */
+const OTHER_KIND_IDENTITY = process.platform === "linux" ? "ps:Thu Jan 1 00:00:00 1970" : "proc:1";
+
 /** Whether a process is gone or a zombie awaiting reaping, within a bounded wait. */
 async function terminated(pid, timeoutMs = 3_000) {
   const deadline = Date.now() + timeoutMs;
@@ -822,6 +827,108 @@ test("stop doesn't signal a stale terminal UI it can't verify, keeps it for a re
   }
 });
 
+test("stop keeps, and doesn't signal, a terminal UI whose identity is of another kind", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-identity-kind-")));
+  const { server, url } = await modelServer();
+  const clients = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces", "tui.clients");
+  let session;
+  let terminal;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    // Recorded from ps where the runtime reads /proc, or the other way round: not comparable.
+    terminal = await fakeTerminal(clients, { ignoreSigterm: false, identity: OTHER_KIND_IDENTITY });
+    await assert.rejects(session.stop(), { code: "pi_interface_cleanup_incomplete" });
+    assert.equal(await exists(join(clients, String(terminal.child.pid))), true);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // Its SIGTERM handler exits at once, so it would be gone had it been signalled.
+    assert.equal(running(terminal.child.pid), true);
+  } finally {
+    if (terminal !== undefined) {
+      for (const pid of [-terminal.child.pid, terminal.tool]) try { process.kill(pid, "SIGKILL"); } catch {}
+    }
+    await session?.stop().catch(() => undefined);
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("stop reports both failures when tui.json can't be removed and terminal UIs can't be read", {
+  skip: skip || (process.getuid?.() === 0 ? "root reads any directory" : false),
+  timeout: 60_000,
+}, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-withdraw-both-")));
+  const { server, url } = await modelServer();
+  const interfaces = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces");
+  const clients = join(interfaces, "tui.clients");
+  let session;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    // tui.json can't be removed (a non-empty directory stands in its place)...
+    await rm(join(interfaces, "tui.json"));
+    await mkdir(join(interfaces, "tui.json"));
+    await writeFile(join(interfaces, "tui.json", "keep"), "");
+    // ...and the registrations can't be listed.
+    await mkdir(clients, { recursive: true });
+    await chmod(clients, 0o000);
+    await assert.rejects(session.stop(), (error) => {
+      assert.equal(error.code, "pi_interface_cleanup_failed");
+      assert.equal(error.metadata.causes.length, 2);
+      assert.ok(error.metadata.causes.includes("pi_interface_cleanup_incomplete"), JSON.stringify(error.metadata));
+      return true;
+    });
+  } finally {
+    await chmod(clients, 0o700).catch(() => undefined);
+    await rm(join(interfaces, "tui.json"), { recursive: true, force: true }).catch(() => undefined);
+    await session?.stop().catch(() => undefined);
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("stop signals a terminal UI whose heartbeat writes fail, by its intact registration", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-heartbeat-stop-")));
+  const { server, url } = await modelServer();
+  const interfaces = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces");
+  let session;
+  let child;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    // The runtime's real supervisor extension, in a stand-in Pi host.
+    const extension = join(workspace, "fabric-terminal.mjs");
+    await writeFile(extension, await readFile(join(interfaces, "fabric-terminal.ts"), "utf8"));
+    const host = `
+      const [extension] = process.argv.slice(1);
+      const handlers = {};
+      (await import(extension)).default({ on: (name, handler) => { handlers[name] = handler; } });
+      handlers.session_start({}, { ui: { notify() {} }, shutdown() {} });
+      setInterval(() => {}, 1_000);
+    `;
+    child = spawn(process.execPath, ["--input-type=module", "-e", host, extension], { detached: true, stdio: "ignore" });
+    const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
+    const registration = join(interfaces, "tui.clients", String(child.pid));
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(registration) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    const identity = await readFile(registration, "utf8");
+    // Later heartbeats fail to write, and the terminal UI is suspended, so it can't close itself.
+    await mkdir(`${registration}.tmp`);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    assert.equal(await readFile(registration, "utf8"), identity);
+    process.kill(child.pid, "SIGSTOP");
+    await session.stop();
+    session = undefined;
+    const exit = await exited;
+    assert.ok(["SIGTERM", "SIGKILL"].includes(exit.signal), `exit ${exit.code} ${exit.signal}`);
+  } finally {
+    if (child !== undefined) try { process.kill(-child.pid, "SIGKILL"); } catch {}
+    await session?.stop().catch(() => undefined);
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("stop doesn't signal a freshly registered PID whose identity doesn't match", { skip, timeout: 60_000 }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-reused-")));
   const { server, url } = await modelServer();
@@ -832,7 +939,7 @@ test("stop doesn't signal a freshly registered PID whose identity doesn't match"
     session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
     // As when a terminal UI died without removing its registration and another process
     // took its PID: the heartbeat is current, but the recorded identity is someone else's.
-    terminal = await fakeTerminal(clients, { ignoreSigterm: false, identity: "proc:1" });
+    terminal = await fakeTerminal(clients, { ignoreSigterm: false, identity: SAME_KIND_OTHER_IDENTITY });
     await session.stop();
     session = undefined;
     await new Promise((resolve) => setTimeout(resolve, 500));
