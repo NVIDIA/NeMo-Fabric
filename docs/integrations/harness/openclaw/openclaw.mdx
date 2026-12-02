@@ -69,6 +69,8 @@ Before migration, copy every legacy session directory while the Gateway is stopp
 
 Run `openclaw doctor --fix` with the 2026.9.34 executable and the same path settings. The command imports legacy `sessions.json` files and JSONL session data into each agent's SQLite database. Restart the Gateway after the command succeeds. Keep the verified backup for rollback.
 
+When upgrading retained state from 2026.9.34 to 2026.11.13, preserve a private copy of the active generated configuration and its include files before stopping the Fabric runtime. The adapter removes its active configuration on stop. Keep relative includes valid in the maintenance copy. With the Gateway stopped, run the 2026.11.13 executable's `openclaw doctor --fix --non-interactive` against the retained `OPENCLAW_STATE_DIR` and the copied `OPENCLAW_CONFIG_PATH`, with the configuration's required environment references available. Restart after Doctor succeeds and keep the verified backup for rollback. This offline maintenance is operator-managed.
+
 Managed runtimes and NeMo Fabric-owned services use temporary state by default. Set `runtime.keep_state=true` to retain the native Gateway home across restarts.
 
 ## Resume a Retained Conversation
@@ -249,7 +251,7 @@ harness:
 
 | Setting | Values | Behavior |
 | --- | --- | --- |
-| `agents.defaults.heartbeat.every` | Duration with units, such as `30m`, `1h30m`, or `500ms` | Recurring heartbeat interval. `0m` disables the recurring cadence; it does not stop event-driven turns. |
+| `agents.defaults.heartbeat.every` | Duration with units, such as `30m`, `1h30m`, or `500ms` | OpenClaw 2026.9.34 only. Recurring heartbeat interval; `0m` disables the recurring cadence but not event-driven turns. |
 | `agents.defaults.compaction.memoryFlush.enabled` | boolean | `false` turns off the pre-compaction memory flush turn. Compaction itself still runs. |
 | `tools.exec.notifyOnExit` | boolean | `false` stops the system event and heartbeat when a backgrounded `exec` process exits. |
 | `tools.toolSearch` | boolean | `false` presents tool schemas directly instead of behind tool search. |
@@ -259,6 +261,8 @@ harness:
 | `plugins.bundled.entries.memory-core.config.dreaming.enabled` | boolean | `false` turns off scheduled dreaming in the `memory-core` plugin. |
 
 The adapter merges only the fields you set into the generated `openclaw.json` before the Gateway starts. It adds them beside the generated `agents.defaults`, the `tools.allow` and `tools.deny` lists, and any adapter-owned plugin entry without replacing generated keys. Omitting a field preserves the current behavior. The closed descriptor schema rejects unknown fields and invalid values. Heartbeat durations require units. OpenClaw treats an unparseable value such as `30 minutes` as no heartbeat, so the schema rejects it, and it also rejects bare numbers such as `30` to avoid ambiguity.
+
+On OpenClaw 2026.11.13, authoring `agents.defaults.heartbeat` fails before Gateway startup with `openclaw_unsupported_heartbeat`. Follow the offline upgrade procedure above and run `openclaw doctor --fix` to convert an existing heartbeat monitor into a saved scheduled job. Remove `harness.settings.agents.defaults.heartbeat` from the Fabric configuration and manage the job through OpenClaw automations.
 
 - **Ownership:** Managed runtimes and NeMo Fabric-owned prepared services apply these controls, so they reach SDK invocations, every runtime connected to a prepared service, and the native API, dashboard, and terminal clients of a managed runtime. A caller-owned Gateway keeps its deployment-owned configuration: `attach_service()` rejects these fields with `openclaw_attach_configuration_unverifiable`.
 - **Tool selection:** `harness.settings.tools` is OpenClaw's native tools section. It is separate from NeMo Fabric's normalized top-level `tools.enabled` and `tools.blocked` selectors, which still generate `tools.allow` and `tools.deny`.
@@ -289,7 +293,7 @@ harness:
 | `external.paths` | Plugin folders, each with its built code and `node_modules`, owned by the Gateway's Unix user. Relative paths resolve from the base directory. |
 | `external.entries.<id>` | A plugin from those folders. A path alone doesn't enable it. |
 
-Each entry takes OpenClaw's `enabled`, `config`, and `hooks` fields. A plugin id may appear in only one section, and `fabric-shared-config` is reserved.
+Each entry takes the adapter's `enabled`, `config`, and `hooks` fields. Fabric 0.7 accepts `hooks.allowPromptInjection` on both supported releases and maps it to native `allowPromptModification` on OpenClaw 2026.11.13. A plugin id may appear in only one section, and `fabric-shared-config` is reserved.
 
 With `runtime.keep_state=true`, the agent can install, enable, and disable plugins with OpenClaw's own commands, and they stay after a restart. The plugin settings live in `<state_dir>/fabric/plugins.json`; at each start the adapter merges its settings into that file, and the agent can still change them during a run. When a setting is removed from `harness.settings.plugins`, the agent's earlier value comes back, unless the agent changed it during a run.
 

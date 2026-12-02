@@ -932,11 +932,7 @@ def _openclaw_config(
                         "enabled": True,
                         "hooks": {
                             "allowConversationAccess": True,
-                            (
-                                "allowPromptModification"
-                                if openclaw_version == "2026.11.13"
-                                else "allowPromptInjection"
-                            ): True,
+                            "allowPromptInjection": True,
                         },
                         "config": {
                             "agentId": agent_id,
@@ -1009,6 +1005,11 @@ def _openclaw_config(
                 metadata={"field": "harness.settings.channel_config"},
             )
         result.update(channel_config)
+    if openclaw_version == "2026.11.13":
+        for entry in result.get("plugins", {}).get("entries", {}).values():
+            hooks = entry.get("hooks", {})
+            if "allowPromptInjection" in hooks:
+                hooks["allowPromptModification"] = hooks.pop("allowPromptInjection")
     return result
 
 
@@ -1750,6 +1751,18 @@ class OpenClawRuntime:
             command, "--version", env=child_env, timeout=startup_remaining()
         )
         version = _validate_openclaw_version(version_output)
+        if version == "2026.11.13" and "heartbeat" in settings.get("agents", {}).get(
+            "defaults", {}
+        ):
+            raise lifecycle.LifecycleError(
+                "openclaw_unsupported_heartbeat",
+                "OpenClaw 2026.11.13 retired agents.defaults.heartbeat. Run "
+                "openclaw doctor --fix offline to convert an existing heartbeat "
+                "monitor into a saved scheduled job, then remove "
+                "harness.settings.agents.defaults.heartbeat and manage the job "
+                "through OpenClaw automations.",
+                metadata={"field": "harness.settings.agents.defaults.heartbeat"},
+            )
         from nemo_fabric_adapters.common.provenance import record_version
 
         record_version(

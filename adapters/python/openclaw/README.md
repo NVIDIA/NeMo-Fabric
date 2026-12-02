@@ -57,6 +57,8 @@ Run `openclaw doctor --fix` with the 2026.9.34 executable and the same path sett
 
 Managed runtimes and NeMo Fabric-owned services use temporary state by default. Set `runtime.keep_state=true` to retain the native Gateway home across restarts.
 
+For retained state moving from 2026.9.34 to 2026.11.13, run offline maintenance before starting the new Gateway. Preserve a private copy of the active generated configuration and its include files before stopping the Fabric runtime; the adapter removes its active configuration on stop. Keep relative includes valid in the maintenance copy. With the Gateway stopped, run the 2026.11.13 executable's `openclaw doctor --fix --non-interactive` against the retained `OPENCLAW_STATE_DIR` and the copied `OPENCLAW_CONFIG_PATH`, with the configuration's required environment references available. Restart after Doctor succeeds, and keep the verified backup for rollback. The adapter leaves this maintenance step to the operator.
+
 ## Configuration
 
 ### Supported Normalized Configuration
@@ -169,7 +171,7 @@ The following settings are specific to the OpenClaw adapter:
 | `shutdown_timeout_seconds` | `15` | Graceful Gateway shutdown timeout. OpenClaw's descriptor allows 30 seconds for the complete adapter stop. Overrides must leave time for cleanup within that limit. Stop reports an error if the Gateway process is still running after cleanup. |
 | `connect_timeout_seconds` | `10` | Local HTTP connection timeout. |
 | `read_timeout_seconds` | None | Local HTTP response timeout. When unset, the invocation timeout bounds the response. |
-| `agents.defaults.heartbeat.every` | OpenClaw native default | Recurring heartbeat interval with units, such as `30m`; `0m` disables the recurring cadence but not event-driven turns. |
+| `agents.defaults.heartbeat.every` | OpenClaw native default on 2026.9.34; rejected on 2026.11.13 | Recurring heartbeat interval with units, such as `30m`; `0m` disables the recurring cadence but not event-driven turns. |
 | `agents.defaults.compaction.memoryFlush.enabled` | OpenClaw native default | Pre-compaction memory flush turn. Compaction itself still runs. |
 | `tools.exec.notifyOnExit` | OpenClaw native default | System event and heartbeat when a backgrounded `exec` process exits. |
 | `tools.toolSearch` | OpenClaw native default | Tool search for large tool catalogs. |
@@ -185,7 +187,7 @@ OpenClaw's [derived-port mapping](https://docs.openclaw.ai/gateway/multiple-gate
 
 With native interfaces enabled, one Gateway owns all four client paths. A small adapter-owned plugin adds the configured instruction for the selected agent through the public `before_prompt_build` hook while preserving OpenClaw's native prompt and tool guidance. SDK requests omit duplicate instruction injection in that mode; SDK-only and service behavior are preserved. The existing `replace` mode selects the Fabric instruction without replacing OpenClaw's internal prompt. Model, workspace, tools, MCP, and skill configuration are shared; native responses remain native.
 
-Startup verifies the loaded hook through an authenticated, model-free probe before publishing connection files. Missing, blocked, or mismatched hooks fail with `openclaw_shared_configuration_unavailable`. The plugin requires both `allowConversationAccess` and `allowPromptInjection`: pinned OpenClaw gates `before_prompt_build` behind both permissions for external plugins.
+Startup verifies the loaded hook through an authenticated, model-free probe before publishing connection files. Missing, blocked, or mismatched hooks fail with `openclaw_shared_configuration_unavailable`. The adapter grants `allowConversationAccess` and the release's prompt permission: `allowPromptInjection` on OpenClaw 2026.9.34 or `allowPromptModification` on 2026.11.13.
 
 After readiness, private `interfaces/gateway.json` discovery references `dashboard.token` or `gateway.token`. Terminal selection adds an executable `interfaces/terminal` and `terminal.running` marker; the marker is removed first on stop. The launcher uses private client configuration and an environment SecretRef, not token arguments. Terminal attachment currently requires POSIX. Pinned TUI `/quit` can use a native exit-code-130 fallback while the Gateway stays usable.
 
@@ -196,6 +198,10 @@ With native browser or terminal access enabled, runtime activity is `unknown`; h
 ### Plugins
 
 `harness.settings.plugins.bundled.entries` turns plugins that ship with OpenClaw on or off. `harness.settings.plugins.external` lists prepared plugin folders in `paths` and their plugins in `entries`. At start, every entry with `enabled: true` must be loaded by the Gateway. With `runtime.keep_state=true`, plugins the agent installs stay after a restart. Refer to [Plugins](../../../docs/integrations/harness/openclaw/openclaw.mdx#plugins).
+
+Fabric 0.7 keeps `hooks.allowPromptInjection` as its public option on both releases. The adapter maps it to native `allowPromptModification` on OpenClaw 2026.11.13, preserving both granted and denied permissions.
+
+`agents.defaults.heartbeat` is supported on OpenClaw 2026.9.34. On 2026.11.13, the adapter rejects it with `openclaw_unsupported_heartbeat` before starting the Gateway. Use the offline upgrade procedure above and run `openclaw doctor --fix` to convert an existing heartbeat monitor into a saved scheduled job. Remove `harness.settings.agents.defaults.heartbeat` from the Fabric configuration and manage that job through OpenClaw automations.
 
 ## Cold Resume
 

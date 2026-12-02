@@ -343,6 +343,65 @@ def test_openclaw_rejects_unrecognized_version_output(output: str):
     assert caught.value.code == "openclaw_version_check_failed"
 
 
+@pytest.mark.parametrize(
+    ("version", "prompt_permission"),
+    [
+        ("2026.9.34", "allowPromptInjection"),
+        ("2026.11.13", "allowPromptModification"),
+    ],
+)
+@pytest.mark.parametrize("section", ["bundled", "external"])
+@pytest.mark.parametrize("permitted", [False, True])
+def test_authored_plugin_prompt_policy_maps_to_the_native_version(
+    tmp_path, mock_openclaw, version, prompt_permission, section, permitted
+):
+    config = _config(mock_openclaw)
+    authored = {"allowPromptInjection": permitted}
+    config.harness.settings["plugins"] = {
+        section: {"entries": {"example": {"hooks": authored}}}
+    }
+    generated = adapter._openclaw_config(
+        config,
+        _context(tmp_path),
+        base_dir=tmp_path,
+        port=18789,
+        token_env="OPENCLAW_GATEWAY_TOKEN",
+        openclaw_version=version,
+    )
+    assert generated["plugins"]["entries"]["example"]["hooks"] == {
+        prompt_permission: permitted
+    }
+    assert authored == {"allowPromptInjection": permitted}
+
+
+@pytest.mark.parametrize("every", ["0m", "30m"])
+async def test_retired_heartbeat_setting_has_offline_migration_guidance(
+    tmp_path, mock_openclaw, every
+):
+    os.environ.update(
+        {
+            "FAKE_OPENCLAW_VERSION": "2026.11.13",
+            "FAKE_OPENCLAW_CAPTURE": str(tmp_path / "config.json"),
+            "FAKE_OPENCLAW_REQUEST": str(tmp_path / "request.json"),
+        }
+    )
+    config = _config(mock_openclaw)
+    config.harness.settings["agents"] = {"defaults": {"heartbeat": {"every": every}}}
+    runtime = adapter.OpenClawRuntime()
+    try:
+        with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+            await _start(runtime, tmp_path, config)
+    finally:
+        await runtime.stop()
+    assert caught.value.code == "openclaw_unsupported_heartbeat"
+    assert caught.value.metadata["field"] == (
+        "harness.settings.agents.defaults.heartbeat"
+    )
+    assert "openclaw doctor --fix" in str(caught.value)
+    assert "saved scheduled job" in str(caught.value)
+    assert not (tmp_path / "config.json").exists()
+
+
 _SETPRIV_RUNS = 'shift 3\nexec "$@"\n'
 _POSIX_SCRIPT = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX shell scripts stand in for setpriv"
