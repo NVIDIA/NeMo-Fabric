@@ -93,7 +93,8 @@ async def interactive(args: argparse.Namespace, output: Path) -> None:
         )
         print(f"Runtime {runtime.runtime_id} is ready.", flush=True)
         print(
-            f"In a second terminal, with {args.api_key_env} set, run:\n  {shlex.quote(str(launcher))}",
+            # The launcher fetches the runtime's model key itself; nothing needs exporting.
+            f"In a second terminal, run:\n  {shlex.quote(str(launcher))}",
             flush=True,
         )
         print(
