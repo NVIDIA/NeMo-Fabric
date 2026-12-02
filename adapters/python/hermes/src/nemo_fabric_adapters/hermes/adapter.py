@@ -239,10 +239,9 @@ class HermesRuntime:
             relay_enabled = relay_release is not None
             relay_plugin_config = None
             if relay_release is not None:
-                relay_payload = {**payload, "config": agent_config.to_mapping()}
                 try:
                     relay_plugin_config = telemetry.load_hermes_relay_plugin_config(
-                        relay_payload, relay_version=relay_release
+                        relay_release
                     )
                 except RelayAtifOptionsUnsupported as error:
                     raise lifecycle.LifecycleError(
@@ -344,8 +343,9 @@ class HermesRuntime:
             )
 
             if relay_plugin_config is not None:
+                relay_payload = {**payload, "config": agent_config.to_mapping()}
                 self._relay_plugin_config_path = telemetry.write_hermes_relay_plugin_config(
-                    relay_plugin_config
+                    relay_plugin_config, relay_payload
                 )
                 self._relay_plugin_config = relay_plugin_config
                 for name in telemetry.HERMES_RELAY_ENV_NAMES:

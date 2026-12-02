@@ -101,12 +101,22 @@ def validate_hermes_relay_compatibility() -> tuple[int, int, int]:
 
 
 def load_hermes_relay_plugin_config(
-    payload: dict[str, Any], *, relay_version: tuple[int, int, int]
+    relay_version: tuple[int, int, int],
 ) -> dict[str, Any]:
-    """Prepare and validate Relay config before changing the Hermes home."""
+    """Read and validate Relay config before changing the Hermes home."""
 
-    hermes_plugin_config = common_utils.load_relay_plugin_config(payload)
+    hermes_plugin_config = common_utils.read_relay_plugin_config()
     validate_atif_options(relay_version, hermes_plugin_config)
+    return hermes_plugin_config
+
+
+def write_hermes_relay_plugin_config(
+    hermes_plugin_config: dict[str, Any], payload: dict[str, Any]
+) -> Path:
+    """Stage the prepared config using the selected Hermes home."""
+
+    common_utils.reject_ambient_relay_plugin_config()
+    common_utils.normalize_relay_output_dirs(hermes_plugin_config, payload)
     for component in hermes_plugin_config.get("components", []):
         if component.get("kind") != "observability":
             continue
@@ -121,13 +131,6 @@ def load_hermes_relay_plugin_config(
             if isinstance(sink, dict) and sink.get("type") == "file":
                 if sink.get("mode") == "overwrite":
                     sink["mode"] = "append"
-    return hermes_plugin_config
-
-
-def write_hermes_relay_plugin_config(hermes_plugin_config: dict[str, Any]) -> Path:
-    """Stage the prepared config using the selected Hermes home."""
-
-    common_utils.reject_ambient_relay_plugin_config()
     _, plugin_config_path = common_utils.write_relay_configs(
         plugin_config=hermes_plugin_config
     )

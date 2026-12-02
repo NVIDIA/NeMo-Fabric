@@ -73,15 +73,15 @@ def test_dynamic_relay_plugins_reach_hermes_toml(
     wrapper_path = tmp_path / "relay.json"
     wrapper_path.write_text(json.dumps({"relay": {"config": resolved}}))
     os.environ["FABRIC_RELAY_CONFIG_PATH"] = str(wrapper_path)
-    staged = telemetry.load_hermes_relay_plugin_config(
+    staged = telemetry.load_hermes_relay_plugin_config((0, 11, 0))
+    config_path = telemetry.write_hermes_relay_plugin_config(
+        staged,
         {
             "agent_name": "dynamic-plugin-test",
             "base_dir": str(tmp_path),
             "runtime_context": {"runtime_id": "runtime-dynamic"},
         },
-        relay_version=(0, 11, 0),
     )
-    config_path = telemetry.write_hermes_relay_plugin_config(staged)
 
     with config_path.open("rb") as stream:
         saved = tomllib.load(stream)
@@ -128,12 +128,12 @@ def test_hermes_atif_overrides_require_supported_relay(
 
     if not supported:
         with pytest.raises(RelayAtifOptionsUnsupported, match="NeMo Relay >=0.11.0"):
-            telemetry.load_hermes_relay_plugin_config(payload, relay_version=version)
+            telemetry.load_hermes_relay_plugin_config(version)
         assert not (tmp_path / "relay-config" / "plugins.toml").exists()
         return
 
-    config = telemetry.load_hermes_relay_plugin_config(payload, relay_version=version)
-    path = telemetry.write_hermes_relay_plugin_config(config)
+    config = telemetry.load_hermes_relay_plugin_config(version)
+    path = telemetry.write_hermes_relay_plugin_config(config, payload)
     with path.open("rb") as stream:
         observed = tomllib.load(stream)["components"][0]["config"]
     assert observed["atif"]["enabled"] is True
@@ -202,6 +202,7 @@ async def test_unsupported_hermes_atif_override_preserves_kept_home(
         await HermesRuntime().start(payload)
     assert caught.value.code == "hermes_relay_atif_options_unsupported"
     assert keep_file.read_text() == "{}"
+    assert not (tmp_path / "artifacts" / "relay").exists()
     assert os.environ["HOME"] == str(tmp_path / "original-home")
     assert os.environ["HERMES_HOME"] == str(tmp_path / "original-hermes")
 

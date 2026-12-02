@@ -40,7 +40,10 @@ def validate_atif_options(
             or component.get("enabled") is False
         ):
             continue
-        atif = component.get("config", {}).get("atif") or {}
+        config = component.get("config")
+        if not isinstance(config, dict):
+            continue
+        atif = config.get("atif")
         if (
             isinstance(atif, dict)
             and atif.get("enabled")
