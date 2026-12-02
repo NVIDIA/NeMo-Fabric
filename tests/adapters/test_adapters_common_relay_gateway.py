@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, call
 import pytest
 
 import nemo_fabric_adapters.common.relay_gateway as relay_gateway
+from nemo_fabric_adapters.common import relay_version
 
 
 def test_resolve_relay_command_returns_absolute_executable(monkeypatch, tmp_path):
@@ -86,16 +87,16 @@ def test_atif_field_override_requires_newer_cli(field, value):
         ]
     }
 
-    legacy.validate_atif_options(plugin_config)
+    relay_version.validate_atif_options(legacy.version, plugin_config)
     atif[field] = value
     with pytest.raises(
-        relay_gateway.RelayAtifOptionsUnsupported, match=r"selected CLI is 0\.10\.2"
+        relay_version.RelayAtifOptionsUnsupported, match=r"selected release is 0\.10\.2"
     ):
-        legacy.validate_atif_options(plugin_config)
-    current.validate_atif_options(plugin_config)
+        relay_version.validate_atif_options(legacy.version, plugin_config)
+    relay_version.validate_atif_options(current.version, plugin_config)
 
     atif["enabled"] = False
-    legacy.validate_atif_options(plugin_config)
+    relay_version.validate_atif_options(legacy.version, plugin_config)
 
 
 @pytest.mark.parametrize(

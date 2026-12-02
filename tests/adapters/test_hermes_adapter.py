@@ -307,7 +307,7 @@ def test_write_hermes_relay_plugin_config_passes_through_v4(
     }
 
     plugin_config_path, plugin_config = telemetry.write_hermes_relay_plugin_config(
-        payload
+        payload, relay_version=(0, 11, 0)
     )
 
     assert plugin_config_path == tmp_path / "relay-config" / "plugins.toml"
@@ -390,7 +390,7 @@ def test_write_hermes_relay_plugin_config_preserves_typed_v4_otlp_endpoints(
         "runtime_context": {"runtime_id": "runtime-hermes-relay"},
     }
 
-    plugin_config_path, _ = telemetry.write_hermes_relay_plugin_config(payload)
+    plugin_config_path, _ = telemetry.write_hermes_relay_plugin_config(payload, relay_version=(0, 11, 0))
 
     with plugin_config_path.open("rb") as stream:
         staged_observability = tomllib.load(stream)["components"][0]["config"]
@@ -442,7 +442,7 @@ def test_write_hermes_relay_plugin_config_rejects_v2(
         ValueError,
         match="unsupported NeMo Relay observability config version 2",
     ):
-        telemetry.write_hermes_relay_plugin_config(payload)
+        telemetry.write_hermes_relay_plugin_config(payload, relay_version=(0, 11, 0))
 
 
 def test_finalize_hermes_relay_session_uses_legacy_plugin_hook(monkeypatch):
@@ -485,7 +485,7 @@ async def test_runtime_start_stages_upstream_relay_plugin_configuration(
     monkeypatch.setattr(
         telemetry,
         "write_hermes_relay_plugin_config",
-        lambda _payload: (plugin_config_path, {"version": 1}),
+        lambda _payload, *, relay_version: (plugin_config_path, {"version": 1}),
     )
 
     def stop_after_staging(*_args, **kwargs):

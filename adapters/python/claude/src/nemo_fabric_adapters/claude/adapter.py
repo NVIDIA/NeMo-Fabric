@@ -48,6 +48,7 @@ from nemo_fabric_adapter_contract.models import RuntimeContext
 from nemo_fabric_adapters.common import instructions as common_instructions
 from nemo_fabric_adapters.common import health as health_transport
 from nemo_fabric_adapters.common import lifecycle
+from nemo_fabric_adapters.common import relay_version
 from nemo_fabric_adapters.common import mcp_availability
 from nemo_fabric_adapters.common import relay_artifacts
 from nemo_fabric_adapters.common import relay_gateway
@@ -597,12 +598,12 @@ def prepare_claude_relay(
                 "runtime_context": runtime_context.to_mapping(),
             }
         )
-        contract.validate_atif_options(plugin_config)
+        relay_version.validate_atif_options(contract.version, plugin_config)
         config_path, plugin_config_path = common_utils.write_relay_configs(
             relay_config={"agents": {"claude": {"command": "claude"}}, **http_config},
             plugin_config=plugin_config,
         )
-    except relay_gateway.RelayAtifOptionsUnsupported as error:
+    except relay_version.RelayAtifOptionsUnsupported as error:
         raise AdapterRelayError(
             "claude_relay_atif_options_unsupported", str(error)
         ) from error

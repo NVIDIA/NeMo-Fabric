@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from nemo_fabric_adapter_contract.models import RuntimeContext
+from nemo_fabric_adapters.common.relay_version import validate_atif_options
 import nemo_fabric_adapters.common.utils as common_utils
 
 
@@ -66,7 +67,7 @@ def validate_hermes_telemetry_provider(runtime_context: RuntimeContext) -> None:
 _STABLE_RELAY_VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(\d+)(?:\+\S+)?")
 
 
-def validate_hermes_relay_compatibility() -> None:
+def validate_hermes_relay_compatibility() -> tuple[int, int, int]:
     """Reject Hermes/Relay combinations that cannot activate Fabric telemetry."""
     try:
         relay_version = version("nemo-relay")
@@ -76,11 +77,8 @@ def validate_hermes_relay_compatibility() -> None:
             "adapter's relay extra in the Hermes environment"
         ) from error
     match = _STABLE_RELAY_VERSION.fullmatch(relay_version)
-    if match is None or not (0, 10, 0) <= (
-        int(match[1]),
-        int(match[2]),
-        int(match[3]),
-    ) < (0, 12, 0):
+    installed = (int(match[1]), int(match[2]), int(match[3])) if match else None
+    if installed is None or not (0, 10, 0) <= installed < (0, 12, 0):
         raise RuntimeError(
             f"Hermes Relay telemetry requires nemo-relay 0.10 or 0.11; found {relay_version}"
         )
@@ -99,14 +97,17 @@ def validate_hermes_relay_compatibility() -> None:
             "compatible upstream release"
         )
 
+    return installed
+
 
 def write_hermes_relay_plugin_config(
-    payload: dict[str, Any],
+    payload: dict[str, Any], *, relay_version: tuple[int, int, int]
 ) -> tuple[Path, dict[str, Any]]:
     """Stage Fabric's resolved Relay config for Hermes' bundled integration."""
 
     common_utils.reject_ambient_relay_plugin_config()
     hermes_plugin_config = common_utils.load_relay_plugin_config(payload)
+    validate_atif_options(relay_version, hermes_plugin_config)
     for component in hermes_plugin_config.get("components", []):
         if component.get("kind") != "observability":
             continue
