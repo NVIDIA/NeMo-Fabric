@@ -29,6 +29,7 @@ import {
 } from "./relay.js";
 import {
   containedBy,
+  directoryUnavailable,
   PI_BUILTIN_TOOL_NAMES,
   preparePiConfiguration,
   type PiModelRuntime,
@@ -434,10 +435,10 @@ export class PiSdkSessionFactory implements PiSessionFactory {
     const { pi, configuration, modelRuntime, model, extensionPaths, skillPaths, customTools, mcpServers } =
       await preparePiConfiguration(input);
     const { workspace, agentDir } = configuration;
-    const settings = pi.SettingsManager.create(workspace, agentDir, { projectTrusted: false });
     let relay: PiRelayRuntime | undefined;
     let handle: PiSdkSessionHandle | undefined;
     try {
+      const settings = pi.SettingsManager.create(workspace, agentDir, { projectTrusted: false });
       relay = await this.relayFactory.start(input, {
         api: model.api,
         baseUrl: model.baseUrl,
@@ -536,7 +537,9 @@ export class PiSdkSessionFactory implements PiSessionFactory {
         // With runtime.keep_state the conversation is kept beside the terminal UI's, so a
         // later runtime's terminal UI can resume it; otherwise it lives only in memory.
         sessionManager: configuration.keepState
-          ? pi.SessionManager.create(workspace, await privateDirectory(configuration.sessionDir))
+          ? pi.SessionManager.create(workspace, await privateDirectory(configuration.sessionDir).catch((error: unknown) => {
+            throw directoryUnavailable(error);
+          }))
           : pi.SessionManager.inMemory(workspace),
         settingsManager: settings,
         customTools,

@@ -34,6 +34,8 @@ export interface PiNativeConfiguration {
    * other process reads it without the terminal interface or runtime.keep_state.
    */
   ephemeral: boolean;
+  /** Whether the runtime offers Pi's terminal UI, the only reader of mcp.json. */
+  terminal: boolean;
   /** The runtime's Pi agent directory, holding this configuration as Pi's own files. */
   agentDir: string;
   /** Pi's session directory beside the agent directory, where conversations are kept on disk. */
@@ -875,6 +877,7 @@ export async function preparePiConfiguration(input: AdapterStartInput): Promise<
       configuration: {
         runtimeDir,
         ephemeral,
+        terminal,
         agentDir: agentDirectory(runtimeDir),
         sessionDir: sessionDirectory(runtimeDir),
         keepState,
@@ -899,7 +902,7 @@ export async function preparePiConfiguration(input: AdapterStartInput): Promise<
   }
 }
 
-function directoryUnavailable(error: unknown): LifecycleError {
+export function directoryUnavailable(error: unknown): LifecycleError {
   return new LifecycleError("pi_runtime_directory_unavailable", "Pi's runtime directory could not be written", {
     metadata: { cause: error instanceof Error ? error.message : String(error) },
   });

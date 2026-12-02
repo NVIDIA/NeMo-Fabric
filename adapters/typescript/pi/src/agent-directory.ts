@@ -14,7 +14,7 @@
 // each start rewrites these files from FabricConfig and removes the ones it no
 // longer configures; files Pi writes itself, such as auth.json, stay.
 
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import type { JsonObject } from "nemo-fabric-adapter-contract";
@@ -91,6 +91,8 @@ export async function privateDirectory(path: string): Promise<string> {
 
 async function writePrivate(path: string, contents: string): Promise<void> {
   await writeFile(path, contents, { mode: 0o600 });
+  // writeFile applies the mode only to a new file; Pi may have recreated one in a kept directory.
+  await chmod(path, 0o600);
 }
 
 /** Write Pi's configuration files for the runtime. */
@@ -100,7 +102,8 @@ export async function writeAgentDirectory(configuration: PiNativeConfiguration):
   await writePrivate(join(directory, "settings.json"), `${JSON.stringify(piSettings(configuration), null, 2)}\n`);
   await writePrivate(join(directory, "models.json"), `${JSON.stringify(piModels(configuration), null, 2)}\n`);
   // A kept directory can hold an earlier runtime's optional files; this runtime doesn't inherit them.
-  if (Object.keys(configuration.mcpServers).length > 0) {
+  // Only Pi's terminal UI reads mcp.json; the SDK session gets its MCP servers in memory.
+  if (configuration.terminal && Object.keys(configuration.mcpServers).length > 0) {
     await writePrivate(
       join(directory, "mcp.json"),
       `${JSON.stringify({ mcpServers: configuration.mcpServers }, null, 2)}\n`,

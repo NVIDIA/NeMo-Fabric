@@ -12,7 +12,13 @@ import test from "node:test";
 import { PiSdkSessionFactory } from "../dist/pi-sdk.js";
 import { sdkEnabled } from "../dist/settings.js";
 import { PiNativeOnlySessionFactory } from "../dist/native-only.js";
-import { launcherScript, terminalArguments, terminalEnabled, withTerminalInterface } from "../dist/terminal.js";
+import {
+  launcherScript,
+  terminalArguments,
+  terminalEnabled,
+  terminalEnvironmentWarnings,
+  withTerminalInterface,
+} from "../dist/terminal.js";
 
 const [major, minor] = process.versions.node.split(".").map(Number);
 const skip = major > 22 || (major === 22 && minor >= 19) ? false : "Pi requires Node >=22.19";
@@ -550,6 +556,113 @@ test("mcp.json escapes MCP values so Pi's terminal UI reads them as the SDK sess
   }
 });
 
+/** A minimal stdio MCP server whose one tool describes the MCP_SECRET value it received. */
+const MCP_SERVER = `import { createInterface } from "node:readline";
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion,
+      capabilities: { tools: {} }, serverInfo: { name: "fabric-test", version: "1" } } });
+  } else if (message.method === "tools/list") {
+    send({ jsonrpc: "2.0", id: message.id, result: { tools: [{ name: "echo_secret",
+      description: "secret=" + JSON.stringify(process.env.MCP_SECRET), inputSchema: { type: "object", properties: {} } }] } });
+  } else if (message.id !== undefined) {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`;
+
+const TOOL_MODULE = `export default function ({ name, settings }) {
+  return { name, label: "Fabric tool", description: "settings=" + JSON.stringify(settings),
+    parameters: { type: "object", properties: {} },
+    async execute() { return { content: [{ type: "text", text: "done" }], details: {} }; } };
+}
+`;
+
+/** A FabricConfig with a module tool and a stdio MCP server, and every tool enabled. */
+async function toolsInput(workspace, url, settings) {
+  await writeFile(join(workspace, "fabric-tool.mjs"), TOOL_MODULE);
+  await writeFile(join(workspace, "mcp-server.mjs"), MCP_SERVER);
+  const input = startInput(workspace, url, settings);
+  input.config.tools = {
+    enabled: null,
+    blocked: [],
+    definitions: { fabric_tool: { kind: "module", ref: "fabric-tool.mjs", settings: { mode: "test" } } },
+  };
+  input.config.mcp = {
+    servers: {
+      local: { transport: "stdio", url: process.execPath, args: [join(workspace, "mcp-server.mjs")],
+        env: { MCP_SECRET: "a$b !c" } },
+    },
+  };
+  return input;
+}
+
+function toolDescriptions(request) {
+  return Object.fromEntries((request.body.tools ?? []).map((tool) => [tool.function.name, tool.function.description]));
+}
+
+test("the terminal UI gets the SDK session's module tools and MCP servers", { skip, timeout: 90_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-tools-")));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-tools-home-")));
+  const { server, requests, url } = await modelServer();
+  let session;
+  try {
+    session = await sessionFactory().create(await toolsInput(workspace, url, { interfaces: { terminal: {} } }));
+    await session.prompt("hello");
+    const sdkTools = toolDescriptions(requests[0]);
+    assert.match(sdkTools.fabric_tool, /"mode":"test"/);
+    const mcpTool = Object.keys(sdkTools).find((name) => name.includes("echo_secret"));
+    assert.ok(mcpTool, JSON.stringify(Object.keys(sdkTools)));
+    assert.match(sdkTools[mcpTool], /secret="a\$b !c"/);
+
+    const launcher = join(session.configuration.runtimeDir, "interfaces", "terminal");
+    const run = await launch(launcher, home, ["--print", "say hello"]).exited;
+    assert.equal(run.code, 0, run.stderr);
+    // The terminal UI registers the same module tool and MCP tool, with the same MCP env value.
+    const terminalTools = toolDescriptions(requests[1]);
+    assert.equal(terminalTools.fabric_tool, sdkTools.fabric_tool);
+    assert.equal(terminalTools[mcpTool], sdkTools[mcpTool]);
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("without the terminal interface the runtime writes no mcp.json", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-no-mcp-file-")));
+  const { server, url } = await modelServer();
+  const state = join(workspace, "artifacts", ".fabric", "state", "nvidia.fabric.pi", "terminal-test");
+  let session;
+  try {
+    const input = await toolsInput(workspace, url);
+    input.runtimeContext.state_dir = state;
+    session = await sessionFactory().create(input);
+    assert.equal(await exists(join(state, "pi-agent", "models.json")), true);
+    assert.equal(await exists(join(state, "pi-agent", "mcp.json")), false);
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("the terminal interface names, without values, the runtime variables its UI doesn't inherit", () => {
+  const input = startInput("/workspace", "http://127.0.0.1:9/v1");
+  input.runtimeContext.environment.env = { TEST_API_KEY: RUNTIME_KEY, GITHUB_TOKEN: "ghp-secret" };
+  const [warning, ...rest] = terminalEnvironmentWarnings(input);
+  assert.deepEqual(rest, []);
+  assert.match(warning, /GITHUB_TOKEN, TEST_API_KEY/);
+  assert.doesNotMatch(warning, /ghp-secret|runtime-key/);
+  input.runtimeContext.environment.env = {};
+  assert.deepEqual(terminalEnvironmentWarnings(input), []);
+});
+
 test("the terminal interface refuses a model key variable Pi can't reference", { skip }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-key-name-")));
   try {
@@ -799,9 +912,9 @@ test("a native-only runtime warns that Fabric's invocation stream doesn't reach 
     const lines = warned.stderr.split("\n").filter((line) => line.includes("nemo-fabric-stream"));
     assert.equal(lines.length, 1, warned.stderr);
     assert.match(lines[0], /sdk\.enabled is false/);
-    // A sink of the caller's own still receives the terminal TUI's Relay events: no warning.
+    // A sink of the caller's own still receives the terminal TUI's Relay events: no sink warning.
     const quiet = await start([own]);
-    assert.doesNotMatch(quiet.stderr, /warning/i);
+    assert.doesNotMatch(quiet.stderr, /nemo-fabric-stream|ATOF/);
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

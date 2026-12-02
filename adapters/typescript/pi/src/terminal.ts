@@ -16,7 +16,7 @@
 // so terminal conversations in pi-sessions outlive the runtime, and a start
 // first retires the terminal interface a runtime that ended without stop left.
 
-import { access, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -236,6 +236,8 @@ export function toolBridgeExtension(workspace: string, tools: readonly PiNativeC
 
 async function writePrivate(path: string, contents: string, mode = 0o600): Promise<void> {
   await writeFile(path, contents, { mode });
+  // writeFile applies the mode only to a new file; a kept directory can hold an older one.
+  await chmod(path, mode);
 }
 
 /**
@@ -351,8 +353,9 @@ export class PiTerminal {
   async withdraw(): Promise<void> {
     if (this.withdrawn) return;
     await rm(this.descriptorPath, { force: true });
-    this.withdrawn = true;
+    // Withdrawn only once the terminal UIs are closed, so a retried stop closes them again.
     await closeTerminals(this.clients);
+    this.withdrawn = true;
   }
 }
 
@@ -365,12 +368,17 @@ async function closeTerminals(clients: string): Promise<void> {
   const terminals = await liveTerminals(clients);
   if (terminals.length > 0) {
     signal(terminals, "SIGTERM");
+    const exited = new Set<number>();
     const deadline = Date.now() + TERMINAL_STOP_GRACE_MS;
-    while (Date.now() < deadline && terminals.some(alive)) {
+    for (;;) {
+      for (const pid of terminals) if (!alive(pid)) exited.add(pid);
+      if (exited.size === terminals.length || Date.now() >= deadline) break;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    // The group too: processes the terminal UI's tools started can outlive it.
-    signal(terminals, "SIGKILL");
+    // The group too: processes the terminal UI's tools started can outlive it. A terminal UI
+    // seen to exit gets no signal of its own, since its PID may now belong to another process.
+    signal(terminals.filter((pid) => !exited.has(pid)), "SIGKILL");
+    signal(terminals.filter((pid) => exited.has(pid)), "SIGKILL", { groupOnly: true });
   }
   await rm(clients, { recursive: true, force: true });
 }
@@ -388,7 +396,9 @@ async function liveTerminals(clients: string): Promise<number[]> {
     const path = join(clients, name);
     const pid = Number(name);
     try {
-      const fresh = Date.now() - (await stat(path)).mtimeMs < TERMINAL_HEARTBEAT_STALE_MS;
+      // A heartbeat from the future (clock skew on a shared volume) is not current.
+      const age = Date.now() - (await stat(path)).mtimeMs;
+      const fresh = age >= -TERMINAL_HEARTBEAT_MS && age < TERMINAL_HEARTBEAT_STALE_MS;
       if (Number.isSafeInteger(pid) && pid > 1 && fresh && alive(pid)) {
         live.push(pid);
         continue;
@@ -436,10 +446,11 @@ function alive(pid: number): boolean {
  * OpenShell denies group signals (EPERM), and a terminal UI that doesn't lead its
  * own group has none under its PID (ESRCH).
  */
-function signal(pids: readonly number[], name: NodeJS.Signals): void {
+function signal(pids: readonly number[], name: NodeJS.Signals, options: { groupOnly?: boolean } = {}): void {
   for (const pid of pids) {
-    // Once the terminal UI has exited, its PID may belong to another process.
-    const fallback = alive(pid);
+    // Signal the process itself only while it still runs, and never for a terminal UI
+    // already seen to exit: its PID may belong to another process by now.
+    const fallback = options.groupOnly !== true && alive(pid);
     try {
       process.kill(-pid, name);
     } catch {
@@ -451,6 +462,21 @@ function signal(pids: readonly number[], name: NodeJS.Signals): void {
       }
     }
   }
+}
+
+/**
+ * The launcher holds no secrets, so Pi's terminal UI doesn't inherit the runtime's
+ * `environment.env`: its tools, its stdio MCP servers, and MCP header `${NAME}`
+ * references see the environment that runs the launcher. A warning names those
+ * variables, never their values, so a person can set them there.
+ */
+export function terminalEnvironmentWarnings(input: AdapterStartInput): string[] {
+  const names = Object.keys(input.runtimeContext.environment.env ?? {}).sort();
+  if (names.length === 0) return [];
+  return [
+    `Pi's terminal UI doesn't inherit environment.env; set ${names.join(", ")} in the environment ` +
+    "that runs the launcher if the terminal UI, its tools or its MCP servers need them",
+  ];
 }
 
 /** Withdraws the terminal interface before the embedded session stops. */
@@ -501,9 +527,17 @@ export class PiTerminalSessionHandle implements PiSessionHandle {
     try {
       await this.terminal.withdraw();
     } catch (error) {
-      failure = error;
+      failure = new LifecycleError("pi_interface_cleanup_failed", "Pi's terminal interface could not be withdrawn", {
+        metadata: { cause: error instanceof Error ? error.message : String(error) },
+      });
     }
-    await this.inner.stop();
+    try {
+      await this.inner.stop();
+    } catch (error) {
+      failure = failure === undefined
+        ? error
+        : new AggregateError([failure, error], "Pi terminal interface and session cleanup failed");
+    }
     if (failure !== undefined) throw failure;
   }
 }
@@ -559,6 +593,9 @@ class PiTerminalInterface implements PiSessionFactory {
         throw new LifecycleError("pi_terminal_unavailable", "Pi's terminal interface files could not be written", {
           metadata: { cause: error instanceof Error ? error.message : String(error) },
         });
+      }
+      for (const warning of terminalEnvironmentWarnings(input)) {
+        process.stderr.write(`Pi warning: ${warning}\n`);
       }
       return new PiTerminalSessionHandle(handle, interfaceHandle);
     } catch (error) {
