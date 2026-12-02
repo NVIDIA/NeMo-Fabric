@@ -20,6 +20,7 @@ import {
   terminalArguments,
   terminalEnabled,
   processIdentity,
+  replaceIdentityLookupForTesting,
   supervisorExtension,
   terminalStreamingWarnings,
   withTerminalInterface,
@@ -978,6 +979,40 @@ test("stop signals a terminal UI whose heartbeats write partially and fail", { s
     assert.ok(["SIGTERM", "SIGKILL"].includes(exit.signal), `exit ${exit.code} ${exit.signal}`);
   } finally {
     if (child !== undefined) try { process.kill(-child.pid, "SIGKILL"); } catch {}
+    await session?.stop().catch(() => undefined);
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("stop keeps a terminal UI whose identity can't be read just before SIGKILL", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-late-lookup-")));
+  const { server, url } = await modelServer();
+  const clients = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces", "tui.clients");
+  let session;
+  let terminal;
+  let restore;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    // Ignores SIGTERM, so stop escalates to SIGKILL after the grace period.
+    terminal = await fakeTerminal(clients, { ignoreSigterm: true, recordStart: true });
+    // The scan and the SIGTERM verify it; the lookup before SIGKILL fails.
+    let lookups = 0;
+    restore = replaceIdentityLookupForTesting((pid) => {
+      lookups += 1;
+      return lookups <= 2 ? processIdentity(pid) : Promise.resolve(undefined);
+    });
+    await assert.rejects(session.stop(), { code: "pi_interface_cleanup_incomplete" });
+    assert.equal(lookups, 3);
+    assert.equal(await exists(join(clients, String(terminal.child.pid))), true);
+    // Not killed: it ignored SIGTERM and never received SIGKILL.
+    assert.equal(running(terminal.child.pid), true);
+  } finally {
+    restore?.();
+    if (terminal !== undefined) {
+      for (const pid of [-terminal.child.pid, terminal.tool]) try { process.kill(pid, "SIGKILL"); } catch {}
+    }
     await session?.stop().catch(() => undefined);
     server.closeAllConnections();
     server.close();

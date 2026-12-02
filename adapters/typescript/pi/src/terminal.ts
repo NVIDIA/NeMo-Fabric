@@ -523,7 +523,7 @@ interface RegisteredTerminal {
 
 /**
  * SIGTERM each terminal UI's process group, then SIGKILL the groups after the grace period.
- * Returns the PIDs left unsignalled at the end because their identity couldn't be read.
+ * Returns the PIDs left unsignalled at the end: their identity couldn't be read, or the signal failed.
  */
 async function stopTerminals(terminals: readonly RegisteredTerminal[], graceMs: number): Promise<number[]> {
   if (terminals.length === 0) return [];
@@ -551,6 +551,20 @@ function comparableIdentities(a: string, b: string): boolean {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** How stop looks up a process's identity; tests replace it to simulate a failing lookup. */
+let lookupIdentity: (pid: number) => Promise<string | undefined> = (pid) => processIdentity(pid);
+
+/** Replace the identity lookup stop uses, for tests; returns a function that restores it. */
+export function replaceIdentityLookupForTesting(
+  lookup: (pid: number) => Promise<string | undefined>,
+): () => void {
+  const previous = lookupIdentity;
+  lookupIdentity = lookup;
+  return () => {
+    lookupIdentity = previous;
+  };
 }
 
 /**
@@ -621,7 +635,7 @@ async function liveTerminals(clients: string): Promise<{ live: RegisteredTermina
       unverified.push(pid);
       continue;
     }
-    const current = recorded.length > 0 ? await processIdentity(pid) : undefined;
+    const current = recorded.length > 0 ? await lookupIdentity(pid) : undefined;
     if (current !== undefined && comparableIdentities(current, recorded)) {
       // The recorded identity decides, fresh or not: a match is this terminal UI, even
       // suspended; a mismatch is a later process reusing the PID of one that died.
@@ -691,7 +705,7 @@ async function signal(terminals: readonly RegisteredTerminal[], name: NodeJS.Sig
     // remaining group, such as its tools' processes.
     const running = alive(pid);
     if (running) {
-      const current = await processIdentity(pid);
+      const current = await lookupIdentity(pid);
       if (current === undefined || !comparableIdentities(current, identity)) {
         // Can't tell whether it is still this terminal UI: don't signal, report it.
         unreadable.push(pid);
@@ -709,8 +723,9 @@ async function signal(terminals: readonly RegisteredTerminal[], name: NodeJS.Sig
     if (options.groupOnly === true || !running) continue;
     try {
       process.kill(pid, name);
-    } catch {
-      // It has exited.
+    } catch (error) {
+      // ESRCH: it has exited. Anything else (EPERM) left a live terminal UI unsignalled.
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH" && alive(pid)) unreadable.push(pid);
     }
   }
   return unreadable;
