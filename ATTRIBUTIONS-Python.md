@@ -5879,7 +5879,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## mcp (1.28.1)
+## mcp (1.30.0)
 
 ### Licenses
 License: `MIT`
@@ -12304,7 +12304,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## pyasn1 (0.6.4)
+## pyasn1 (0.6.5)
 
 ### Licenses
 License: `BSD-2-Clause`
