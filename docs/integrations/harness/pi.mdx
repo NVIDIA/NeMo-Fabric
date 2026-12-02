@@ -227,7 +227,7 @@ config.add_mcp_server(
 
 The adapter maps stdio and streamable HTTP servers to Pi's native MCP extension. Stdio servers can define `args` and `env`, but not HTTP headers. Streamable HTTP servers can define `custom_headers`, but not process arguments or environment variables. Remote endpoints require HTTPS, except for loopback development endpoints.
 
-Header values can reference `${NAME}`. Resolution checks the NeMo Fabric runtime environment first and then the adapter process environment. The adapter maps `allowed_tools` and `blocked_tools` to Pi's per-server tool exposure. Normalized MCP authentication and MCP extensions are not supported. Only servers supplied by NeMo Fabric are loaded; ambient Pi MCP configuration remains disabled.
+Header values can reference `${NAME}`. For the SDK session, resolution checks the NeMo Fabric runtime environment first and then the adapter process environment; the terminal TUI resolves them from the environment that runs its launcher. The adapter maps `allowed_tools` and `blocked_tools` to Pi's per-server tool exposure. Normalized MCP authentication and MCP extensions are not supported. Only servers supplied by NeMo Fabric are loaded; ambient Pi MCP configuration remains disabled.
 
 ## Configure NeMo Relay
 
@@ -369,6 +369,122 @@ Each NeMo Fabric runtime owns one in-memory Pi session in a persistent Node.js
 adapter process. Ordered invocations reuse that session and its conversation
 history until the runtime stops. Start a new runtime to change the model,
 skills, extensions, custom tools, or workspace.
+
+The runtime writes Pi's own configuration files to a `pi-agent` directory, and
+the session loads them from there. With the terminal interface, the directory is
+`<artifact root>/.fabric/pi/runtimes/<runtime-id>/pi-agent` and stays after the
+runtime stops. With `runtime.keep_state`, it is in the agent's state folder.
+Otherwise, it is a private temporary directory that stopping the runtime
+removes. The model key stays in memory; `models.json` names only its
+environment variable. With the terminal interface, `mcp.json` holds the
+configured MCP servers for the terminal UI, including any literal stdio `env`
+values, so the files are readable only by their owner; stopping the runtime, or
+a failed start, removes it. With the terminal interface or `runtime.keep_state`,
+startup refuses a `base_url` that carries a user name or password, or that
+doesn't parse, because the endpoint is kept on disk.
+
+### Keep State Across Runtimes
+
+With `runtime.keep_state`, the Pi directory is the agent's state folder,
+`<artifact root>/.fabric/state/nvidia.fabric.pi/<agent name>`, so runtimes of
+the agent share `pi-agent`, `pi-sessions`, and `interfaces`. Terminal TUI
+conversations survive a new runtime, and the SDK session writes its
+conversation to the same session store. The SDK session and terminal TUIs
+still use separate conversations by default: each runtime starts a new SDK
+conversation, and each terminal TUI launch starts a new one. A terminal TUI can
+open an SDK conversation, or an earlier runtime's, explicitly with `--resume`,
+`/resume`, or `--session <path|id>`.
+
+`--continue` opens the most recent conversation in `pi-sessions`, which can be
+the conversation a running SDK session, or another terminal TUI, is still
+writing. Pi doesn't lock conversation files, so two writers on one conversation
+interleave their entries; use `--resume` or `/resume` to pick a conversation.
+
+The adapter
+rewrites Pi's configuration files from `FabricConfig` at each start, so
+settings changed from Pi don't survive; credentials that Pi saved itself in
+`pi-agent/auth.json` do. Startup removes the `interfaces/tui.json` attachment
+file and launcher that a runtime which ended without stop left behind, and
+first stops that runtime's terminal TUIs as stopping a runtime does.
+
+## Use the Terminal TUI
+
+Pi offers two execution paths: the **SDK**, which runs NeMo Fabric invocations
+in the embedded session, and the **terminal TUI**, Pi's own terminal UI on the
+runtime's configuration, in its own conversation by default. Each terminal TUI is its own
+Pi process, so unlike the Hermes terminal TUI, it takes no port.
+
+**Experimental terminal interface:** The `interfaces.terminal` configuration,
+the launcher, the `interfaces/tui.json` attachment file, and the
+`interfaces/tui.clients` registrations may change as NeMo Fabric adopts the
+[launcher contract in #579](https://github.com/NVIDIA/NeMo-Fabric/issues/579).
+Compatibility across releases is not guaranteed for these surfaces.
+
+Set `harness.settings.interfaces.terminal` to `{}` to have the runtime write a
+launcher, `interfaces/terminal` in the runtime's Pi directory:
+`<artifact root>/.fabric/pi/runtimes/<runtime-id>`, or the agent's state folder
+with `runtime.keep_state`.
+In an OpenShell sandbox, run it with
+`openshell sandbox exec -n SANDBOX --tty -- <launcher path>`. Each launch starts
+a new conversation; pass Pi's `--continue`, `--session <path|id>`, or
+`--resume` to continue a saved one.
+
+A terminal TUI runs Pi itself, in a process a person starts, so it gets the
+runtime's environment from the running runtime rather than from a backend. The
+launcher holds no secrets. It runs a launch helper that fetches the runtime's
+`environment.env` and model key over an owner-only Unix socket and starts Pi
+with them, so you don't export the key before running the launcher. The
+runtime's values win for their names, except the variables the launcher sets
+itself and those that describe your terminal, such as `TERM` and `COLUMNS`;
+proxy or certificate variables that aren't in `environment.env` come from the
+environment that runs the launcher. Nothing is written to disk. With the
+terminal interface enabled, `api_key_env` must be a valid environment variable
+name that the launcher doesn't set itself, and MCP headers can't reference
+such a variable either.
+
+After the runtime is ready, it publishes an owner-only `interfaces/tui.json`
+attachment file. It shares `version`, `mode`, and `workspace` with the Hermes
+adapter's `tui.json`; its `launcher` mode names the launcher, the runtime ID,
+Pi's agent and session directories, and the environment socket instead of a
+backend port and token. The launcher refuses to start without it, or with one
+that another runtime of the agent published at the same path.
+
+Each terminal TUI registers itself, with its process identity, before it
+fetches the runtime's environment, so the terminal interface needs `/proc` or
+`ps` on the host. Stopping the runtime removes `tui.json`, closes the
+environment socket, sends SIGTERM to each registered terminal TUI's process
+group, and sends SIGKILL to any still running 5 seconds later; a suspended
+terminal TUI is stopped too. It signals only processes whose recorded identity
+it verifies. If it can't verify one, it leaves it running, keeps its
+registration, and fails with `pi_interface_cleanup_incomplete` so a retried
+stop can try again. In an OpenShell sandbox, which denies process-group
+signals, only the terminal TUI's own process is signalled.
+
+Set `harness.settings.sdk.enabled` to `false`, with the terminal interface
+enabled, for a native-only runtime. It still writes the agent directory and the
+launcher, and your application can still start, check, and stop it, but it runs
+no embedded session: invocation returns a failed `RunResult` with
+`pi_sdk_disabled`. The same config works on both paths. A setting that only
+the SDK honors logs a `Pi warning:` line at startup instead of failing it;
+today that is only the Relay ATOF sink that `start_runtime(..., streaming=True)`
+adds, which delivers records through `invoke_stream()`.
+
+With NeMo Relay telemetry enabled, the launcher loads the Relay Pi extension on
+the runtime's Relay gateway, with or without the SDK, so Relay captures each
+terminal TUI as its own session, with its own trajectory. Don't combine
+streamed invocations with the terminal TUI yet: terminal TUI records also reach
+the stream sink behind `invoke_stream()`, and the collector doesn't yet tell
+them from the SDK session's, so a streamed invocation can lose records or
+include terminal TUI records after a terminal TUI is used. Startup warns when the
+SDK, the terminal interface, and that sink are combined; use `invoke()`, or a
+separate runtime, for streamed invocations.
+
+Credentials entered in the terminal TUI, for example with `/login`, are saved in
+the runtime's agent directory, which stays after the runtime stops and, with
+`runtime.keep_state`, serves later runtimes of the agent; supply keys
+through the environment instead. Refer to the
+[adapter README](https://github.com/NVIDIA/NeMo-Fabric/blob/main/adapters/typescript/pi/README.md#terminal-tui)
+for the launcher's behavior and limitations.
 
 ## Current Limitations
 

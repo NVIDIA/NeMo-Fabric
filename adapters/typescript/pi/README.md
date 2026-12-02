@@ -41,8 +41,11 @@ The adapter supports:
   output, Relay runtime details, and collected ATOF and OTLP artifacts
 
 Ambient Pi settings, context files, packages, extensions, skills, prompts,
-themes, model files, credentials, and session files are disabled. Explicitly
-configured extensions are trusted code. The adapter raises the compaction
+themes, model files, credentials, and session files are disabled: the session
+loads only the files the adapter writes from `FabricConfig` to the runtime's
+agent directory (see [Agent Directory](#agent-directory)), and it saves
+conversations only with `runtime.keep_state`. Explicitly configured extensions
+are trusted code. The adapter raises the compaction
 reserve toward the selected model's maximum output while retaining at least
 half of the context window for input.
 
@@ -263,7 +266,7 @@ extension tools. The following configuration registers a custom tool module:
 
 The adapter maps normalized stdio and streamable HTTP servers to Pi's native MCP extension. Stdio servers can define `args` and `env`, but not HTTP headers. Streamable HTTP servers can define `custom_headers`, but not process arguments or environment variables. Remote endpoints require HTTPS, except for loopback development endpoints.
 
-Header values can reference `${NAME}`. Resolution checks the NeMo Fabric runtime environment first and then the adapter process environment. The adapter maps `allowed_tools` and `blocked_tools` to Pi's per-server tool exposure. Normalized MCP authentication and MCP extensions are not supported.
+Header values can reference `${NAME}`. For the SDK session, resolution checks the NeMo Fabric runtime environment first and then the adapter process environment. The terminal UI resolves the same references from the environment that runs its launcher (see [Terminal TUI](#terminal-tui)). The adapter maps `allowed_tools` and `blocked_tools` to Pi's per-server tool exposure. Normalized MCP authentication and MCP extensions are not supported.
 
 Only servers supplied by NeMo Fabric are loaded. Ambient Pi MCP configuration remains disabled.
 
@@ -296,6 +299,264 @@ redirects, then prints one JSON document containing `atof_records` and the
 separate terminal `result`. Redirect-decision marks remain in configured Relay
 ATOF artifacts; Pi's startup marks are not included in `atof_records`.
 
+## Agent Directory
+
+Each runtime writes Pi's own configuration files to a `pi-agent` directory,
+and its Pi session loads them from there. Where that directory lives depends on
+who else reads it:
+
+- **With the terminal interface:** `<artifact root>/.fabric/pi/runtimes/<runtime-id>/pi-agent`.
+  The artifact root is the runtime context's artifact directory, or
+  `<base_dir>/artifacts`. The directory stays after the runtime stops, as the
+  other adapters' runtime directories do.
+- **With `runtime.keep_state`:** the agent's state folder (see
+  [Keep State Across Runtimes](#keep-state-across-runtimes)).
+- **Otherwise:** a private temporary directory that `stop` removes.
+
+| File | Contents |
+| --- | --- |
+| `models.json` | The selected model's definition and endpoint, with `apiKey` set to `${<api_key_env>}` |
+| `settings.json` | Startup model, compaction reserve, cache warming off, project trust `never`, install telemetry off |
+| `SYSTEM.md` | The configured system instruction, when one is set |
+| `mcp.json` | The configured MCP servers, written only with the terminal interface |
+
+The session keeps the model key in memory, and `models.json` only names its
+environment variable. With the terminal interface enabled, `api_key_env` must
+be a valid environment variable name that the launcher doesn't set itself (such
+as `PI_OFFLINE` or `TERM`), or startup fails with `pi_api_key_env_invalid`.
+With the terminal interface or `runtime.keep_state`, which keep the endpoint on
+disk, startup refuses a `base_url` that carries a user name or password
+(`pi_base_url_credentials_unsupported`) or doesn't parse (`pi_base_url_invalid`).
+
+Only the terminal UI reads `mcp.json`. It holds the configured MCP servers as
+`FabricConfig` gives them, including any literal stdio `env` values, so every
+file and directory is readable only by its owner, and `stop`, or a failed start,
+removes it. Values are escaped for Pi's configuration syntax, so the terminal UI
+reads the same values as the session and never runs one as a shell command.
+Header `${NAME}` references stay references; the terminal UI resolves them from
+the runtime's environment (see [Open the Terminal TUI](#open-the-terminal-tui)).
+A reference to a variable whose value is empty is resolved in the file instead,
+because Pi would treat an empty value as missing and an empty value holds no
+secret.
+The session itself receives its MCP servers in memory. Each start
+removes an `APPEND_SYSTEM.md` from the directory, and the session doesn't load
+one, because `FabricConfig` never configures an appended system prompt. Pi can
+add its own cache files, such as `models-store.json`. A directory that can't be
+written fails startup with `pi_runtime_directory_unavailable`.
+
+## Keep State Across Runtimes
+
+The adapter accepts `runtime.keep_state`. With it, the Pi directory is the
+agent's state folder, `<artifact root>/.fabric/state/nvidia.fabric.pi/<agent name>`,
+instead of `<artifact root>/.fabric/pi/runtimes/<runtime-id>`, so every runtime
+of the agent uses the same `pi-agent`, `pi-sessions`, and `interfaces`
+directories, as the Hermes adapter uses the state folder as its Hermes home:
+
+- **Conversations are kept, in one session store.** Terminal TUI
+  conversations in `pi-sessions` survive a new runtime of the agent, and the
+  SDK session writes its conversation there too. The SDK session and terminal
+  TUIs still use separate conversations by default: each runtime starts a new
+  SDK conversation, and each terminal TUI launch starts a new one. Because they
+  share one session store, a terminal TUI can open an SDK conversation, or an
+  earlier runtime's, explicitly with `--resume`, `/resume`, or
+  `--session <path|id>`.
+- **`--continue` opens the most recent conversation in `pi-sessions`.** That
+  can be the conversation a running SDK session, or another terminal TUI, is
+  still writing. Pi doesn't lock conversation files, so two writers on one
+  conversation interleave their entries. To choose a conversation, use
+  `--resume` or `/resume`.
+- **Configuration is not.** Each start rewrites `settings.json` and
+  `models.json` from FabricConfig, writes or removes `SYSTEM.md` and
+  `mcp.json` to match it, and removes `APPEND_SYSTEM.md`, so changes made from
+  Pi, such as `/settings`, don't survive a new runtime.
+- **Credentials Pi saved itself are kept.** `pi-agent/auth.json`, written by
+  `/login` or a key saved in the terminal UI, survives, as do Pi's own cache
+  files.
+- **Interfaces belong to the running runtime.** A runtime that ended without
+  `stop`, for example because its host was killed, can leave its
+  `interfaces/tui.json` attachment file and open terminal UIs behind. The next
+  start stops them as `stop` would: it removes `tui.json`, sends SIGTERM to
+  each registered terminal UI's process group, sends SIGKILL after 5 seconds,
+  and removes the launcher and its generated extensions before it writes its
+  own. A removal failure stops startup with
+  `pi_interface_cleanup_failed`.
+
+NeMo Fabric lets only one runtime of the agent use the folder at a time. A
+terminal UI runs outside the adapter host's process tree, so it doesn't hold
+the folder's lock: if the host is killed, its open terminal UIs keep writing to
+`pi-sessions` until they close or the agent's next runtime starts and closes
+them.
+
+## Terminal TUI
+
+The adapter offers two execution paths:
+
+- **SDK:** NeMo Fabric invocations run in the embedded Pi session and return
+  normalized results.
+- **Terminal TUI:** a person runs Pi's own terminal UI on the runtime's
+  configuration, in its own conversation by default.
+
+Unlike the Hermes adapter's terminal TUI, Pi's has no backend service to attach
+to: each terminal TUI is its own Pi process, so the interface takes no port.
+
+**Experimental terminal interface:** The `interfaces.terminal` configuration,
+the launcher, the `interfaces/tui.json` attachment file, and the
+`interfaces/tui.clients` registrations may change as NeMo Fabric adopts the
+[launcher contract in #579](https://github.com/NVIDIA/NeMo-Fabric/issues/579).
+Compatibility across releases is not guaranteed for these surfaces.
+
+### Native-Only Runtimes
+
+Set `harness.settings.sdk.enabled` to `false`, with the terminal interface
+enabled, for a runtime that only configures Pi for its terminal TUI:
+
+```python
+config.harness.settings["sdk"] = {"enabled": False}
+config.harness.settings["interfaces"] = {"terminal": {}}
+```
+
+The runtime still resolves FabricConfig, writes the agent directory, checks that
+the selected model resolves, and publishes the launcher, but it creates no
+embedded session. Your application can still start, check, and stop it through
+the NeMo Fabric SDK. Invocation returns a failed `RunResult` with
+`pi_sdk_disabled`. Startup fails with `pi_no_execution_path` when neither path
+is enabled. With NeMo Relay telemetry enabled, the runtime still runs its Relay
+gateway, for terminal TUI turns.
+
+The same config works on both paths: the terminal TUI reads everything else
+from the agent directory, the launcher, and the runtime's environment socket. A
+configured setting that only the SDK honors doesn't fail startup; the adapter
+writes a `Pi warning:` line to stderr for each one instead. Today that is only
+the Relay ATOF sink `nemo-fabric-stream` that `start_runtime(..., streaming=True)`
+adds: terminal UI records can reach it, but without the SDK no invocation
+delivers them through `invoke_stream()`.
+
+### Open the Terminal TUI
+
+With `harness.settings.interfaces.terminal` present and `enabled` not `false`,
+the adapter writes an executable launcher to
+`<artifact root>/.fabric/pi/runtimes/<runtime-id>/interfaces/terminal`
+after the session starts. It opens Pi's own terminal UI on the runtime's agent
+directory. In an OpenShell sandbox, a person runs it with:
+
+```bash
+openshell sandbox exec -n SANDBOX --tty -- <launcher path>
+```
+
+On a `noexec` mount, run it as `sh <launcher path>`.
+
+- The launcher runs the `pi` CLI from the Pi package the adapter uses, so the
+  terminal UI and the session run one Pi version; `pi` needn't be on `PATH`.
+- **The terminal UI gets the runtime's environment.** A terminal UI runs Pi
+  itself, in a process a person starts, so it wouldn't otherwise see the
+  runtime's `environment.env` or model key. The launcher holds paths and
+  switches, never secrets. It runs a launch helper that registers the process
+  with the runtime, fetches the runtime's `environment.env` and model key over
+  an owner-only Unix socket, and starts `pi` in the same process with them.
+  The person running the launcher doesn't need to export the key.
+  - The runtime's values win for their names, except the variables the launcher
+    sets itself (`PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, the
+    offline and telemetry switches, and the Relay variables) and the ones that
+    describe the person's terminal (`TERM`, `COLORTERM`, `COLUMNS`, `LINES`,
+    `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`). Everything else, such as proxy or
+    certificate variables the model endpoint needs that aren't in
+    `environment.env`, comes from the environment that runs the launcher.
+  - Variables that MCP header `${NAME}` references name are resolved as the SDK
+    session resolves them: from `environment.env`, then from the adapter's own
+    environment. With the terminal interface enabled, startup refuses a header
+    that references a variable the launcher sets itself or one that describes
+    the person's terminal (`pi_mcp_header_variable_reserved`), because the
+    terminal UI couldn't resolve it the way the SDK session does.
+  - Node reads startup variables such as `NODE_OPTIONS` and
+    `NODE_EXTRA_CA_CERTS` from that environment, as it does for the SDK session.
+  - The values travel from the runtime's memory to the terminal UI's process and
+    are never written to disk. The socket lives in a private temporary directory
+    while the runtime runs, and `stop` closes it before it closes terminal UIs,
+    so no launch can fetch the environment after `stop` begins. Anyone who can
+    run the launcher runs as the same user as the adapter host.
+- It turns off what the session also turns off: project files, ambient
+  extensions, skills, prompt templates, themes, and context files such as
+  `AGENTS.md`. It passes the configured extensions, skills, and tool policy as
+  flags, and loads Fabric module tools through a generated extension.
+- By default, the terminal UI and the SDK session use **separate
+  conversations**. Each launch starts a new conversation, stored under
+  `<runtime directory>/pi-sessions`; to continue a saved one, pass Pi's
+  `--continue`, `--session <path|id>` or `--resume` to the launcher, or use
+  `/resume`. Without `runtime.keep_state`, the SDK session's conversation stays
+  in memory, outside that store. With it, the SDK session and terminal UIs
+  share `pi-sessions`, so a terminal UI can open an SDK conversation
+  explicitly, and `--continue` can open one that the SDK session is still
+  writing (see [Keep State Across Runtimes](#keep-state-across-runtimes)).
+- After the session starts, the adapter publishes an owner-only attachment
+  file, `interfaces/tui.json`. Like the Hermes adapter's, it carries
+  `version`, `mode`, and `workspace`. Pi's has no backend port or token, so its
+  `mode` is `launcher`, and it adds `launcher`, `runtime_id`, `agent_dir`,
+  `session_dir`, and `env_socket` in place of Hermes's `port` and `token_file`.
+  The launcher refuses to start without it. Each launcher passes its runtime's
+  ID to the launch helper, which refuses a `tui.json` that names another
+  runtime: with `runtime.keep_state`, a later runtime of the agent publishes
+  `tui.json` at the same path, and an older launcher must not start Pi with its
+  own arguments under that runtime.
+- Each terminal UI registers its process ID and process identity (its start
+  time, from `/proc` or `ps`) under `interfaces/tui.clients` before it fetches
+  the runtime's environment, rewrites the registration with a heartbeat, and
+  closes itself within a second when `tui.json` is gone or names another
+  runtime. A terminal UI that can't identify or register itself closes instead
+  of running unmanaged, and the terminal interface needs `/proc` or `ps` on the
+  host (`pi_terminal_unsupported_platform`). `stop` stops them as the Hermes
+  adapter stops its interfaces: it removes `tui.json`, closes the environment
+  socket, sends SIGTERM to each registered terminal UI's process group, waits up
+  to 5 seconds, then sends SIGKILL. The recorded identity alone decides which
+  processes it signals, and `stop` checks it again before each signal: a
+  suspended terminal UI is still stopped, whatever its heartbeat says, and a
+  process that later reused a closed terminal UI's PID isn't signalled. If a
+  registration can't be verified (it can't be read, its identity can't be
+  looked up, or it was recorded by `ps` where the runtime reads `/proc`), or a
+  signal is denied, `stop` keeps that registration, doesn't signal it, and
+  fails with `pi_interface_cleanup_incomplete`, so a retried stop can verify
+  it. If removing `tui.json` and closing terminal UIs both fail, `stop` fails
+  with `pi_interface_cleanup_failed` and lists both causes. OpenShell denies
+  process-group signals, so in a sandbox only the terminal UI's own process is
+  signalled, and processes its tools started can outlive the runtime. If the
+  adapter host is killed, `tui.json` can remain until the sandbox is replaced
+  or, with `runtime.keep_state`, until the agent's next runtime starts.
+- The agent runs as the same user and can modify the launcher.
+- Pi's terminal UI asks no approvals; tools run as configured.
+- Pi runs offline: it doesn't download `fd` or `ripgrep`. Install them in the
+  environment to use the tools that need them.
+- With NeMo Relay telemetry enabled, the launcher also loads the configured
+  Relay Pi extension and sets its variables: the runtime's loopback gateway
+  URL, the Relay command, and the model's upstream URL. Terminal UI model
+  requests go through the runtime's gateway, and each terminal UI is its own
+  Relay session, with its own ATIF trajectory under the runtime's Relay output.
+  The gateway stops with the runtime, after open terminal UIs close.
+
+### Terminal TUI Limitations
+
+- **Credentials typed into the terminal UI are stored in the agent directory.**
+  Pi creates an empty `pi-agent/auth.json` when the terminal UI starts. Signing
+  in with `/login`, or saving a key from the terminal UI, writes that credential
+  there, readable only by its owner, and the agent directory stays after the
+  runtime stops; with `runtime.keep_state`, later runtimes of the agent use it.
+  Supply keys through the environment instead.
+- Changes made from the terminal UI, such as `/settings` or a model switch saved
+  as the default, write to the shared agent directory. The runtime's session
+  loaded the files at start and doesn't see them, and a new runtime writes its
+  own directory from FabricConfig, or rewrites the kept one.
+- Terminal UI turns produce no NeMo Fabric run results or usage. With NeMo
+  Relay telemetry enabled, Relay captures them as described below, but they
+  aren't in any invocation's `relay_artifacts`.
+- Open terminal UIs don't change the runtime's health, and their turns aren't
+  observed, so a passing check reports activity as `unknown`.
+- **Don't combine streamed invocations with the terminal UI yet.** Terminal UI
+  turns go through the runtime's Relay gateway, which also feeds the
+  `nemo-fabric-stream` sink behind `invoke_stream()`. The collector doesn't yet
+  tell the SDK session's records from a terminal UI's, so after a terminal UI is
+  used, `invoke_stream()` output can lose records or include terminal UI
+  records. Startup writes a `Pi warning:` line when the SDK, the terminal
+  interface, and that sink are combined. Use `invoke()`, or a separate runtime,
+  for streamed invocations.
+
 ## Runtime Health
 
 Local SDK callers can use `Fabric.check()` with the runtime's environment and
@@ -306,6 +567,14 @@ exact runtime ID. Pi supports three ordered health levels:
 | `live` | Completed initialization, unchanged session identity, and a fresh native `extensionRunner.createContext().isIdle()` response. Both idle and busy responses pass. |
 | `active` | Liveness plus completed extension binding and an available request interface. |
 | `ready` | Earlier levels plus the selected model remaining configured, required tools remaining active or callable through other tools, and required MCP transports having no observed error or closure. |
+
+With the terminal interface enabled, `active` and `ready` also require the
+launcher and `interfaces/tui.json` to exist, and a passing check reports
+activity as `unknown`, as the Hermes adapter does for its native interfaces,
+because terminal UI turns aren't observed. With `sdk.enabled: false`, no session
+is inspected: `live` passes until stop, and `ready` requires the selected model
+to resolve from the agent directory's `models.json`; this is native-only
+evidence, not a check of an SDK session.
 
 Health probes use an authenticated channel during invocations. MCP failures and closures remain observable after startup. Stop and ownership changes invalidate observations collected in flight.
 
