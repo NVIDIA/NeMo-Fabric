@@ -267,10 +267,35 @@ async def test_native_and_sdk_share_gateway_configuration(
                 )
                 response.raise_for_status()
 
+            async def assert_native_tool_results(client_name):
+                payloads = (await client.get(f"{api_server}/_requests")).json()
+                messages = payloads[-1]["messages"]
+                turn = max(
+                    index
+                    for index, message in enumerate(messages)
+                    if message["role"] == "user"
+                    and f"{client_name} parity turn 2" in json.dumps(message["content"])
+                )
+                results = json.dumps(
+                    [
+                        message["content"]
+                        for message in messages[turn + 1 :]
+                        if message["role"] == "tool"
+                    ],
+                    ensure_ascii=False,
+                )
+                # The older native dispatcher redacts key-like tool results.
+                assert any(
+                    receipt in results
+                    for receipt in ("Bearer native-mcp-test-key", "Bearer native…-key")
+                ), client_name
+                assert "FABRIC_SKILL_98214" in results, client_name
+
             for turn in (1, 2):
                 await scenario("sdk", turn)
                 result = await runtime.invoke(input=f"SDK parity turn {turn}")
                 assert result.status == "succeeded", result.to_mapping()
+            await assert_native_tool_results("SDK")
             assert (
                 tmp_path / "sdk-result.txt"
             ).read_text() == "sdk configured workspace verified"
@@ -289,6 +314,7 @@ async def test_native_and_sdk_share_gateway_configuration(
                     },
                 )
                 assert response.status_code == 200, response.text
+            await assert_native_tool_results("HTTP")
             assert (
                 tmp_path / "http-result.txt"
             ).read_text() == "http configured workspace verified"
@@ -338,6 +364,7 @@ async def test_native_and_sdk_share_gateway_configuration(
                         )
                     )
                     await browser.close()
+            await assert_native_tool_results("Browser")
             assert (
                 tmp_path / "browser-result.txt"
             ).read_text() == "browser configured workspace verified"
@@ -418,6 +445,7 @@ async def test_native_and_sdk_share_gateway_configuration(
                         child.terminate(force=True)
 
             await asyncio.to_thread(terminal_turns)
+            await assert_native_tool_results("Terminal")
             assert (
                 tmp_path / "terminal-result.txt"
             ).read_text() == "terminal configured workspace verified"
