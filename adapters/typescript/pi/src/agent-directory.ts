@@ -32,7 +32,8 @@ export function runtimeDirectory(input: AdapterStartInput): string {
   if (typeof stateDir === "string" && stateDir.length > 0) return resolve(stateDir);
   const root = input.runtimeContext.artifacts.root;
   const artifactRoot =
-    root === undefined || root === null
+    // An unset or empty root is <base_dir>/artifacts, as the Hermes adapter resolves it.
+    root === undefined || root === null || String(root).length === 0
       ? resolve(input.baseDir, "artifacts")
       : resolve(input.baseDir, String(root));
   return join(artifactRoot, ".fabric", "pi", "runtimes", input.runtimeContext.runtime_id);

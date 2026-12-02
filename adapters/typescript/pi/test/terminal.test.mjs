@@ -17,8 +17,10 @@ import {
   terminalArguments,
   terminalEnabled,
   terminalEnvironmentWarnings,
+  terminalStreamingWarnings,
   withTerminalInterface,
 } from "../dist/terminal.js";
+import { runtimeDirectory } from "../dist/agent-directory.js";
 
 const [major, minor] = process.versions.node.split(".").map(Number);
 const skip = major > 22 || (major === 22 && minor >= 19) ? false : "Pi requires Node >=22.19";
@@ -661,6 +663,41 @@ test("the terminal interface names, without values, the runtime variables its UI
   assert.doesNotMatch(warning, /ghp-secret|runtime-key/);
   input.runtimeContext.environment.env = {};
   assert.deepEqual(terminalEnvironmentWarnings(input), []);
+});
+
+test("the terminal interface warns that streamed SDK invocations share Relay's stream sink", () => {
+  const sinks = (names) => ({
+    pluginConfig: {
+      version: 1,
+      components: [{ kind: "observability", enabled: true, config: { atof: { enabled: true,
+        sinks: names.map((name) => ({ type: "stream", name })) } } }],
+    },
+  });
+  const [warning] = terminalStreamingWarnings(true, sinks(["nemo-fabric-stream"]));
+  assert.match(warning, /invoke_stream\(\)/);
+  // Without the SDK there is no invoke_stream(); native-only startup has its own warning.
+  assert.deepEqual(terminalStreamingWarnings(false, sinks(["nemo-fabric-stream"])), []);
+  assert.deepEqual(terminalStreamingWarnings(true, sinks(["own-sink"])), []);
+  assert.deepEqual(terminalStreamingWarnings(true, undefined), []);
+});
+
+test("the launcher clears Relay variables inherited from the person's shell", () => {
+  const script = launcherScript({
+    node: "/node", cli: "/pi", agentDir: "/a", sessionDir: "/s", workspace: "/w", descriptor: "/d", args: [],
+  });
+  assert.match(script, /^unset NEMO_RELAY_PI_COMMAND NEMO_RELAY_PI_GATEWAY_URL NEMO_RELAY_PI_OPENAI_UPSTREAM NEMO_RELAY_PI_ANTHROPIC_UPSTREAM$/m);
+  // The runtime's own Relay variables are exported after the unset.
+  const relay = launcherScript({
+    node: "/node", cli: "/pi", agentDir: "/a", sessionDir: "/s", workspace: "/w", descriptor: "/d", args: [],
+    environment: { NEMO_RELAY_PI_GATEWAY_URL: "http://127.0.0.1:1" },
+  });
+  assert.ok(relay.indexOf("unset ") < relay.indexOf("export NEMO_RELAY_PI_GATEWAY_URL="));
+});
+
+test("an empty artifact root resolves to <base_dir>/artifacts, as for Hermes", () => {
+  const input = startInput("/base", "http://127.0.0.1:9/v1");
+  input.runtimeContext.artifacts = { root: "" };
+  assert.equal(runtimeDirectory(input), join("/base", "artifacts", ".fabric", "pi", "runtimes", "rt-terminal"));
 });
 
 test("the terminal interface refuses a model key variable Pi can't reference", { skip }, async () => {

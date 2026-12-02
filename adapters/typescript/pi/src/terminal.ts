@@ -25,7 +25,9 @@ import { LifecycleError, type AdapterStartInput } from "nemo-fabric-adapters-com
 
 import { keepsState, runtimeDirectory } from "./agent-directory.js";
 import type { PiNativeConfiguration, PiNativeCustomTool } from "./native-configuration.js";
-import { PiNativeOnlySessionFactory } from "./native-only.js";
+import { FABRIC_STREAM_SINK, PiNativeOnlySessionFactory } from "./native-only.js";
+import { atofStreamSinkNames } from "./relay-config.js";
+import { RELAY_ENV_NAMES, type PiRelayRuntime } from "./relay.js";
 import type { PiPromptOutcome, PiSessionFactory, PiSessionHandle } from "./runtime.js";
 import { sdkEnabled, terminalEnabled } from "./settings.js";
 
@@ -137,6 +139,8 @@ export function launcherScript(options: {
     "  echo 'This NeMo Fabric runtime is not running.' >&2",
     "  exit 1",
     "fi",
+    // The Relay extension's variables come only from this runtime, never the person's shell.
+    `unset ${RELAY_ENV_NAMES.join(" ")}`,
     ...exports,
     `cd ${shellQuote(options.workspace)} || exit 1`,
     `exec ${[options.node, options.cli, ...options.args].map(shellQuote).join(" ")} "$@"`,
@@ -380,6 +384,10 @@ async function closeTerminals(clients: string): Promise<void> {
     signal(terminals.filter((pid) => !exited.has(pid)), "SIGKILL");
     signal(terminals.filter((pid) => exited.has(pid)), "SIGKILL", { groupOnly: true });
   }
+  // A terminal UI that registered while the attachment file was being removed closes itself
+  // on its next heartbeat; signal it too, so its tools' processes don't outlive the runtime.
+  const late = (await liveTerminals(clients)).filter((pid) => !terminals.includes(pid));
+  signal(late, "SIGKILL");
   await rm(clients, { recursive: true, force: true });
 }
 
@@ -476,6 +484,25 @@ export function terminalEnvironmentWarnings(input: AdapterStartInput): string[] 
   return [
     `Pi's terminal UI doesn't inherit environment.env; set ${names.join(", ")} in the environment ` +
     "that runs the launcher if the terminal UI, its tools or its MCP servers need them",
+  ];
+}
+
+/**
+ * Terminal UIs send their Relay records through the runtime's gateway, which also feeds
+ * the ATOF sink that `start_runtime(..., streaming=True)` adds for `invoke_stream()`.
+ * The collector doesn't tell the SDK session's records from a terminal UI's, so with
+ * the SDK enabled a warning says that streamed invocations can lose or mix records once
+ * a terminal UI is used.
+ */
+export function terminalStreamingWarnings(sdk: boolean, relay: PiRelayRuntime | undefined): string[] {
+  if (!sdk || relay?.pluginConfig === undefined
+    || !atofStreamSinkNames(relay.pluginConfig).includes(FABRIC_STREAM_SINK)) {
+    return [];
+  }
+  return [
+    `terminal UI turns reach the Relay ATOF sink ${FABRIC_STREAM_SINK} (start_runtime(..., streaming=True)), ` +
+    "so invoke_stream() output can lose records or include terminal UI records once a terminal UI is used; " +
+    "use invoke() or a separate runtime for streamed invocations",
   ];
 }
 
@@ -594,7 +621,10 @@ class PiTerminalInterface implements PiSessionFactory {
           metadata: { cause: error instanceof Error ? error.message : String(error) },
         });
       }
-      for (const warning of terminalEnvironmentWarnings(input)) {
+      for (const warning of [
+        ...terminalEnvironmentWarnings(input),
+        ...terminalStreamingWarnings(sdkEnabled(input.config), handle.relay),
+      ]) {
         process.stderr.write(`Pi warning: ${warning}\n`);
       }
       return new PiTerminalSessionHandle(handle, interfaceHandle);

@@ -55,7 +55,7 @@ class PiNativeOnlyHandle implements PiSessionHandle {
 }
 
 /** The Relay ATOF sink that the Python SDK adds for `start_runtime(..., streaming=True)`. */
-const FABRIC_STREAM_SINK = "nemo-fabric-stream";
+export const FABRIC_STREAM_SINK = "nemo-fabric-stream";
 
 /**
  * Configured settings that only the embedded SDK session honors, each as the warning a
