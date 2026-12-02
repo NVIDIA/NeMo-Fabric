@@ -32,10 +32,14 @@ import { atofStreamSinkNames } from "./relay-config.js";
 import { RELAY_ENV_NAMES, type PiRelayRuntime } from "./relay.js";
 import type { PiPromptOutcome, PiSessionFactory, PiSessionHandle } from "./runtime.js";
 import { sdkEnabled, terminalEnabled } from "./settings.js";
+import { PiTerminalEnvironmentServer, removeSocketDirectory, terminalEnvironment } from "./terminal-environment.js";
 
 export { terminalEnabled };
 
 const execFileAsync = promisify(execFile);
+
+/** The launch helper shipped beside this module (dist/terminal-launch.js). */
+const TERMINAL_LAUNCH_HELPER = fileURLToPath(new URL("./terminal-launch.js", import.meta.url));
 
 /** How long `stop` waits after SIGTERM before it sends SIGKILL to open terminal UIs, as the Hermes adapter does. */
 const TERMINAL_STOP_GRACE_MS = 5_000;
@@ -117,6 +121,8 @@ export function terminalArguments(plan: PiNativeConfiguration, terminalExtension
 
 export function launcherScript(options: {
   node: string;
+  /** The launch helper, which fetches the runtime's environment and runs the CLI. */
+  helper: string;
   cli: string;
   agentDir: string;
   sessionDir: string;
@@ -138,8 +144,8 @@ export function launcherScript(options: {
     "#!/bin/sh",
     "# Opens Pi's terminal UI in a separate session with this NeMo Fabric runtime's",
     "# configuration. It holds paths, switches and endpoints, never credentials (the",
-    "# runtime refuses a base_url with a user name or password): set the model key's",
-    "# environment variable in the environment that runs this launcher.",
+    "# runtime refuses a base_url with a user name or password). Its launch helper",
+    "# fetches the runtime's environment and model key from the running runtime.",
     `if [ ! -e ${shellQuote(options.descriptor)} ]; then`,
     "  echo 'This NeMo Fabric runtime is not running.' >&2",
     "  exit 1",
@@ -148,7 +154,7 @@ export function launcherScript(options: {
     `unset ${RELAY_ENV_NAMES.join(" ")}`,
     ...exports,
     `cd ${shellQuote(options.workspace)} || exit 1`,
-    `exec ${[options.node, options.cli, ...options.args].map(shellQuote).join(" ")} "$@"`,
+    `exec ${[options.node, options.helper, options.descriptor, options.cli, ...options.args].map(shellQuote).join(" ")} "$@"`,
     "",
   ].join("\n");
 }
@@ -307,6 +313,8 @@ export interface PiTuiDescriptor {
   workspace: string;
   agent_dir: string;
   session_dir: string;
+  /** The runtime's owner-only socket from which the launch helper fetches its environment. */
+  env_socket: string;
 }
 
 /** What the launcher needs to load the runtime's Relay Pi extension. */
@@ -321,13 +329,16 @@ export class PiTerminal {
   readonly descriptorPath: string;
   private readonly descriptor: PiTuiDescriptor;
   private readonly clients: string;
+  private readonly server: PiTerminalEnvironmentServer;
   private withdrawn = false;
 
-  private constructor(launcher: string, descriptorPath: string, descriptor: PiTuiDescriptor, clients: string) {
+  private constructor(launcher: string, descriptorPath: string, descriptor: PiTuiDescriptor, clients: string,
+    server: PiTerminalEnvironmentServer) {
     this.launcher = launcher;
     this.descriptorPath = descriptorPath;
     this.descriptor = descriptor;
     this.clients = clients;
+    this.server = server;
   }
 
   /**
@@ -335,7 +346,7 @@ export class PiTerminal {
    * directory, which the session already wrote; the launcher refuses to run until {@link publish}.
    */
   static async prepare(plan: PiNativeConfiguration, directory: string, runtimeId: string, node: string,
-    cli: string, relay?: PiTerminalRelay): Promise<PiTerminal> {
+    cli: string, environment: Readonly<Record<string, string>>, relay?: PiTerminalRelay): Promise<PiTerminal> {
     // Stop tells a suspended terminal UI from a process that reused its PID by its identity.
     if (await processIdentity(process.pid) === undefined) {
       throw new LifecycleError(
@@ -343,6 +354,17 @@ export class PiTerminal {
         "Pi's terminal interface needs /proc or ps to identify the terminal UIs it closes at stop",
       );
     }
+    const server = await PiTerminalEnvironmentServer.start(environment);
+    try {
+      return await PiTerminal.write(plan, directory, runtimeId, node, cli, server, relay);
+    } catch (error) {
+      await server.close().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private static async write(plan: PiNativeConfiguration, directory: string, runtimeId: string, node: string,
+    cli: string, server: PiTerminalEnvironmentServer, relay?: PiTerminalRelay): Promise<PiTerminal> {
     const sessionDir = plan.sessionDir;
     const interfaces = join(directory, "interfaces");
     const descriptorPath = join(interfaces, "tui.json");
@@ -364,6 +386,7 @@ export class PiTerminal {
     const launcher = join(interfaces, "terminal");
     await writePrivate(launcher, launcherScript({
       node,
+      helper: TERMINAL_LAUNCH_HELPER,
       cli,
       agentDir: plan.agentDir,
       sessionDir,
@@ -380,8 +403,9 @@ export class PiTerminal {
       workspace: plan.workspace,
       agent_dir: plan.agentDir,
       session_dir: sessionDir,
+      env_socket: server.socketPath,
     };
-    return new PiTerminal(launcher, descriptorPath, descriptor, clients);
+    return new PiTerminal(launcher, descriptorPath, descriptor, clients, server);
   }
 
   /** Whether a person can open the terminal TUI now: the launcher and the published descriptor exist. */
@@ -417,6 +441,8 @@ export class PiTerminal {
   async withdraw(): Promise<void> {
     if (this.withdrawn) return;
     await rm(this.descriptorPath, { force: true });
+    // No new launch gets the runtime's environment once stop has begun.
+    await this.server.close();
     // Withdrawn only once the terminal UIs are closed, so a retried stop closes them again.
     await closeTerminals(this.clients);
     this.withdrawn = true;
@@ -539,7 +565,15 @@ async function liveTerminals(clients: string): Promise<number[]> {
 export async function retireStaleTerminal(directory: string): Promise<void> {
   const interfaces = join(directory, "interfaces");
   try {
+    // A runtime killed without stop leaves its environment socket's directory behind.
+    let staleSocket: unknown;
+    try {
+      staleSocket = (JSON.parse(await readFile(join(interfaces, "tui.json"), "utf8")) as Record<string, unknown>).env_socket;
+    } catch {
+      // No attachment file, or an unreadable one: nothing to remove.
+    }
     await rm(join(interfaces, "tui.json"), { force: true });
+    await removeSocketDirectory(staleSocket);
     await closeTerminals(join(interfaces, "tui.clients"));
     for (const name of ["terminal", "fabric-terminal.ts", "fabric-tools.ts"]) {
       await rm(join(interfaces, name), { force: true });
@@ -581,21 +615,6 @@ function signal(pids: readonly number[], name: NodeJS.Signals, options: { groupO
       }
     }
   }
-}
-
-/**
- * The launcher holds no secrets, so Pi's terminal UI doesn't inherit the runtime's
- * `environment.env`: its tools, its stdio MCP servers, and MCP header `${NAME}`
- * references see the environment that runs the launcher. A warning names those
- * variables, never their values, so a person can set them there.
- */
-export function terminalEnvironmentWarnings(input: AdapterStartInput): string[] {
-  const names = Object.keys(input.runtimeContext.environment.env ?? {}).sort();
-  if (names.length === 0) return [];
-  return [
-    `Pi's terminal UI doesn't inherit environment.env; set ${names.join(", ")} in the environment ` +
-    "that runs the launcher if the terminal UI, its tools or its MCP servers need them",
-  ];
 }
 
 /**
@@ -736,7 +755,8 @@ class PiTerminalInterface implements PiSessionFactory {
       const cli = await resolvePiCli();
       try {
         interfaceHandle = await PiTerminal.prepare(handle.configuration, handle.configuration.runtimeDir,
-          input.runtimeContext.runtime_id, process.execPath, cli, handle.relay);
+          input.runtimeContext.runtime_id, process.execPath, cli,
+          terminalEnvironment(input, handle.configuration.apiKeyEnv), handle.relay);
         await interfaceHandle.publish();
       } catch (error) {
         if (error instanceof LifecycleError) throw error;
@@ -745,7 +765,6 @@ class PiTerminalInterface implements PiSessionFactory {
         });
       }
       for (const warning of [
-        ...terminalEnvironmentWarnings(input),
         ...terminalStreamingWarnings(sdkEnabled(input.config), handle.relay),
       ]) {
         process.stderr.write(`Pi warning: ${warning}\n`);

@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { PiSdkSessionFactory } from "../dist/pi-sdk.js";
@@ -16,13 +16,13 @@ import {
   launcherScript,
   terminalArguments,
   terminalEnabled,
-  terminalEnvironmentWarnings,
   processIdentity,
   supervisorExtension,
   terminalStreamingWarnings,
   withTerminalInterface,
 } from "../dist/terminal.js";
 import { runtimeDirectory } from "../dist/agent-directory.js";
+import { LAUNCHER_ENV_NAMES, terminalEnvironment } from "../dist/terminal-environment.js";
 
 const [major, minor] = process.versions.node.split(".").map(Number);
 const skip = major > 22 || (major === 22 && minor >= 19) ? false : "Pi requires Node >=22.19";
@@ -115,7 +115,7 @@ function startInput(workspace, baseUrl, settings) {
 function launch(launcher, home, args, options = {}) {
   const child = spawn("/bin/sh", [launcher, ...args], {
     cwd: home,
-    env: { PATH: process.env.PATH, HOME: home, TEST_API_KEY: TERMINAL_KEY },
+    env: options.env ?? { PATH: process.env.PATH, HOME: home, TEST_API_KEY: TERMINAL_KEY },
     stdio: [options.stdin ?? "ignore", "pipe", "pipe"],
   });
   let stdout = "";
@@ -189,6 +189,7 @@ test("terminal arguments reproduce the embedded session's isolation and tool pol
 test("the launcher quotes its paths and refuses to run without the tui.json descriptor", () => {
   const script = launcherScript({
     node: "/usr/bin/node",
+    helper: "/opt/fabric/terminal-launch.js",
     cli: "/opt/pi/cli.js",
     agentDir: "/a'b",
     sessionDir: "/s",
@@ -199,7 +200,8 @@ test("the launcher quotes its paths and refuses to run without the tui.json desc
   assert.match(script, /^#!\/bin\/sh\n/);
   assert.match(script, /if \[ ! -e '\/m' \]; then/);
   assert.match(script, /export PI_CODING_AGENT_DIR='\/a'\\''b'/);
-  assert.match(script, /exec '\/usr\/bin\/node' '\/opt\/pi\/cli.js' '--no-approve' "\$@"\n$/);
+  // The launch helper fetches the runtime's environment, then runs the CLI with the arguments.
+  assert.match(script, /exec '\/usr\/bin\/node' '\/opt\/fabric\/terminal-launch.js' '\/m' '\/opt\/pi\/cli.js' '--no-approve' "\$@"\n$/);
 });
 
 test("the terminal factory passes a session through unchanged without interfaces.terminal", async () => {
@@ -291,7 +293,8 @@ test("the launcher opens Pi on the runtime's model, key variable and system prom
     session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
     // The attachment file is owner-only and versioned, with Pi's own launcher mode.
     assert.equal((await stat(descriptor)).mode & 0o777, 0o600);
-    assert.deepEqual(JSON.parse(await readFile(descriptor, "utf8")), {
+    const { env_socket: socket, ...published } = JSON.parse(await readFile(descriptor, "utf8"));
+    assert.deepEqual(published, {
       version: 1,
       mode: "launcher",
       launcher: "terminal",
@@ -300,6 +303,10 @@ test("the launcher opens Pi on the runtime's model, key variable and system prom
       agent_dir: join(directory, "pi-agent"),
       session_dir: join(directory, "pi-sessions"),
     });
+    // The environment socket is owner-only, in a private directory outside the artifact root.
+    assert.match(socket, /nemo-fabric-pi-tui-[^/]+\/env\.sock$/);
+    assert.equal((await stat(socket)).mode & 0o777, 0o600);
+    assert.equal((await stat(dirname(socket))).mode & 0o777, 0o700);
     assert.equal((await stat(launcher)).mode & 0o777, 0o700);
     assert.equal((await stat(join(directory, "interfaces"))).mode & 0o777, 0o700);
     // As for Hermes's native interfaces, terminal turns aren't observed, so activity is unknown.
@@ -318,7 +325,8 @@ test("the launcher opens Pi on the runtime's model, key variable and system prom
     assert.match(run.stdout, /terminal-answer/);
     assert.equal(requests.length, 1);
     assert.equal(requests[0].path, "/v1/chat/completions");
-    assert.equal(requests[0].authorization, `Bearer ${TERMINAL_KEY}`);
+    // The runtime's key wins over the one in the launcher's environment.
+    assert.equal(requests[0].authorization, `Bearer ${RUNTIME_KEY}`);
     assert.equal(requests[0].body.model, "test-model");
     assert.match(JSON.stringify(requests[0].body.messages[0]), new RegExp(SYSTEM_PROMPT));
     assert.deepEqual(requests[0].body.tools.map((tool) => tool.function.name).sort(), ["ls", "read"]);
@@ -648,7 +656,8 @@ test("a native-only runtime writes Pi's files and the launcher but runs no SDK s
     assert.equal(run.code, 0, run.stderr);
     assert.match(run.stdout, /terminal-answer/);
     assert.equal(requests.length, 1);
-    assert.equal(requests[0].authorization, `Bearer ${TERMINAL_KEY}`);
+    // The runtime's key wins over the one in the launcher's environment.
+    assert.equal(requests[0].authorization, `Bearer ${RUNTIME_KEY}`);
 
     // A withdrawn interface fails the runtime's active and ready checks.
     await rm(descriptor);
@@ -808,15 +817,111 @@ test("without the terminal interface the runtime writes no mcp.json", { skip, ti
   }
 });
 
-test("the terminal interface names, without values, the runtime variables its UI doesn't inherit", () => {
+test("the terminal environment is the runtime's environment.env and model key, without launcher variables", () => {
   const input = startInput("/workspace", "http://127.0.0.1:9/v1");
-  input.runtimeContext.environment.env = { TEST_API_KEY: RUNTIME_KEY, GITHUB_TOKEN: "ghp-secret" };
-  const [warning, ...rest] = terminalEnvironmentWarnings(input);
-  assert.deepEqual(rest, []);
-  assert.match(warning, /GITHUB_TOKEN, TEST_API_KEY/);
-  assert.doesNotMatch(warning, /ghp-secret|runtime-key/);
+  input.runtimeContext.environment.env = {
+    TEST_API_KEY: RUNTIME_KEY,
+    GITHUB_TOKEN: "ghp-runtime",
+    PI_CODING_AGENT_DIR: "/elsewhere",
+    NEMO_RELAY_PI_GATEWAY_URL: "http://127.0.0.1:1",
+  };
+  assert.deepEqual(terminalEnvironment(input, "TEST_API_KEY"), { TEST_API_KEY: RUNTIME_KEY, GITHUB_TOKEN: "ghp-runtime" });
+  for (const name of ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "NEMO_RELAY_PI_GATEWAY_URL"]) {
+    assert.ok(LAUNCHER_ENV_NAMES.has(name), name);
+  }
+  // A key the adapter process holds, outside environment.env, reaches the terminal UI too.
   input.runtimeContext.environment.env = {};
-  assert.deepEqual(terminalEnvironmentWarnings(input), []);
+  process.env.FABRIC_TEST_PROCESS_KEY = "process-key";
+  try {
+    assert.deepEqual(terminalEnvironment(input, "FABRIC_TEST_PROCESS_KEY"), { FABRIC_TEST_PROCESS_KEY: "process-key" });
+  } finally {
+    delete process.env.FABRIC_TEST_PROCESS_KEY;
+  }
+});
+
+test("the terminal UI gets the runtime's environment and key without any from the person's shell", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-env-")));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-env-home-")));
+  const { server, requests, url } = await modelServer();
+  let session;
+  try {
+    await writeFile(join(workspace, "env-tool.mjs"), `export default function ({ name }) {
+      return { name, label: "Env", description: "runtime=" + process.env.FABRIC_RUNTIME_ONLY,
+        parameters: { type: "object", properties: {} },
+        async execute() { return { content: [{ type: "text", text: "done" }], details: {} }; } };
+    }
+`);
+    const input = startInput(workspace, url, { sdk: { enabled: false }, interfaces: { terminal: {} } });
+    input.config.tools = { enabled: null, blocked: [], definitions: { env_tool: { kind: "module", ref: "env-tool.mjs" } } };
+    input.runtimeContext.environment.env.FABRIC_RUNTIME_ONLY = "from-runtime";
+    session = await sessionFactory().create(input);
+    const launcher = join(session.configuration.runtimeDir, "interfaces", "terminal");
+    // The person's shell holds neither the model key nor the runtime's variable.
+    const run = await launch(launcher, home, ["--print", "say hello"], { env: { PATH: process.env.PATH, HOME: home } }).exited;
+    assert.equal(run.code, 0, run.stderr);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].authorization, `Bearer ${RUNTIME_KEY}`);
+    assert.equal(toolDescriptions(requests[0]).env_tool, "runtime=from-runtime");
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("after stop, the environment socket is gone and a kept launcher can't start Pi", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-env-stop-")));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-env-stop-home-")));
+  const { server, requests, url } = await modelServer();
+  let session;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, { sdk: { enabled: false }, interfaces: { terminal: {} } }));
+    const interfaces = join(session.configuration.runtimeDir, "interfaces");
+    const attachment = await readFile(join(interfaces, "tui.json"), "utf8");
+    const socket = JSON.parse(attachment).env_socket;
+    await session.stop();
+    session = undefined;
+    assert.equal(await exists(dirname(socket)), false);
+    // Even with a stale tui.json put back, as a killed host could leave it, the helper refuses.
+    await writeFile(join(interfaces, "tui.json"), attachment, { mode: 0o600 });
+    const run = await launch(join(interfaces, "terminal"), home, ["--print", "say hello"]).exited;
+    assert.equal(run.code, 1);
+    assert.match(run.stderr, /terminal environment is unavailable/);
+    assert.equal(requests.length, 0);
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("keep_state retirement removes a killed runtime's environment socket directory", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-kept-socket-")));
+  const { server, url } = await modelServer();
+  const state = join(workspace, "artifacts", ".fabric", "state", "nvidia.fabric.pi", "terminal-test");
+  let first;
+  let second;
+  try {
+    first = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-one", state));
+    const socket = JSON.parse(await readFile(join(state, "interfaces", "tui.json"), "utf8")).env_socket;
+    // The first runtime's host is killed: no stop. The next start retires what it left.
+    second = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-two", state));
+    assert.equal(await exists(dirname(socket)), false);
+    const current = JSON.parse(await readFile(join(state, "interfaces", "tui.json"), "utf8")).env_socket;
+    assert.notEqual(current, socket);
+    assert.equal(await exists(current), true);
+  } finally {
+    await second?.stop();
+    // The "killed" runtime's server still runs in this test process; close it.
+    await first?.stop().catch(() => undefined);
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
 });
 
 test("the terminal interface warns that streamed SDK invocations share Relay's stream sink", () => {
@@ -837,12 +942,12 @@ test("the terminal interface warns that streamed SDK invocations share Relay's s
 
 test("the launcher clears Relay variables inherited from the person's shell", () => {
   const script = launcherScript({
-    node: "/node", cli: "/pi", agentDir: "/a", sessionDir: "/s", workspace: "/w", descriptor: "/d", args: [],
+    node: "/node", helper: "/helper", cli: "/pi", agentDir: "/a", sessionDir: "/s", workspace: "/w", descriptor: "/d", args: [],
   });
   assert.match(script, /^unset NEMO_RELAY_PI_COMMAND NEMO_RELAY_PI_GATEWAY_URL NEMO_RELAY_PI_OPENAI_UPSTREAM NEMO_RELAY_PI_ANTHROPIC_UPSTREAM$/m);
   // The runtime's own Relay variables are exported after the unset.
   const relay = launcherScript({
-    node: "/node", cli: "/pi", agentDir: "/a", sessionDir: "/s", workspace: "/w", descriptor: "/d", args: [],
+    node: "/node", helper: "/helper", cli: "/pi", agentDir: "/a", sessionDir: "/s", workspace: "/w", descriptor: "/d", args: [],
     environment: { NEMO_RELAY_PI_GATEWAY_URL: "http://127.0.0.1:1" },
   });
   assert.ok(relay.indexOf("unset ") < relay.indexOf("export NEMO_RELAY_PI_GATEWAY_URL="));
@@ -946,7 +1051,8 @@ test("with keep_state, a terminal conversation from one runtime continues in the
   try {
     session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-one", state));
     // The whole Pi directory is the state folder, where NemoClaw looks for a kept agent's interfaces.
-    assert.deepEqual(JSON.parse(await readFile(join(state, "interfaces", "tui.json"), "utf8")), {
+    const { env_socket: socket, ...published } = JSON.parse(await readFile(join(state, "interfaces", "tui.json"), "utf8"));
+    assert.deepEqual(published, {
       version: 1,
       mode: "launcher",
       launcher: "terminal",
@@ -955,6 +1061,7 @@ test("with keep_state, a terminal conversation from one runtime continues in the
       agent_dir: join(state, "pi-agent"),
       session_dir: join(state, "pi-sessions"),
     });
+    assert.match(socket, /nemo-fabric-pi-tui-[^/]+\/env\.sock$/);
     const first = await launch(launcher, home, ["--print", "remember the word heron"]).exited;
     assert.equal(first.code, 0, first.stderr);
     await session.stop();
