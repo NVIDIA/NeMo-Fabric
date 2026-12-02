@@ -657,17 +657,21 @@ function alive(pid: number): boolean {
 async function signal(terminals: readonly RegisteredTerminal[], name: NodeJS.Signals,
   options: { groupOnly?: boolean } = {}): Promise<void> {
   for (const { pid, identity } of terminals) {
+    // The PID is verified before any signal. While it runs, it must still be this terminal
+    // UI; if another process now holds it, the kernel reused it, which it does only once no
+    // group uses it as an ID either, so this terminal UI's whole group is gone: signal
+    // nothing. If no process holds it, a group signal reaches only this terminal UI's own
+    // remaining group, such as its tools' processes.
+    const running = alive(pid);
+    if (running && await processIdentity(pid) !== identity) continue;
     try {
-      // Safe after the leader exits: the kernel doesn't reuse a PID still in use as a group ID.
       process.kill(-pid, name);
       continue;
     } catch {
       // Not a group leader, or group signals are denied (OpenShell): signal the process.
     }
-    // Never a terminal UI already seen to exit, and only while the PID is still the same
-    // process: between polls it may have been reused.
-    if (options.groupOnly === true || !alive(pid)) continue;
-    if (identity.length > 0 && await processIdentity(pid) !== identity) continue;
+    // Never a terminal UI already seen to exit.
+    if (options.groupOnly === true || !running) continue;
     try {
       process.kill(pid, name);
     } catch {
