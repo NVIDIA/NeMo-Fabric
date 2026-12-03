@@ -78,9 +78,9 @@ Stopping the runtime:
 1. Removes `tui.json` and closes the environment socket.
 2. Sends SIGTERM to each registered terminal TUI's process group, and SIGKILL to any still running 5 seconds later. A suspended terminal TUI is stopped too.
 
-Stop signals only processes whose recorded identity it verifies, and checks again before each signal, so a reused process ID isn't signalled. If it can't verify a terminal TUI, or a signal is denied, it leaves the process running, keeps its registration, and fails with `pi_interface_cleanup_incomplete`, so a retried stop can try again. When more than one cleanup step fails, stop fails with `pi_interface_cleanup_failed` and lists each cause. In an OpenShell sandbox, which denies process-group signals, only the terminal TUI's own process is signalled.
+Stop signals only processes whose recorded identity it verifies, and checks again before each signal, so a reused process ID isn't signalled. If it can't verify a terminal TUI, a signal is denied, or a terminal TUI still runs 2 seconds after SIGKILL (for example, while it waits on a slow disk), stop keeps its registration and fails with `pi_interface_cleanup_incomplete`, so a retried stop can try again. When more than one cleanup step fails, stop fails with `pi_interface_cleanup_failed` and lists each cause. In an OpenShell sandbox, which denies process-group signals, only the terminal TUI's own process is signalled.
 
-For a terminal TUI runtime, `active` and `ready` health checks also require the launcher and `interfaces/tui.json`, and passing checks report `unknown` activity, as for Hermes.
+For a terminal TUI runtime, `active` and `ready` health checks also require the launcher and `interfaces/tui.json`, and passing checks report `unknown` activity, as for Hermes. `ready` also loads `models.json` as it is at each check, as a new terminal TUI would, and requires the selected model to resolve from it.
 
 ## Try It and Review Limitations
 

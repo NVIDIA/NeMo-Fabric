@@ -520,7 +520,9 @@ On a `noexec` mount, run it as `sh <launcher path>`.
   looked up, or it was recorded by `ps` where the runtime reads `/proc`), or a
   signal is denied, `stop` keeps that registration, doesn't signal it, and
   fails with `pi_interface_cleanup_incomplete`, so a retried stop can verify
-  it. If removing `tui.json` and closing terminal UIs both fail, `stop` fails
+  it. A terminal UI that still runs 2 seconds after SIGKILL, for example while
+  it waits on a slow disk, keeps its registration and fails `stop` the same
+  way. If removing `tui.json` and closing terminal UIs both fail, `stop` fails
   with `pi_interface_cleanup_failed` and lists both causes. OpenShell denies
   process-group signals, so in a sandbox only the terminal UI's own process is
   signalled, and processes its tools started can outlive the runtime. If the
@@ -572,7 +574,8 @@ launcher and `interfaces/tui.json` to exist, and a passing check reports
 activity as `unknown`, as the Hermes adapter does for its native interfaces,
 because terminal UI turns aren't observed. With `sdk.enabled: false`, no session
 is inspected: `live` passes until stop, and `ready` requires the selected model
-to resolve from the agent directory's `models.json`; this is native-only
+to resolve from the agent directory's `models.json` as the file is at each
+check, without credentials or network, as a new terminal UI reads it; this is native-only
 evidence, not a check of an SDK session.
 
 Health probes use an authenticated channel during invocations. MCP failures and closures remain observable after startup. Stop and ownership changes invalidate observations collected in flight.

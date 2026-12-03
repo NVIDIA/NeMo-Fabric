@@ -391,8 +391,9 @@ stopping a runtime does.
 
 With the SDK session, runtime health and `idle`/`busy` activity describe that
 session. For a terminal TUI runtime, `active` and `ready` also require the
-launcher and `interfaces/tui.json`, and passing checks report `unknown`
-activity, as for Hermes; refer to [Health Checks](../../../sdk/health-checks.mdx).
+launcher and `interfaces/tui.json`, `ready` requires the selected model to
+resolve from `models.json` as it is at each check, and passing checks report
+`unknown` activity, as for Hermes; refer to [Health Checks](../../../sdk/health-checks.mdx).
 The [terminal TUI guide](./pi-tui.mdx#stop-and-health) describes how stopping
 a runtime closes its terminal TUIs.
 
