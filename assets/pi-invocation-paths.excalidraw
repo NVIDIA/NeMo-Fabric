@@ -255,7 +255,12 @@
       },
       "version": 1,
       "isDeleted": false,
-      "boundElements": null,
+      "boundElements": [
+        {
+          "id": "pi-agp10tqu2w5l",
+          "type": "arrow"
+        }
+      ],
       "link": null,
       "locked": false,
       "id": "pi-d0i6xc98pjvz",
@@ -356,7 +361,12 @@
       },
       "version": 1,
       "isDeleted": false,
-      "boundElements": null,
+      "boundElements": [
+        {
+          "id": "pi-agp10tqu2w5l",
+          "type": "arrow"
+        }
+      ],
       "link": null,
       "locked": false,
       "id": "pi-mmzw6n7n3igz",
@@ -457,7 +467,12 @@
       },
       "version": 1,
       "isDeleted": false,
-      "boundElements": null,
+      "boundElements": [
+        {
+          "id": "pi-92mqrr9l2izj",
+          "type": "arrow"
+        }
+      ],
       "link": null,
       "locked": false,
       "id": "pi-vlpb2puzucop",
@@ -558,7 +573,12 @@
       },
       "version": 1,
       "isDeleted": false,
-      "boundElements": null,
+      "boundElements": [
+        {
+          "id": "pi-92mqrr9l2izj",
+          "type": "arrow"
+        }
+      ],
       "link": null,
       "locked": false,
       "id": "pi-nq9g9z8veilz",
@@ -682,12 +702,12 @@
         ]
       ],
       "startBinding": {
-        "elementId": "hermes-simple-8",
+        "elementId": "pi-d0i6xc98pjvz",
         "focus": 0,
         "gap": 8
       },
       "endBinding": {
-        "elementId": "hermes-simple-11",
+        "elementId": "pi-mmzw6n7n3igz",
         "focus": 0,
         "gap": 8
       },
@@ -732,12 +752,12 @@
         ]
       ],
       "startBinding": {
-        "elementId": "hermes-simple-8",
+        "elementId": "pi-vlpb2puzucop",
         "focus": 0,
         "gap": 8
       },
       "endBinding": {
-        "elementId": "hermes-simple-11",
+        "elementId": "pi-nq9g9z8veilz",
         "focus": 0,
         "gap": 8
       },
