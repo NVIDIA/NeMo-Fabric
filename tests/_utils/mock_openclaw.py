@@ -22,10 +22,11 @@ from websockets.server import ServerProtocol
 
 
 args = sys.argv[1:]
+version = os.environ.get("FAKE_OPENCLAW_VERSION", "2026.9.34")
 if args[:1] != ["gateway"] and (delay := os.environ.get("FAKE_OPENCLAW_COMMAND_DELAY")):
     time.sleep(float(delay))
 if args == ["--version"]:
-    print("OpenClaw 2026.9.34 (fabric test)")
+    print(f"OpenClaw {version} (fabric test)")
     raise SystemExit(0)
 if args[:3] == ["config", "validate", "--json"]:
     with open(os.environ["OPENCLAW_CONFIG_PATH"], encoding="utf-8") as stream:
@@ -301,7 +302,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/startupz":
             body = json.dumps(
-                {"ok": True, "status": "started", "version": "2026.9.34"}
+                {"ok": True, "status": "started", "version": version}
             ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

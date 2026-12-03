@@ -101,7 +101,10 @@ def mock_api_server(port: int) -> Iterator[str]:
         if index >= len(app.state.tool_calls):
             return None
         tool_call = app.state.tool_calls[index]
-        if not _payload_has_tool(payload, tool_call["name"]):
+        # A refusal probe can deliberately call a tool the model was not offered.
+        if not tool_call.get("force", False) and not _payload_has_tool(
+            payload, tool_call["name"]
+        ):
             return None
         app.state.tool_call_index += 1
         return tool_call

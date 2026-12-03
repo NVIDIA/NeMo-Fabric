@@ -84,7 +84,20 @@ def test_hung_lookup_is_bounded_and_does_not_accumulate_workers(monkeypatch):
             pass
 
 
-def test_target_bounds_are_explicit_without_scanning_all_packages():
+def test_target_bounds_are_explicit_without_scanning_all_packages(monkeypatch):
+    # Target-count bounds do not depend on filesystem latency or worker scheduling.
+    monkeypatch.setattr(
+        metadata, "bounded_collect", lambda participant, collect: collect()
+    )
+    mock_version = MagicMock(
+        return_value=metadata.observation(
+            None,
+            "test:metadata",
+            metadata.observed_at(),
+            reason="distribution_not_found",
+        )
+    )
+    monkeypatch.setattr(metadata, "package_version", mock_version)
     report = metadata.collect_selected(
         "adapter", (("harness", f"missing-{i}", None) for i in range(1000))
     )
@@ -92,9 +105,15 @@ def test_target_bounds_are_explicit_without_scanning_all_packages():
     assert not env.complete
     assert env.reason
     assert len(env.entries) <= metadata.MAX_TARGETS + 1
+    assert mock_version.call_count <= metadata.MAX_TARGETS
 
 
 def test_work_budget_preserves_partial_inventory_before_the_hard_wait(monkeypatch):
+    # Exercise the cooperative budget directly; the hung-worker test covers the
+    # separate hard wait. Do not race a previous lookup's daemon worker on Windows.
+    monkeypatch.setattr(
+        metadata, "bounded_collect", lambda participant, collect: collect()
+    )
     monkeypatch.setattr(
         metadata.time, "monotonic", MagicMock(side_effect=[0.0, 0.0, 0.21])
     )

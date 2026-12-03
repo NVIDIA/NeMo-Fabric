@@ -370,6 +370,27 @@ test("tar: allows the enumerated advisories and exact development parent paths b
   assert.equal(checkAudit(audit, lock, "adapters", tarDeadline - 1).high, 4);
 });
 
+for (const id of ["GHSA-xm6h-2993-3ch9", "GHSA-9hmx-4f52-v64x"]) {
+  test(`tar: allows reviewed ${id} only with the approved range and severity`, () => {
+    const { audit, lock } = tarFixture();
+    const cause = {
+      ...tarAdvisory,
+      url: `https://github.com/advisories/${id}`,
+    };
+    audit.vulnerabilities.tar.via.push(cause);
+    assert.equal(checkAudit(audit, lock, "adapters", tarNow).high, 4);
+    assert.throws(
+      () => checkAudit(audit, lock, "adapters", tarDeadline),
+      /expired/,
+    );
+    cause.range = "*";
+    assert.throws(() => checkAudit(audit, lock, "adapters", tarNow));
+    cause.range = "<8.0.0";
+    cause.severity = "critical";
+    assert.throws(() => checkAudit(audit, lock, "adapters", tarNow));
+  });
+}
+
 for (const now of [tarDeadline, tarDeadline + 1, NaN]) {
   test(`tar: rejects an expired exception or invalid clock (${now})`, () => {
     const { audit, lock } = tarFixture();
