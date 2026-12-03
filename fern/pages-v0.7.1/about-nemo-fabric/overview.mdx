@@ -1,0 +1,56 @@
+---
+title: "NVIDIA NeMo Fabric Overview"
+description: "Find out where NeMo Fabric fits your team's goals, then choose a starting point."
+slug: "/about-nemo-fabric/overview"
+---
+{/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 */}
+
+NVIDIA NeMo Fabric provides applications, evaluation systems, and rollout platforms a consistent interface for running agent harnesses and custom agents through a Python SDK backed by a Rust core.
+
+- **Configure runs:** Select models and configure supported tools, skills, MCP servers, subagents, and runtime settings.
+- **Validate before execution:** Check configuration compatibility before starting a runtime.
+- **Switch harnesses:** Reuse the consumer integration while adapters handle harness-specific behavior.
+- **Compare outcomes:** Collect normalized results and errors, along with available artifacts, lifecycle events, and telemetry references.
+
+<a id="what-you-can-do-with-fabric"></a>
+<a id="use-multiple-harnesses-in-your-product"></a>
+<a id="evaluate-and-optimize-agent-configurations-across-harnesses"></a>
+<a id="optimize-execution-with-system-stats"></a>
+<a id="make-your-agent-available-to-other-teams"></a>
+
+<h2 id="what-you-can-do-with-nemo-fabric" style={{ fontSize: "1rem", lineHeight: "1.5rem", marginTop: "1.5rem", marginBottom: "0.75rem" }}>What You Can Do with NeMo Fabric</h2>
+
+Use NeMo Fabric to integrate multiple supported harnesses into your product, compare agent configurations on the same tasks, inspect available execution evidence, or share a custom agent with other teams. The [Key Features](key-features.mdx) page describes these workflows and their measurement details.
+
+<h2 id="how-nemo-fabric-works" style={{ fontSize: "1rem", lineHeight: "1.5rem", marginTop: "1.5rem", marginBottom: "0.75rem" }}>How NeMo Fabric Works</h2>
+
+Your application submits a task and configuration through the Python SDK. NeMo Fabric validates the settings, runs the selected harness through its adapter and environment provider, and returns a normalized outcome with available execution evidence. Your application owns scheduling, retries, scoring, and recovery. The [Architecture Overview](architecture-overview.mdx) describes in more detail the component responsibilities and data flow.
+
+<a id="next-steps"></a>
+
+## Skip Ahead
+
+Choose a starting point for your workflow:
+
+{/* The docs sync resolves repository-relative Card source paths for the published site. */}
+<CardGroup cols={3}>
+  <Card title="Notebook Quickstart" icon="fa-solid fa-book-open" href="../getting-started/quickstart/overview">
+    Configure a reviewer, run a task, and explore stateful execution in the starter notebook.
+  </Card>
+  <Card title="Consumer Integrations" icon="fa-solid fa-plug" href="../integrations/consumer-integrations/overview">
+    Connect your evaluation or deployment workflow to NeMo Fabric.
+  </Card>
+  <Card title="Harness Integrations" icon="fa-solid fa-layer-group" href="../integrations/harness-integrations/overview">
+    Find configuration and usage guidance for supported agent harnesses.
+  </Card>
+  <Card title="Adapter Contract Tutorial" icon="fa-solid fa-puzzle-piece" href="../adapter-contract/tutorials/describe-adapter">
+    Learn to build an adapter that makes your agent work with NeMo Fabric.
+  </Card>
+  <Card title="Python SDK" icon="fa-brands fa-python" href="../sdk/python-sdk">
+    Configure agents, manage execution, and consume normalized results in your application.
+  </Card>
+  <Card title="Troubleshooting" icon="fa-solid fa-wrench" href="../troubleshooting">
+    Diagnose setup problems, interpret errors, and investigate failed execution.
+  </Card>
+</CardGroup>
