@@ -64,6 +64,7 @@ def test_pi_descriptor_declares_the_supported_surface():
         "skills",
         "mcp",
         "mcp.tool_filters",
+        "runtime.keep_state",
     ]
     assert descriptor["config"]["system_instruction_modes"] == ["replace"]
     assert descriptor["settings_schema"]["properties"]["relay_extension_path"] == {
@@ -133,6 +134,16 @@ def test_pi_descriptor_validates_module_tool_definitions():
             }
         }
     }
+
+
+def test_pi_descriptor_plans_kept_state(tmp_path: Path):
+    # The Python SDK has no typed keep_state field; the mapping carries it to core.
+    mapping = config().to_mapping()
+    mapping["runtime"] = {"keep_state": True, "artifacts": str(tmp_path / "artifacts")}
+
+    plan = Fabric().plan(FabricConfig.from_mapping(mapping), base_dir=ROOT)
+
+    assert plan.adapter_descriptor["descriptor"]["adapter_id"] == "nvidia.fabric.pi"
 
 
 def test_pi_descriptor_plans_and_projects_the_selected_model():
@@ -274,3 +285,55 @@ def test_pi_descriptor_rejects_relay_when_support_is_not_declared(tmp_path: Path
 def test_pi_model_schema_requires_a_credential_name():
     with pytest.raises(FabricConfigError, match="api_key_env"):
         Fabric().plan(config(api_key_env=None), base_dir=ROOT)
+
+
+def config_with_settings(settings: dict[str, object]) -> FabricConfig:
+    mapping = config().to_mapping()
+    mapping["harness"]["settings"] = settings
+    return FabricConfig.from_mapping(mapping)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param(
+            {"sdk": {"enabled": False}, "interfaces": {"terminal": {}}},
+            id="terminal-only",
+        ),
+        pytest.param(
+            {"sdk": {"enabled": False}, "interfaces": {"terminal": {"enabled": True}}},
+            id="terminal-only-explicit",
+        ),
+        pytest.param({"interfaces": {"terminal": {"enabled": False}}}, id="sdk-only"),
+    ],
+)
+def test_pi_descriptor_plans_execution_paths(settings: dict[str, object]):
+    plan = Fabric().plan(config_with_settings(settings), base_dir=ROOT)
+
+    assert plan.adapter_descriptor["descriptor"]["adapter_id"] == "nvidia.fabric.pi"
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        pytest.param({"sdk": {"enabled": False}}, id="no-execution-path"),
+        pytest.param(
+            {"sdk": {"enabled": False}, "interfaces": {"terminal": {"enabled": False}}},
+            id="disabled-terminal-is-not-execution",
+        ),
+        pytest.param({"interfaces": {"terminal": {}}}, id="terminal-with-default-sdk"),
+        pytest.param(
+            {"sdk": {"enabled": True}, "interfaces": {"terminal": {"enabled": True}}},
+            id="terminal-with-sdk",
+        ),
+        pytest.param({"sdk": {"enabled": "false"}}, id="sdk-not-boolean"),
+        pytest.param(
+            {"sdk": {"enabled": False}, "interfaces": {"terminal": {"port": 9119}}},
+            id="terminal-takes-no-port",
+        ),
+        pytest.param({"interfaces": {"dashboard": {}}}, id="unsupported-interface"),
+    ],
+)
+def test_pi_descriptor_rejects_invalid_execution_settings(settings: dict[str, object]):
+    with pytest.raises(FabricConfigError):
+        Fabric().plan(config_with_settings(settings), base_dir=ROOT)
