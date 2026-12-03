@@ -19,13 +19,28 @@ This is the Release Notes template. Document one release version per page and us
 - Use callouts for upgrade blockers, breaking changes, and security advisories.
 */}
 
-This page summarizes NVIDIA NeMo Fabric 0.7.0. [GitHub Releases](https://github.com/NVIDIA/NeMo-Fabric/releases) remain the source of truth for complete release history and tag-specific notes.
+This page summarizes the NVIDIA NeMo Fabric 0.7 release line. [GitHub Releases](https://github.com/NVIDIA/NeMo-Fabric/releases) remain the source of truth for complete release history and tag-specific notes.
 
-## Current Release: 0.7.0
+## Patch Release: 0.7.1
+
+NeMo Fabric 0.7.1 updates adapter dependencies to address security advisories and adds support for OpenClaw 2026.11.13.
+
+- **OpenClaw compatibility:** Supports managed runtimes, prepared services, and caller-owned Gateways on OpenClaw 2026.11.13 while preserving native-interface instruction injection and plugin prompt policy. Refer to the [OpenClaw integration guide](../integrations/harness/openclaw/openclaw.mdx) for version-specific configuration.
+- **Dependency updates:** Refreshes Deep Agents dependencies and TypeScript adapter development dependencies to address security advisories. A temporary CI exception remains for specific development-only `tar` advisories; this release does not resolve those advisories. Refer to [the tracking issue](https://github.com/NVIDIA/NeMo-Fabric/issues/735).
+
+<Warning>
+
+OpenClaw 2026.11.13 rejects `agents.defaults.heartbeat`; existing configurations that include this setting fail startup. Refer to the [OpenClaw configuration guide](../integrations/harness/openclaw/openclaw.mdx#configure-the-adapter) for supported settings.
+
+</Warning>
+
+Public APIs are unchanged. Upgrade `nemo-fabric`, `nemo-fabric-runtime`, the adapters, the adapter contract, the adapter catalog, and `nemo-fabric-evidence` together, keeping their package versions aligned at `0.7.1`.
+
+## Feature Release: 0.7.0
 
 NeMo Fabric 0.7.0 adds conversation resume, saved invocation results, richer harness configuration, and structured compatibility diagnostics. The release also improves runtime cleanup, deadline reporting, and recovery after a caller loses a response.
 
-## Upgrade Notes
+## Upgrade Notes for 0.7.0
 
 <Warning>
 
