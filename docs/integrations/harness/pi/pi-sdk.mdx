@@ -30,6 +30,20 @@ The descriptor uses closed schemas, so unknown settings are rejected.
 | `relay_extension_path` | None | The NeMo Relay Pi extension; refer to [NeMo Relay](./pi.mdx#nemo-relay). |
 | `insecure_http_model_hosts` | Omitted | Hosts trusted for credential-free HTTP model forwarding; refer to [Credential-Free HTTP Model Gateways](./pi.mdx#credential-free-http-model-gateways). |
 
+## Invoke and Stream
+
+With `config` from the [shared configuration](./pi.mdx#shared-configuration), invoke the runtime through the public SDK:
+
+```python
+from nemo_fabric import Fabric
+
+async with await Fabric().start_runtime(config) as runtime:
+    result = await runtime.invoke(input="List the files in the workspace.")
+    print(result.output)
+```
+
+`Runtime.invoke_stream()` uses Relay-backed event streaming; retrieve its normalized result with `stream.result()`. Refer to [Stream Relay Records](#stream-relay-records) for the Pi setup and to [streaming](../../../sdk/streaming.mdx#nemo-relay-streaming) for the SDK usage pattern.
+
 ## Lifecycle and Conversations
 
 Each NeMo Fabric runtime owns one in-memory Pi session in a persistent Node.js
@@ -43,6 +57,14 @@ runtime's [agent directory](./pi.mdx#agent-directory-and-kept-state), as the
 `runtime.keep_state`, each runtime starts a new conversation and writes it to
 the agent's shared session store, where a later terminal TUI runtime can open
 it.
+
+The Pi adapter doesn't declare `session_resume`, so an SDK runtime can't resume
+an earlier conversation: starting a runtime with a `session_ref` fails with
+`session_resume_unsupported`.
+
+Evaluation consumers, including Harbor, invoke through the SDK, so they need
+the SDK session, its default. A terminal TUI runtime can't run SDK evaluation
+trials.
 
 ## Invocation Usage
 

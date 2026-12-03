@@ -14,6 +14,8 @@ You can use Pi through the NVIDIA NeMo Fabric `nvidia.fabric.pi` adapter in two 
 
 SDK execution is enabled by default; the terminal TUI is an explicit option. A runtime runs one of the two. Both paths use the normalized `FabricConfig`, which the adapter translates into Pi's own configuration files.
 
+![Two client invocation paths share one Pi configuration within a NeMo Fabric runtime: the embedded SDK session by default, or one pi CLI process for each terminal TUI when the SDK session is off.](../../../../assets/pi-invocation-paths.png)
+
 | Path | Execution backend | Guide |
 | --- | --- | --- |
 | SDK | Embedded Pi SDK session in the adapter's Node.js process | [Pi SDK](./pi-sdk.mdx) |
@@ -360,6 +362,20 @@ The [SDK guide](./pi-sdk.mdx#results-and-relay) describes per-invocation
 artifacts and streaming; the [terminal TUI guide](./pi-tui.mdx#relay) describes
 terminal TUI capture.
 
+### Credential-Free HTTP Model Gateways
+
+For Relay-enabled runs, set `harness.settings.insecure_http_model_hosts` to the exact bare DNS hostnames or IP addresses of trusted inference gateways. This requires NeMo Relay CLI 0.11.x.
+
+Remote HTTP model endpoints require `openai-completions`, `openai-responses`, or `anthropic-messages`. Other Pi model APIs, including `mistral-conversations`, require HTTPS or loopback HTTP because their requests bypass Relay's gateway. Fabric rejects unsupported remote HTTP APIs before session startup, including hosts listed in `insecure_http_model_hosts`.
+
+```python
+config.harness.settings["insecure_http_model_hosts"] = ["inference.internal", "10.0.0.10"]
+```
+
+Entries have no scheme, port, path, wildcard, brackets, or IPv6 zone identifier. DNS matching ignores case and a trailing dot. Each listed host may use custom ports and paths. NeMo Fabric writes explicit `[]` to revoke inherited trust and preserves omission when the setting is absent. System Relay configuration has higher priority and can enforce an empty list.
+
+Relay strips authorization, API-key, cookie, custom credential headers, and middleware-added credentials before forwarding remote HTTP model requests, including model credentials supplied to Pi. Relay rejects conflicting upstream authorization configuration. Prompts and responses remain unencrypted. HTTPS is the default; this opt-in does not authorize MCP or observability endpoints, caller-selected destinations, or remote HTTP WebSockets.
+
 ## Agent Directory and Kept State
 
 The runtime writes Pi's own configuration files to a `pi-agent` directory:
@@ -421,20 +437,6 @@ authenticate hook posts. Treat the loopback port as a local trust boundary.
 
 Collection of terminal TUI conversations as NeMo Fabric artifacts remains
 planned work.
-
-## Credential-Free HTTP Model Gateways
-
-For Relay-enabled runs, set `harness.settings.insecure_http_model_hosts` to the exact bare DNS hostnames or IP addresses of trusted inference gateways. This requires NeMo Relay CLI 0.11.x.
-
-Remote HTTP model endpoints require `openai-completions`, `openai-responses`, or `anthropic-messages`. Other Pi model APIs, including `mistral-conversations`, require HTTPS or loopback HTTP because their requests bypass Relay's gateway. Fabric rejects unsupported remote HTTP APIs before session startup, including hosts listed in `insecure_http_model_hosts`.
-
-```python
-config.harness.settings["insecure_http_model_hosts"] = ["inference.internal", "10.0.0.10"]
-```
-
-Entries have no scheme, port, path, wildcard, brackets, or IPv6 zone identifier. DNS matching ignores case and a trailing dot. Each listed host may use custom ports and paths. NeMo Fabric writes explicit `[]` to revoke inherited trust and preserves omission when the setting is absent. System Relay configuration has higher priority and can enforce an empty list.
-
-Relay strips authorization, API-key, cookie, custom credential headers, and middleware-added credentials before forwarding remote HTTP model requests, including model credentials supplied to Pi. Relay rejects conflicting upstream authorization configuration. Prompts and responses remain unencrypted. HTTPS is the default; this opt-in does not authorize MCP or observability endpoints, caller-selected destinations, or remote HTTP WebSockets.
 
 ## Try the Terminal TUI
 
