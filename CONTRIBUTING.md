@@ -173,7 +173,15 @@ TypeScript declarations synchronized.
 ## Documentation Checklist
 
 If your change affects public behavior, adapters, examples, or workspace
-structure, update the corresponding documentation in the same branch.
+structure, update the corresponding documentation. When a change includes code
+and either the repository-root `README.md` or files under `docs/` outside
+`docs/reference/api/`, submit those documentation changes in a separate, linked
+PR. Stacked PRs are allowed; evaluate each PR against its declared base and
+coordinate merge timing so the documentation stays aligned with the
+implementation. Generated API references under `docs/reference/api/` may stay
+with code, as may adapter and example READMEs outside the paths above.
+
+CodeRabbit checks for mixed code and documentation changes and recommends splitting them into linked PRs. The check is advisory.
 
 Before opening a PR, check the following:
 
