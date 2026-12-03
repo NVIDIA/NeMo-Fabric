@@ -1,0 +1,129 @@
+---
+title: Pi SDK
+description: Invoke the embedded Pi session with normalized configuration and results.
+slug: /integrations/harness-integrations/pi-sdk
+---
+{/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 */}
+
+Start with [pi.mdx](./pi.mdx) for shared setup and an overview of both execution paths.
+
+NVIDIA NeMo Fabric's Pi SDK path executes requests through an embedded Pi SDK session in the adapter's Node.js process. It returns normalized results and reuses conversation history across ordered invocations.
+
+## Installation
+
+Complete the [shared installation](./pi.mdx#install-the-adapter). The SDK path requires no interface-specific packages.
+
+## Configure the Adapter
+
+Use the [shared configuration](./pi.mdx#shared-configuration) for the model, instructions, tools, skills, extensions, MCP servers, and NeMo Relay. The SDK session is the default execution path, so an SDK runtime needs no execution-path settings.
+
+### Pi Settings
+
+The descriptor uses closed schemas, so unknown settings are rejected.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `sdk.enabled` | `true` | Initialize the embedded SDK session. Set to `false`, with the terminal interface enabled, for a [terminal TUI runtime](./pi-tui.mdx); SDK invocation then fails with `pi_sdk_disabled`, while runtime management remains available. |
+| `interfaces.terminal` | Off | Offer Pi's terminal TUI instead of the SDK session. Refer to the [terminal TUI guide](./pi-tui.mdx). |
+| `extensions` | `[]` | Workspace-relative Pi extension files, loaded as trusted code. |
+| `relay_extension_path` | None | The NeMo Relay Pi extension; refer to [NeMo Relay](./pi.mdx#nemo-relay). |
+| `insecure_http_model_hosts` | Omitted | Hosts trusted for credential-free HTTP model forwarding; refer to [Credential-Free HTTP Model Gateways](./pi.mdx#credential-free-http-model-gateways). |
+
+## Lifecycle and Conversations
+
+Each NeMo Fabric runtime owns one in-memory Pi session in a persistent Node.js
+adapter process. Ordered invocations reuse that session and its conversation
+history until the runtime stops. Start a new runtime to change the model,
+skills, extensions, custom tools, or workspace.
+
+The session loads its settings, model catalog, and system prompt from the
+runtime's [agent directory](./pi.mdx#agent-directory-and-kept-state), as the
+`pi` CLI does, and gets its MCP servers and model key in memory. With
+`runtime.keep_state`, each runtime starts a new conversation and writes it to
+the agent's shared session store, where a later terminal TUI runtime can open
+it.
+
+## Invocation Usage
+
+Each invocation reads only new entries from Pi's raw session ledger, including
+retained failed attempts, compaction and branch summaries, nested tool usage,
+and auxiliary usage records. Automatic cache warming is disabled so background
+refresh calls cannot escape the invocation boundary. Session history and previous invocations are not
+counted again. Input totals include cache reads and cache writes; output totals
+already include reasoning tokens. Available breakdowns are returned through
+`nemo_fabric.detailed_token_usage.v1`.
+
+Missing or inconsistent usage leaves the complete counters unknown. Pi 1.0.3
+initializes unreported provider usage to zero, so an all-zero record also remains
+unknown. A failed or retried summary can omit attempt usage from the ledger;
+complete counters remain unknown in that case. Nonzero records can retain real
+zero input, output, or cache dimensions. Configured-rate SDK cost estimates are
+not published as provider-reported `cost_usd`.
+
+## Results and Relay
+
+With [NeMo Relay](./pi.mdx#nemo-relay) enabled, the result includes
+`relay_runtime` and `relay_artifacts` in `output`.
+
+The matching Relay Pi extension emits `turn_end` and closes the per-turn
+scope, but its local ATIF trajectory remains attached to Pi's session-level
+agent scope. Relay therefore finalizes that trajectory only after the Pi session
+closes. It is not included in the invocation's `relay_artifacts`. The adapter
+does not wait for local ATIF during invocation. It collects per-invocation
+artifacts such as ATOF and returns the result. After runtime shutdown, retrieve
+the finalized file directly from the ATIF output directory. For the
+[shared Relay configuration](./pi.mdx#nemo-relay) and the default filename template, it is written to
+`./artifacts/relay/<runtime_id>/trajectory-<session_id>.atif.json`. Invocation
+results do not prevent subsequent turns.
+
+Pi emits its startup `model_redirect` marks before NeMo Fabric registers an
+invocation, so they are not included in the per-invocation records from
+`invoke_stream()`.
+
+### Stream Relay Records
+
+Install the matching collector for the embedded streaming path:
+
+```bash
+pip install "nemo-fabric[streaming]"
+```
+
+Start the runtime with streaming enabled to consume live model-turn ATOF
+records for successful Relay redirects in one Pi invocation:
+
+```python
+from nemo_fabric import Fabric
+
+async with await Fabric().start_runtime(config, streaming=True) as runtime:
+    stream = runtime.invoke_stream(input="Review the latest patch")
+    async for record in stream:
+        print(record)
+    result = await stream.result()
+```
+
+The terminal `RunResult` remains separate from the ATOF records. Fully consume
+each stream, or call `await stream.aclose()` if iteration stops early, before
+starting another invocation. The same runtime can then alternate
+`invoke_stream()` and `invoke()` calls. The embedded collector serializes both
+methods behind one Pi invocation lease. Streaming capture begins at the first
+Pi `turn_start` and closes at `agent_settled`. If Relay output is interrupted or
+late, the collector waits for a bounded interval, then admits the next native
+invocation and uses Pi's cumulative turn count to discard ambiguous delayed
+records until a higher `turn_start` arrives. This can thin the ATOF stream but
+does not block later invocations. Increase `completion_wait_timeout` from its
+one-second default when Relay delivery can take longer. Use the default embedded
+collector for Pi streaming. The Pi extension does not attach NeMo Fabric
+request IDs, so
+`start_runtime(..., streaming=True, launch_collector=False)` cannot correlate
+its records through an externally managed collector.
+
+This Relay-backed path runs the adapter's ordinary `invoke` operation. It is
+independent of native OpenAI streaming, so the adapter descriptor's
+`capabilities.streaming` value remains `false`.
+
+## Health and Limitations
+
+Runtime health and `idle`/`busy` activity describe the SDK session; refer to
+[Health Checks](../../../sdk/health-checks.mdx). Read the
+[shared limitations](./pi.mdx#limitations-and-planned-work).

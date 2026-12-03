@@ -7,7 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 
 This package provides a Pi harness adapter for NVIDIA NeMo Fabric. It embeds the
 Pi SDK in the Node process of the adapter and maps one NeMo Fabric runtime to one
-in-memory Pi session.
+in-memory Pi session, or, with the terminal interface, offers Pi's own terminal
+UI on the runtime's configuration instead (see [Terminal TUI](#terminal-tui)).
 
 The adapter supports:
 
@@ -302,7 +303,7 @@ ATOF artifacts; Pi's startup marks are not included in `atof_records`.
 ## Agent Directory
 
 Each runtime writes Pi's own configuration files to a `pi-agent` directory,
-and its Pi session loads them from there. Where that directory lives depends on
+and its Pi SDK session, or each terminal UI, loads them from there. Where that directory lives depends on
 who else reads it:
 
 - **With the terminal interface:** `<artifact root>/.fabric/pi/runtimes/<runtime-id>/pi-agent`.
@@ -352,26 +353,26 @@ instead of `<artifact root>/.fabric/pi/runtimes/<runtime-id>`, so every runtime
 of the agent uses the same `pi-agent`, `pi-sessions`, and `interfaces`
 directories, as the Hermes adapter uses the state folder as its Hermes home:
 
-- **Conversations are kept, in one session store.** Terminal TUI
-  conversations in `pi-sessions` survive a new runtime of the agent, and the
-  SDK session writes its conversation there too. The SDK session and terminal
-  TUIs still use separate conversations by default: each runtime starts a new
-  SDK conversation, and each terminal TUI launch starts a new one. Because they
-  share one session store, a terminal TUI can open an SDK conversation, or an
-  earlier runtime's, explicitly with `--resume`, `/resume`, or
-  `--session <path|id>`.
+- **Conversations are kept, in one session store.** Conversations in
+  `pi-sessions` survive a new runtime of the agent, whether an SDK runtime or a
+  terminal TUI wrote them. An SDK runtime starts a new conversation, and so does
+  each terminal TUI launch. A terminal TUI can open an earlier conversation,
+  including one an SDK runtime of the agent wrote, explicitly with `--resume`,
+  `/resume`, or `--session <path|id>`.
 - **`--continue` opens the most recent conversation in `pi-sessions`.** That
-  can be the conversation a running SDK session, or another terminal TUI, is
-  still writing. Pi doesn't lock conversation files, so two writers on one
+  can be the conversation another terminal TUI is still writing. Pi doesn't lock conversation files, so two writers on one
   conversation interleave their entries. To choose a conversation, use
   `--resume` or `/resume`.
 - **Configuration is not.** Each start rewrites `settings.json` and
   `models.json` from FabricConfig, writes or removes `SYSTEM.md` and
   `mcp.json` to match it, and removes `APPEND_SYSTEM.md`, so changes made from
   Pi, such as `/settings`, don't survive a new runtime.
-- **Credentials Pi saved itself are kept.** `pi-agent/auth.json`, written by
-  `/login` or a key saved in the terminal UI, survives, as do Pi's own cache
-  files.
+- **Logins Pi saved itself are kept, except the configured provider's.**
+  `pi-agent/auth.json` is written by `/login` or a key saved in the terminal UI.
+  Pi's terminal UI prefers a login saved there to the key `models.json` names,
+  so each start removes the configured provider's login, and the runtime's key
+  applies. Logins for other providers survive, as do Pi's own cache files. A
+  file Pi can't parse is left as it is, because Pi ignores it too.
 - **Interfaces belong to the running runtime.** A runtime that ended without
   `stop`, for example because its host was killed, can leave its
   `interfaces/tui.json` attachment file and open terminal UIs behind. The next
@@ -389,12 +390,17 @@ them.
 
 ## Terminal TUI
 
-The adapter offers two execution paths:
+The adapter offers two execution paths, and a runtime runs one of them:
 
 - **SDK:** NeMo Fabric invocations run in the embedded Pi session and return
   normalized results.
 - **Terminal TUI:** a person runs Pi's own terminal UI on the runtime's
   configuration, in its own conversation by default.
+
+The SDK session and terminal UIs keep separate conversations, and NeMo Fabric's
+stream collector can't tell their Relay records apart, so the schema and startup
+refuse a runtime with both (`pi_execution_path_conflict`). Use separate runtimes
+when you need both paths.
 
 Unlike the Hermes adapter's terminal TUI, Pi's has no backend service to attach
 to: each terminal TUI is its own Pi process, so the interface takes no port.
@@ -405,10 +411,10 @@ the launcher, the `interfaces/tui.json` attachment file, and the
 [launcher contract in #579](https://github.com/NVIDIA/NeMo-Fabric/issues/579).
 Compatibility across releases is not guaranteed for these surfaces.
 
-### Native-Only Runtimes
+### Enable the Terminal TUI
 
-Set `harness.settings.sdk.enabled` to `false`, with the terminal interface
-enabled, for a runtime that only configures Pi for its terminal TUI:
+Set `harness.settings.sdk.enabled` to `false` and enable the terminal interface
+for a runtime that configures Pi for its terminal TUI:
 
 ```python
 config.harness.settings["sdk"] = {"enabled": False}
@@ -420,8 +426,11 @@ the selected model resolves, and publishes the launcher, but it creates no
 embedded session. Your application can still start, check, and stop it through
 the NeMo Fabric SDK. Invocation returns a failed `RunResult` with
 `pi_sdk_disabled`. Startup fails with `pi_no_execution_path` when neither path
-is enabled. With NeMo Relay telemetry enabled, the runtime still runs its Relay
-gateway, for terminal TUI turns.
+is enabled, and with `pi_execution_path_conflict` when both are. Startup checks
+the configured module tool definitions and paths without importing the modules;
+each terminal UI loads them in its own process, so a tool's setup runs once for
+each terminal UI. With NeMo Relay telemetry enabled, the runtime still runs its
+Relay gateway, for terminal TUI turns.
 
 The same config works on both paths: the terminal TUI reads everything else
 from the agent directory, the launcher, and the runtime's environment socket. A
@@ -435,8 +444,8 @@ delivers them through `invoke_stream()`.
 
 With `harness.settings.interfaces.terminal` present and `enabled` not `false`,
 the adapter writes an executable launcher to
-`<artifact root>/.fabric/pi/runtimes/<runtime-id>/interfaces/terminal`
-after the session starts. It opens Pi's own terminal UI on the runtime's agent
+`<artifact root>/.fabric/pi/runtimes/<runtime-id>/interfaces/terminal`, or the
+agent's state folder with `runtime.keep_state`, after the runtime starts. It opens Pi's own terminal UI on the runtime's agent
 directory. In an OpenShell sandbox, a person runs it with:
 
 ```bash
@@ -446,7 +455,7 @@ openshell sandbox exec -n SANDBOX --tty -- <launcher path>
 On a `noexec` mount, run it as `sh <launcher path>`.
 
 - The launcher runs the `pi` CLI from the Pi package the adapter uses, so the
-  terminal UI and the session run one Pi version; `pi` needn't be on `PATH`.
+  terminal UI runs the Pi version an SDK runtime uses; `pi` needn't be on `PATH`.
 - **The terminal UI gets the runtime's environment.** A terminal UI runs Pi
   itself, in a process a person starts, so it wouldn't otherwise see the
   runtime's `environment.env` or model key. The launcher holds paths and
@@ -474,20 +483,17 @@ On a `noexec` mount, run it as `sh <launcher path>`.
     while the runtime runs, and `stop` closes it before it closes terminal UIs,
     so no launch can fetch the environment after `stop` begins. Anyone who can
     run the launcher runs as the same user as the adapter host.
-- It turns off what the session also turns off: project files, ambient
+- It turns off what an SDK session also turns off: project files, ambient
   extensions, skills, prompt templates, themes, and context files such as
   `AGENTS.md`. It passes the configured extensions, skills, and tool policy as
   flags, and loads Fabric module tools through a generated extension.
-- By default, the terminal UI and the SDK session use **separate
-  conversations**. Each launch starts a new conversation, stored under
+- Each launch starts a new conversation, stored under
   `<runtime directory>/pi-sessions`; to continue a saved one, pass Pi's
   `--continue`, `--session <path|id>` or `--resume` to the launcher, or use
-  `/resume`. Without `runtime.keep_state`, the SDK session's conversation stays
-  in memory, outside that store. With it, the SDK session and terminal UIs
-  share `pi-sessions`, so a terminal UI can open an SDK conversation
-  explicitly, and `--continue` can open one that the SDK session is still
-  writing (see [Keep State Across Runtimes](#keep-state-across-runtimes)).
-- After the session starts, the adapter publishes an owner-only attachment
+  `/resume`. With `runtime.keep_state`, the store also holds conversations from
+  earlier runtimes of the agent, including SDK runtimes (see
+  [Keep State Across Runtimes](#keep-state-across-runtimes)).
+- After the runtime starts, the adapter publishes an owner-only attachment
   file, `interfaces/tui.json`. Like the Hermes adapter's, it carries
   `version`, `mode`, and `workspace`. Pi's has no backend port or token, so its
   `mode` is `launcher`, and it adds `launcher`, `runtime_id`, `agent_dir`,
@@ -537,25 +543,18 @@ On a `noexec` mount, run it as `sh <launcher path>`.
   Pi creates an empty `pi-agent/auth.json` when the terminal UI starts. Signing
   in with `/login`, or saving a key from the terminal UI, writes that credential
   there, readable only by its owner, and the agent directory stays after the
-  runtime stops; with `runtime.keep_state`, later runtimes of the agent use it.
-  Supply keys through the environment instead.
+  runtime stops; with `runtime.keep_state`, later runtimes of the agent use it,
+  except a login for the configured provider, which the next start removes.
+  Supply keys through the runtime's environment instead.
 - Changes made from the terminal UI, such as `/settings` or a model switch saved
-  as the default, write to the shared agent directory. The runtime's session
-  loaded the files at start and doesn't see them, and a new runtime writes its
+  as the default, write to the runtime's agent directory. Other open terminal
+  UIs loaded the files at start and don't see them, and a new runtime writes its
   own directory from FabricConfig, or rewrites the kept one.
 - Terminal UI turns produce no NeMo Fabric run results or usage. With NeMo
   Relay telemetry enabled, Relay captures them as described below, but they
   aren't in any invocation's `relay_artifacts`.
 - Open terminal UIs don't change the runtime's health, and their turns aren't
   observed, so a passing check reports activity as `unknown`.
-- **Don't combine streamed invocations with the terminal UI yet.** Terminal UI
-  turns go through the runtime's Relay gateway, which also feeds the
-  `nemo-fabric-stream` sink behind `invoke_stream()`. The collector doesn't yet
-  tell the SDK session's records from a terminal UI's, so after a terminal UI is
-  used, `invoke_stream()` output can lose records or include terminal UI
-  records. Startup writes a `Pi warning:` line when the SDK, the terminal
-  interface, and that sink are combined. Use `invoke()`, or a separate runtime,
-  for streamed invocations.
 
 ## Runtime Health
 

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # NVIDIA NeMo Fabric Pi Interface Examples
 
-Experimental: Pi's terminal TUI as a native interface of a NeMo Fabric runtime, with its conversations kept across runtimes by `runtime.keep_state`. See the [Pi adapter README](../../../adapters/typescript/pi/README.md#terminal-tui) for the interface itself.
+Experimental: Pi's terminal TUI as a native interface of a NeMo Fabric runtime, with its conversations kept across runtimes by `runtime.keep_state`. See the [Pi terminal TUI guide](../../../docs/integrations/harness/pi/pi-tui.mdx) for the interface itself.
 
 ## Set Up
 
@@ -27,7 +27,7 @@ export MODEL_API_KEY="YOUR_MODEL_API_KEY"
 
 ## Continue a Terminal Conversation in a New Runtime
 
-`pi_tui.py` starts a runtime with `interfaces.terminal` and `runtime.keep_state`, prints the launcher command, and stops the runtime when you press Enter:
+`pi_tui.py` starts a terminal TUI runtime (`sdk.enabled: false` and `interfaces.terminal`) with `runtime.keep_state`, prints the launcher command, and stops the runtime when you press Enter:
 
 ```bash
 .venv/bin/python -m examples.interfaces.pi.pi_tui
@@ -43,7 +43,7 @@ Every runtime of the agent uses the same Pi directory, `<artifacts>/.fabric/stat
 | Path | Kept across runtimes |
 | --- | --- |
 | `pi-sessions/` | Yes. Terminal conversations. |
-| `pi-agent/auth.json` | Yes. Credentials that Pi saved itself, for example after `/login`. |
+| `pi-agent/auth.json` | Yes, except a login for the configured provider, which each start removes so the runtime's key applies. Logins that Pi saved itself, for example after `/login`. |
 | `pi-agent/settings.json`, `models.json`, `mcp.json`, `SYSTEM.md` | No. Rewritten from `FabricConfig` at each start; changes made in Pi's `/settings` don't survive. |
 | `interfaces/` | No. The launcher, `tui.json` and `tui.clients` belong to the running runtime. A start removes the ones a runtime that ended without stop left behind, and closes its terminal UIs first. |
 
