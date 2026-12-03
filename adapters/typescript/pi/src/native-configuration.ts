@@ -17,7 +17,7 @@ import type { AgentConfig, AgentModelConfig, AgentToolDefinition, JsonObject } f
 import { LifecycleError, type AdapterStartInput } from "nemo-fabric-adapters-common";
 
 import { agentDirectory, keepsState, runtimeDirectory, sessionDirectory, writeAgentDirectory } from "./agent-directory.js";
-import { terminalEnabled } from "./settings.js";
+import { sdkEnabled, terminalEnabled } from "./settings.js";
 import { LAUNCHER_ENV_NAMES, mcpHeaderVariables, TERMINAL_ENV_NAMES } from "./terminal-environment.js";
 
 export interface PiNativeCustomTool {
@@ -643,9 +643,15 @@ function validateToolDefinition(name: string, value: unknown): ToolDefinition {
   return value as unknown as ToolDefinition;
 }
 
+/**
+ * Check the configured module tools and, unless `load` is false, load them by running each
+ * module's factory. Only the SDK session needs them loaded: Pi's terminal UIs load the modules
+ * in their own processes, so loading them here too would run each tool's setup twice.
+ */
 export async function resolveCustomTools(
   workspace: string,
   definitions: Record<string, AgentToolDefinition>,
+  options: { load?: boolean } = {},
 ): Promise<ToolDefinition[]> {
   const jiti = createJiti(import.meta.url, { interopDefault: false });
   const tools: ToolDefinition[] = [];
@@ -659,6 +665,8 @@ export async function resolveCustomTools(
       throw new LifecycleError("pi_tool_kind_unsupported", "Pi supports only module tool definitions");
     }
     const moduleReference = await resolveToolModule(workspace, definition.ref);
+    // Importing the module can run its setup as well as calling its factory.
+    if (options.load === false) continue;
     let loaded: unknown;
     try {
       loaded = await jiti.import(moduleReference.path);
@@ -878,7 +886,10 @@ export async function preparePiConfiguration(input: AdapterStartInput): Promise<
 
   const extensionPaths = await resolveExtensionPaths(workspace, harnessSettings(input.config).extensions);
   const skillPaths = await resolveSkillPaths(input.baseDir, input.config.skills?.paths ?? []);
-  const customTools = await resolveCustomTools(workspace, input.config.tools?.definitions ?? {});
+  // Without the SDK session, only Pi's terminal UIs run the tools, and they load them themselves.
+  const customTools = await resolveCustomTools(workspace, input.config.tools?.definitions ?? {}, {
+    load: sdkEnabled(input.config),
+  });
 
   // Resolve the selected model as an overlay on Pi's built-in catalog entry (if any): supplied
   // config fields override, omitted ones keep Pi's native value, and for an unknown (gateway)

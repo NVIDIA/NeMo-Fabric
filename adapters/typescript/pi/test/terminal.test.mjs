@@ -1972,3 +1972,68 @@ test("a native-only runtime warns that Fabric's invocation stream doesn't reach 
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+test("with keep_state, the terminal UI uses the runtime's key, not a login Pi saved for the provider", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-saved-login-")));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-saved-login-home-")));
+  const { server, requests, url } = await modelServer();
+  const state = join(workspace, "artifacts", ".fabric", "state", "nvidia.fabric.pi", "terminal-test");
+  const auth = join(state, "pi-agent", "auth.json");
+  let session;
+  try {
+    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-one", state));
+    await session.stop();
+    session = undefined;
+    // A terminal UI's /login saved a key for the configured provider, and one for another provider.
+    await writeFile(auth, `${JSON.stringify({
+      "fabric-test": { type: "api_key", key: "old-saved-key" },
+      other: { type: "api_key", key: "other-saved-key" },
+    })}\n`, { mode: 0o644 });
+
+    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-two", state));
+    const launcher = join(session.configuration.runtimeDir, "interfaces", "terminal");
+    const run = await launch(launcher, home, ["--print", "say hello"]).exited;
+    assert.equal(run.code, 0, run.stderr);
+    assert.equal(requests.at(-1).authorization, `Bearer ${RUNTIME_KEY}`);
+    // Only the configured provider's login is gone, and the file stays owner-only.
+    assert.deepEqual(JSON.parse(await readFile(auth, "utf8")), { other: { type: "api_key", key: "other-saved-key" } });
+    assert.equal((await stat(auth)).mode & 0o777, 0o600);
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a native-only runtime loads no module tool, so each tool sets up only in the terminal UI", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-native-only-tools-")));
+  const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-native-only-tools-home-")));
+  const { server, requests, url } = await modelServer();
+  const marker = join(workspace, "tool-setup.log");
+  let session;
+  try {
+    const input = await toolsInput(workspace, url, { sdk: { enabled: false }, interfaces: { terminal: {} } });
+    // Both importing the module and calling its factory record a setup.
+    await writeFile(join(workspace, "fabric-tool.mjs"), `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(marker)}, "import " + process.pid + "\\n");
+${TOOL_MODULE.replace("{ name, settings }) {", `{ name, settings }) {\n  appendFileSync(${JSON.stringify(marker)}, "factory " + process.pid + "\\n");`)}`);
+    session = await sessionFactory().create(input);
+    assert.equal(await exists(marker), false);
+
+    const launcher = join(session.configuration.runtimeDir, "interfaces", "terminal");
+    const run = await launch(launcher, home, ["--print", "say hello"]).exited;
+    assert.equal(run.code, 0, run.stderr);
+    assert.match(toolDescriptions(requests.at(-1)).fabric_tool, /"mode":"test"/);
+    const setups = (await readFile(marker, "utf8")).trim().split("\n");
+    assert.deepEqual(setups.map((line) => line.split(" ")[0]), ["import", "factory"]);
+    assert.notEqual(setups[0].split(" ")[1], String(process.pid));
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  }
+});
