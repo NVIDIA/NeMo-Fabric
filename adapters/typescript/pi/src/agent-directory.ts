@@ -12,9 +12,10 @@
 // directory is temporary and stop removes it.
 // With runtime.keep_state, every runtime of the agent uses the same directory, so
 // each start rewrites these files from FabricConfig and removes the ones it no
-// longer configures; files Pi writes itself, such as auth.json, stay.
+// longer configures; files Pi writes itself stay, except a login auth.json holds
+// for the configured provider, which the runtime's key replaces.
 
-import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import type { JsonObject } from "nemo-fabric-adapter-contract";
@@ -96,10 +97,35 @@ async function writePrivate(path: string, contents: string): Promise<void> {
   await chmod(path, 0o600);
 }
 
+/**
+ * Remove the login that Pi's auth.json saved for the configured provider, such as one a
+ * terminal UI's /login stored in a kept directory. Pi's terminal UI prefers a saved login to
+ * the key models.json names, so it would otherwise use another key than the SDK session,
+ * which never reads auth.json. Logins for other providers stay; a file Pi can't parse is
+ * left as it is, because Pi ignores it too.
+ */
+async function removeSavedLogin(directory: string, provider: string): Promise<void> {
+  const path = join(directory, "auth.json");
+  let saved: unknown;
+  try {
+    saved = JSON.parse((await readFile(path, "utf8")).replace(/^﻿/, ""));
+  } catch (error) {
+    if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (saved === null || typeof saved !== "object" || Array.isArray(saved) || !Object.hasOwn(saved, provider)) return;
+  const { [provider]: _removed, ...logins } = saved as Record<string, unknown>;
+  // Replace the file in one step, so a reader never sees it half-written.
+  const staging = `${path}.fabric-${process.pid}`;
+  await writePrivate(staging, `${JSON.stringify(logins, null, 2)}\n`);
+  await rename(staging, path);
+}
+
 /** Write Pi's configuration files for the runtime. */
 export async function writeAgentDirectory(configuration: PiNativeConfiguration): Promise<void> {
   const directory = configuration.agentDir;
   await mkdir(directory, { recursive: true, mode: 0o700 });
+  await removeSavedLogin(directory, configuration.provider);
   await writePrivate(join(directory, "settings.json"), `${JSON.stringify(piSettings(configuration), null, 2)}\n`);
   await writePrivate(join(directory, "models.json"), `${JSON.stringify(piModels(configuration), null, 2)}\n`);
   // A kept directory can hold an earlier runtime's optional files; this runtime doesn't inherit them.
