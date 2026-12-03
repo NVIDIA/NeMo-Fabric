@@ -3684,6 +3684,51 @@
                   "interfaces"
                 ]
               }
+            },
+            {
+              "if": {
+                "properties": {
+                  "interfaces": {
+                    "properties": {
+                      "terminal": {
+                        "not": {
+                          "properties": {
+                            "enabled": {
+                              "const": false
+                            }
+                          },
+                          "required": [
+                            "enabled"
+                          ]
+                        }
+                      }
+                    },
+                    "required": [
+                      "terminal"
+                    ]
+                  }
+                },
+                "required": [
+                  "interfaces"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "sdk": {
+                    "properties": {
+                      "enabled": {
+                        "const": false
+                      }
+                    },
+                    "required": [
+                      "enabled"
+                    ]
+                  }
+                },
+                "required": [
+                  "sdk"
+                ]
+              }
             }
           ],
           "properties": {
@@ -3720,7 +3765,7 @@
               "properties": {
                 "terminal": {
                   "additionalProperties": false,
-                  "description": "Experimental: Pi's terminal TUI, which runs in its own process and needs no port: the launcher interfaces/terminal in the runtime's Pi directory (<artifact root>/.fabric/pi/runtimes/<runtime-id>, or the agent's state folder with runtime.keep_state) opens it on the runtime's agent directory in a separate conversation. Writes interfaces/terminal and, once the runtime is ready, interfaces/tui.json. The configuration, the launcher, interfaces/tui.json and interfaces/tui.clients may change as the #579 launcher contract is adopted; compatibility is not guaranteed for these surfaces.",
+                  "description": "Experimental: Pi's terminal TUI, which runs in its own process and needs no port: the launcher interfaces/terminal in the runtime's Pi directory (<artifact root>/.fabric/pi/runtimes/<runtime-id>, or the agent's state folder with runtime.keep_state) opens it on the runtime's agent directory. Requires sdk.enabled false: a runtime runs either the embedded SDK session or terminal UIs. Writes interfaces/terminal and, once the runtime is ready, interfaces/tui.json. The configuration, the launcher, interfaces/tui.json and interfaces/tui.clients may change as the #579 launcher contract is adopted; compatibility is not guaranteed for these surfaces.",
                   "properties": {
                     "enabled": {
                       "default": true,
@@ -3744,7 +3789,7 @@
               "properties": {
                 "enabled": {
                   "default": true,
-                  "description": "Initialize the embedded SDK session during startup. Disable for native-only execution; SDK invocation then fails explicitly.",
+                  "description": "Initialize the embedded SDK session during startup. Disable for native-only execution, which the terminal interface requires; SDK invocation then fails explicitly.",
                   "type": "boolean"
                 }
               },
@@ -3792,7 +3837,7 @@
         "name": "nemo-fabric-adapters-pi",
         "version": "0.8.0"
       },
-      "sha256": "01e72ccce63d1a920f4649d1728159aa46c973714e3f21858b800aaa7e72d7f6",
+      "sha256": "284ece2aab39b82e05a909aa8d5f51c61effd7053ff62671c3161680c11990db",
       "source": "adapters/typescript/pi/pi.fabric-adapter.json"
     },
     "nvidia.fabric.qwen": {

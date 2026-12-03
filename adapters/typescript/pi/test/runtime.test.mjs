@@ -590,7 +590,7 @@ test("a native-only runtime answers invocation with pi_sdk_disabled without prom
   await runtime.stop();
 });
 
-test("a runtime with neither the SDK nor the terminal interface is refused before the session starts", async () => {
+test("a runtime with neither or both of the SDK and the terminal interface is refused before the session starts", async () => {
   let created = false;
   const runtime = new PiAdapterRuntime({
     async create() {
@@ -603,6 +603,12 @@ test("a runtime with neither the SDK nor the terminal interface is refused befor
     { sdk: { enabled: false }, interfaces: { terminal: { enabled: false } } },
   ]) {
     await assert.rejects(runtime.start(startInputWith(settings)), (error) => error.code === "pi_no_execution_path");
+  }
+  for (const settings of [
+    { interfaces: { terminal: {} } },
+    { sdk: { enabled: true }, interfaces: { terminal: { enabled: true } } },
+  ]) {
+    await assert.rejects(runtime.start(startInputWith(settings)), (error) => error.code === "pi_execution_path_conflict");
   }
   await assert.rejects(
     runtime.start(startInputWith({ sdk: { enabled: "false" }, interfaces: { terminal: {} } })),

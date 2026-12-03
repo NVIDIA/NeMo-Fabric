@@ -22,7 +22,6 @@ import {
   processIdentity,
   replaceIdentityLookupForTesting,
   supervisorExtension,
-  terminalStreamingWarnings,
   withTerminalInterface,
 } from "../dist/terminal.js";
 import { runtimeDirectory } from "../dist/agent-directory.js";
@@ -54,6 +53,8 @@ function fakeHandle(configuration) {
 }
 
 const RUNTIME_KEY = "runtime-key-never-written";
+/** Settings that offer the terminal interface, which a runtime runs without the SDK session. */
+const TERMINAL = { sdk: { enabled: false }, interfaces: { terminal: {} } };
 const TERMINAL_KEY = "terminal-key-from-launcher-environment";
 const SYSTEM_PROMPT = "You are the NeMo Fabric terminal test agent.";
 
@@ -156,7 +157,7 @@ async function filesUnder(directory) {
 test("terminalEnabled follows interfaces.terminal and its enabled switch", () => {
   assert.equal(terminalEnabled({}), false);
   assert.equal(terminalEnabled({ harness: { settings: { interfaces: {} } } }), false);
-  assert.equal(terminalEnabled({ harness: { settings: { interfaces: { terminal: {} } } } }), true);
+  assert.equal(terminalEnabled({ harness: { settings: TERMINAL } }), true);
   assert.equal(terminalEnabled({ harness: { settings: { interfaces: { terminal: { enabled: false } } } } }), false);
   assert.throws(() => terminalEnabled({ harness: { settings: { interfaces: { terminal: true } } } }), /schema/);
 });
@@ -227,22 +228,23 @@ test("the terminal factory passes a session through unchanged without interfaces
 
 test("the terminal factory stops the session when it can't write the terminal interface", async () => {
   const handle = fakeHandle(undefined);
-  const factory = withTerminalInterface({ create: async () => handle });
+  const factory = withTerminalInterface({ create: async () => assert.fail("the SDK factory ran") },
+    { create: async () => handle });
   await assert.rejects(
-    factory.create(startInput("/nonexistent", "http://127.0.0.1:9/v1", { interfaces: { terminal: {} } })),
+    factory.create(startInput("/nonexistent", "http://127.0.0.1:9/v1", TERMINAL)),
     (error) => error.code === "pi_terminal_unavailable",
   );
   assert.equal(handle.stopped, true);
 });
 
-test("the SDK session runs on the agent directory's files and ignores interfaces.terminal", { skip, timeout: 60_000 }, async () => {
+test("the SDK session runs on the agent directory's files", { skip, timeout: 60_000 }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-sdk-")));
   const { server, requests, url } = await modelServer();
-  const directory = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal");
+  const directory = join(workspace, "artifacts", ".fabric", "state", "nvidia.fabric.pi", "terminal-test");
   let session;
   try {
-    session = await new PiSdkSessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
-    // The terminal interface is the wrapper's; the session only writes Pi's own files.
+    session = await new PiSdkSessionFactory().create(keptInput(workspace, url, undefined, "rt-sdk", directory));
+    // The session only writes Pi's own files.
     assert.equal(await exists(join(directory, "interfaces")), false);
     assert.deepEqual((await readdir(join(directory, "pi-agent"))).sort(), ["SYSTEM.md", "models.json", "settings.json"]);
     assert.equal(session.configuration.agentDir, join(directory, "pi-agent"));
@@ -301,7 +303,7 @@ test("the launcher opens Pi on the runtime's model, key variable and system prom
   const descriptor = join(directory, "interfaces", "tui.json");
   let session;
   try {
-    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
     // The attachment file is owner-only and versioned, with Pi's own launcher mode.
     assert.equal((await stat(descriptor)).mode & 0o777, 0o600);
     const { env_socket: socket, ...published } = JSON.parse(await readFile(descriptor, "utf8"));
@@ -370,7 +372,7 @@ test("stopping the runtime closes an open terminal UI before the session stops",
   let session;
   let terminal;
   try {
-    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
     // RPC mode keeps Pi running without a TTY while its stdin stays open, as a terminal UI would.
     terminal = launch(join(directory, "interfaces", "terminal"), home, ["--mode", "rpc"], { stdin: "pipe" });
     const deadline = Date.now() + 20_000;
@@ -593,7 +595,7 @@ test("the terminal interface refuses a model key named like a variable the launc
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-key-reserved-")));
   try {
     for (const name of ["PI_OFFLINE", "TERM"]) {
-      const input = startInput(workspace, "http://127.0.0.1:9/v1", { interfaces: { terminal: {} } });
+      const input = startInput(workspace, "http://127.0.0.1:9/v1", TERMINAL);
       input.config.models.default.api_key_env = name;
       input.runtimeContext.environment.env[name] = RUNTIME_KEY;
       await assert.rejects(sessionFactory().create(input), { code: "pi_api_key_env_invalid" }, name);
@@ -722,7 +724,7 @@ test("the launch helper refuses another runtime's tui.json", { timeout: 30_000 }
 test("the terminal interface refuses MCP headers that reference variables it sets", { skip }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-header-reserved-")));
   try {
-    const input = startInput(workspace, "http://127.0.0.1:9/v1", { interfaces: { terminal: {} } });
+    const input = startInput(workspace, "http://127.0.0.1:9/v1", TERMINAL);
     input.config.mcp = { servers: { remote: { transport: "streamable-http", url: "https://mcp.example.com/mcp",
       custom_headers: { Authorization: "Bearer ${TERM}" } } } };
     input.runtimeContext.environment.env.TERM = "runtime-value";
@@ -742,7 +744,7 @@ test("stop keeps, and doesn't signal, a live terminal UI whose registration can'
   let session;
   let terminal;
   try {
-    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
     terminal = await fakeTerminal(clients, { ignoreSigterm: false, recordStart: true });
     // Suspended, so its registration stays unreadable.
     process.kill(terminal.child.pid, "SIGSTOP");
@@ -800,7 +802,7 @@ test("stop doesn't signal a stale terminal UI it can't verify, keeps it for a re
   let session;
   let terminal;
   try {
-    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
     // A registration without an identity, as an older supervisor would write.
     terminal = await fakeTerminal(clients, { ignoreSigterm: false });
     process.kill(terminal.child.pid, "SIGSTOP");
@@ -835,7 +837,7 @@ test("stop keeps, and doesn't signal, a terminal UI whose identity is of another
   let session;
   let terminal;
   try {
-    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
     // Recorded from ps where the runtime reads /proc, or the other way round: not comparable.
     terminal = await fakeTerminal(clients, { ignoreSigterm: false, identity: OTHER_KIND_IDENTITY });
     await assert.rejects(session.stop(), { code: "pi_interface_cleanup_incomplete" });
@@ -864,7 +866,7 @@ test("stop reports both failures when tui.json can't be removed and terminal UIs
   const clients = join(interfaces, "tui.clients");
   let session;
   try {
-    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
     // tui.json can't be removed (a non-empty directory stands in its place)...
     await rm(join(interfaces, "tui.json"));
     await mkdir(join(interfaces, "tui.json"));
@@ -895,7 +897,7 @@ test("stop signals a terminal UI whose heartbeat writes fail, by its intact regi
   let session;
   let child;
   try {
-    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
     // The runtime's real supervisor extension, in a stand-in Pi host.
     const extension = join(workspace, "fabric-terminal.mjs");
     await writeFile(extension, await readFile(join(interfaces, "fabric-terminal.ts"), "utf8"));
@@ -937,7 +939,7 @@ test("stop signals a terminal UI whose heartbeats write partially and fail", { s
   let session;
   let child;
   try {
-    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
     const extension = join(workspace, "fabric-terminal.mjs");
     await writeFile(extension, await readFile(join(interfaces, "fabric-terminal.ts"), "utf8"));
     // After the first registration, every write puts a few bytes on disk, then fails (as on a
@@ -994,7 +996,7 @@ test("stop keeps a terminal UI whose identity can't be read just before SIGKILL"
   let terminal;
   let restore;
   try {
-    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
     // Ignores SIGTERM, so stop escalates to SIGKILL after the grace period.
     terminal = await fakeTerminal(clients, { ignoreSigterm: true, recordStart: true });
     // The scan and the SIGTERM verify it; the lookup before SIGKILL fails.
@@ -1028,7 +1030,7 @@ test("stop keeps a terminal UI that a denied signal leaves running", { skip, tim
   let session;
   let terminal;
   try {
-    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
     terminal = await fakeTerminal(clients, { ignoreSigterm: false, recordStart: true });
     const target = terminal.child.pid;
     // Every real signal to the terminal UI, group or process, is denied, as for a process
@@ -1062,7 +1064,7 @@ test("stop doesn't signal a freshly registered PID whose identity doesn't match"
   let session;
   let terminal;
   try {
-    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
     // As when a terminal UI died without removing its registration and another process
     // took its PID: the heartbeat is current, but the recorded identity is someone else's.
     terminal = await fakeTerminal(clients, { ignoreSigterm: false, identity: SAME_KIND_OTHER_IDENTITY });
@@ -1088,7 +1090,7 @@ test("stop closes a suspended terminal UI whose heartbeat went stale", { skip, t
   let session;
   let terminal;
   try {
-    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
     terminal = await fakeTerminal(clients, { ignoreSigterm: false, recordStart: true });
     // Suspended, as with Ctrl+Z: no heartbeat for longer than the stale limit.
     process.kill(terminal.child.pid, "SIGSTOP");
@@ -1117,7 +1119,7 @@ test("stop sends SIGTERM to open terminal UIs at once", { skip, timeout: 60_000 
   let session;
   let terminal;
   try {
-    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
     terminal = await fakeTerminal(clients, { ignoreSigterm: false, recordStart: true });
 
     const started = Date.now();
@@ -1143,7 +1145,7 @@ test("stop kills an open terminal UI's process group five seconds after SIGTERM"
   let session;
   let terminal;
   try {
-    session = await sessionFactory().create(startInput(workspace, url, { interfaces: { terminal: {} } }));
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
     terminal = await fakeTerminal(clients, { ignoreSigterm: true, recordStart: true });
     assert.ok(running(terminal.tool));
 
@@ -1303,14 +1305,17 @@ function toolDescriptions(request) {
   return Object.fromEntries((request.body.tools ?? []).map((tool) => [tool.function.name, tool.function.description]));
 }
 
-test("the terminal UI gets the SDK session's module tools and MCP servers", { skip, timeout: 90_000 }, async () => {
+test("the terminal UI gets the module tools and MCP servers an SDK session gets", { skip, timeout: 90_000 }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-tools-")));
   const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-tools-home-")));
   const { server, requests, url } = await modelServer();
   let session;
   try {
-    session = await sessionFactory().create(await toolsInput(workspace, url, { interfaces: { terminal: {} } }));
+    // An SDK runtime and a terminal runtime from the same FabricConfig tools and MCP servers.
+    session = await sessionFactory().create(await toolsInput(workspace, url));
     await session.prompt("hello");
+    await session.stop();
+    session = await sessionFactory().create(await toolsInput(workspace, url, TERMINAL));
     const sdkTools = toolDescriptions(requests[0]);
     assert.match(sdkTools.fabric_tool, /"mode":"test"/);
     assert.match(sdkTools.fabric_tool, /"__proto__":\{"own":true\}/);
@@ -1543,10 +1548,10 @@ test("keep_state retirement removes a killed runtime's environment socket direct
   let first;
   let second;
   try {
-    first = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-one", state));
+    first = await sessionFactory().create(keptInput(workspace, url, TERMINAL, "rt-one", state));
     const socket = JSON.parse(await readFile(join(state, "interfaces", "tui.json"), "utf8")).env_socket;
     // The first runtime's host is killed: no stop. The next start retires what it left.
-    second = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-two", state));
+    second = await sessionFactory().create(keptInput(workspace, url, TERMINAL, "rt-two", state));
     assert.equal(await exists(dirname(socket)), false);
     const current = JSON.parse(await readFile(join(state, "interfaces", "tui.json"), "utf8")).env_socket;
     assert.notEqual(current, socket);
@@ -1561,20 +1566,17 @@ test("keep_state retirement removes a killed runtime's environment socket direct
   }
 });
 
-test("the terminal interface warns that streamed SDK invocations share Relay's stream sink", () => {
-  const sinks = (names) => ({
-    pluginConfig: {
-      version: 1,
-      components: [{ kind: "observability", enabled: true, config: { atof: { enabled: true,
-        sinks: names.map((name) => ({ type: "stream", name })) } } }],
-    },
-  });
-  const [warning] = terminalStreamingWarnings(true, sinks(["nemo-fabric-stream"]));
-  assert.match(warning, /invoke_stream\(\)/);
-  // Without the SDK there is no invoke_stream(); native-only startup has its own warning.
-  assert.deepEqual(terminalStreamingWarnings(false, sinks(["nemo-fabric-stream"])), []);
-  assert.deepEqual(terminalStreamingWarnings(true, sinks(["own-sink"])), []);
-  assert.deepEqual(terminalStreamingWarnings(true, undefined), []);
+test("a runtime refuses the SDK session and the terminal interface together, before writing anything", { skip }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-both-paths-")));
+  try {
+    for (const settings of [{ interfaces: { terminal: {} } }, { sdk: { enabled: true }, interfaces: { terminal: {} } }]) {
+      await assert.rejects(sessionFactory().create(startInput(workspace, "http://127.0.0.1:9/v1", settings)),
+        (error) => error.code === "pi_execution_path_conflict");
+    }
+    assert.equal(await exists(join(workspace, "artifacts")), false);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
 });
 
 test("the launcher clears Relay variables inherited from the person's shell", () => {
@@ -1599,7 +1601,7 @@ test("an empty artifact root resolves to <base_dir>/artifacts, as for Hermes", (
 test("the terminal interface refuses a base_url with credentials", { skip }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-url-credentials-")));
   try {
-    const input = startInput(workspace, "http://user:secret@127.0.0.1:9/v1", { interfaces: { terminal: {} } });
+    const input = startInput(workspace, "http://user:secret@127.0.0.1:9/v1", TERMINAL);
     await assert.rejects(sessionFactory().create(input), { code: "pi_base_url_credentials_unsupported" });
     assert.equal(await exists(join(workspace, "artifacts")), false);
   } finally {
@@ -1610,7 +1612,7 @@ test("the terminal interface refuses a base_url with credentials", { skip }, asy
 test("the terminal interface refuses a malformed base_url before writing anything", { skip }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-url-invalid-")));
   try {
-    const input = startInput(workspace, "http://user:secret@localhost:99999/v1", { interfaces: { terminal: {} } });
+    const input = startInput(workspace, "http://user:secret@localhost:99999/v1", TERMINAL);
     await assert.rejects(sessionFactory().create(input), { code: "pi_base_url_invalid" });
     assert.equal(await exists(join(workspace, "artifacts")), false);
   } finally {
@@ -1717,7 +1719,7 @@ test("a heartbeat that fails to write leaves the registration's identity whole",
 test("the terminal interface refuses a model key variable Pi can't reference", { skip }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-key-name-")));
   try {
-    const input = startInput(workspace, "http://127.0.0.1:9/v1", { interfaces: { terminal: {} } });
+    const input = startInput(workspace, "http://127.0.0.1:9/v1", TERMINAL);
     input.config.models.default.api_key_env = "TEST-API-KEY";
     input.runtimeContext.environment.env["TEST-API-KEY"] = RUNTIME_KEY;
     await assert.rejects(sessionFactory().create(input), { code: "pi_api_key_env_invalid" });
@@ -1782,7 +1784,7 @@ test("with keep_state, a terminal conversation from one runtime continues in the
   const launcher = join(state, "interfaces", "terminal");
   let session;
   try {
-    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-one", state));
+    session = await sessionFactory().create(keptInput(workspace, url, TERMINAL, "rt-one", state));
     // The whole Pi directory is the state folder, where NemoClaw looks for a kept agent's interfaces.
     const { env_socket: socket, ...published } = JSON.parse(await readFile(join(state, "interfaces", "tui.json"), "utf8"));
     assert.deepEqual(published, {
@@ -1801,7 +1803,7 @@ test("with keep_state, a terminal conversation from one runtime continues in the
     session = undefined;
     assert.equal(await exists(join(workspace, "artifacts", ".fabric", "pi", "runtimes")), false);
 
-    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-two", state));
+    session = await sessionFactory().create(keptInput(workspace, url, TERMINAL, "rt-two", state));
     const second = await launch(launcher, home, ["--continue", "--print", "which word?"]).exited;
     assert.equal(second.code, 0, second.stderr);
     assert.equal(requests.length, 2);
@@ -1824,7 +1826,7 @@ test("with keep_state, a start replaces what an earlier runtime left but keeps P
   const state = join(workspace, "artifacts", ".fabric", "state", "nvidia.fabric.pi", "terminal-test");
   let session;
   try {
-    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-one", state));
+    session = await sessionFactory().create(keptInput(workspace, url, TERMINAL, "rt-one", state));
     // The runtime ends without stop, as when its host is killed; Pi saved a login of its own.
     session = undefined;
     await writeFile(join(state, "pi-agent", "auth.json"), "{\"other\":{\"type\":\"api_key\",\"key\":\"saved\"}}\n", { mode: 0o600 });
@@ -1866,7 +1868,7 @@ test("with keep_state, the next start closes a terminal UI left open by a killed
   let session;
   let terminal;
   try {
-    await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-one", state));
+    await sessionFactory().create(keptInput(workspace, url, TERMINAL, "rt-one", state));
     // rt-one's host is gone without stop; its terminal UI keeps running.
     terminal = launch(join(state, "interfaces", "terminal"), home, ["--mode", "rpc"], { stdin: "pipe" });
     const deadline = Date.now() + 20_000;
@@ -1875,7 +1877,7 @@ test("with keep_state, the next start closes a terminal UI left open by a killed
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
 
-    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-two", state));
+    session = await sessionFactory().create(keptInput(workspace, url, TERMINAL, "rt-two", state));
     // The new runtime started only after the old terminal UI stopped writing to the state folder.
     assert.notEqual(terminal.child.exitCode ?? terminal.child.signalCode, null, "rt-one's terminal UI still runs");
     assert.equal(JSON.parse(await readFile(join(state, "interfaces", "tui.json"), "utf8")).runtime_id, "rt-two");
@@ -1896,12 +1898,13 @@ test("with keep_state, the SDK session's conversation is kept where the terminal
   const state = join(workspace, "artifacts", ".fabric", "state", "nvidia.fabric.pi", "terminal-test");
   let session;
   try {
-    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-one", state));
+    // An SDK runtime, then a terminal runtime, of one agent.
+    session = await sessionFactory().create(keptInput(workspace, url, undefined, "rt-one", state));
     assert.equal((await session.prompt("invoked through the SDK")).text, "terminal-answer");
     await session.stop();
     session = undefined;
 
-    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-two", state));
+    session = await sessionFactory().create(keptInput(workspace, url, TERMINAL, "rt-two", state));
     const run = await launch(join(state, "interfaces", "terminal"), home, ["--continue", "--print", "and now?"]).exited;
     assert.equal(run.code, 0, run.stderr);
     assert.ok(userTexts(requests.at(-1)).some((text) => text.includes("invoked through the SDK")));
@@ -1981,7 +1984,7 @@ test("with keep_state, the terminal UI uses the runtime's key, not a login Pi sa
   const auth = join(state, "pi-agent", "auth.json");
   let session;
   try {
-    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-one", state));
+    session = await sessionFactory().create(keptInput(workspace, url, TERMINAL, "rt-one", state));
     await session.stop();
     session = undefined;
     // A terminal UI's /login saved a key for the configured provider, and one for another provider.
@@ -1990,7 +1993,7 @@ test("with keep_state, the terminal UI uses the runtime's key, not a login Pi sa
       other: { type: "api_key", key: "other-saved-key" },
     })}\n`, { mode: 0o644 });
 
-    session = await sessionFactory().create(keptInput(workspace, url, { interfaces: { terminal: {} } }, "rt-two", state));
+    session = await sessionFactory().create(keptInput(workspace, url, TERMINAL, "rt-two", state));
     const launcher = join(session.configuration.runtimeDir, "interfaces", "terminal");
     const run = await launch(launcher, home, ["--print", "say hello"]).exited;
     assert.equal(run.code, 0, run.stderr);

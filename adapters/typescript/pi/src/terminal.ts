@@ -27,11 +27,10 @@ import { LifecycleError, type AdapterStartInput } from "nemo-fabric-adapters-com
 
 import { agentDirectory, keepsState, runtimeDirectory } from "./agent-directory.js";
 import type { PiNativeConfiguration, PiNativeCustomTool } from "./native-configuration.js";
-import { FABRIC_STREAM_SINK, PiNativeOnlySessionFactory } from "./native-only.js";
-import { atofStreamSinkNames } from "./relay-config.js";
+import { PiNativeOnlySessionFactory } from "./native-only.js";
 import { RELAY_ENV_NAMES, type PiRelayRuntime } from "./relay.js";
 import type { PiPromptOutcome, PiSessionFactory, PiSessionHandle } from "./runtime.js";
-import { sdkEnabled, terminalEnabled } from "./settings.js";
+import { executionPaths, terminalEnabled } from "./settings.js";
 import { PiTerminalEnvironmentServer, removeSocketDirectory, terminalEnvironment } from "./terminal-environment.js";
 
 export { terminalEnabled };
@@ -731,25 +730,6 @@ async function signal(terminals: readonly RegisteredTerminal[], name: NodeJS.Sig
   return unreadable;
 }
 
-/**
- * Terminal UIs send their Relay records through the runtime's gateway, which also feeds
- * the ATOF sink that `start_runtime(..., streaming=True)` adds for `invoke_stream()`.
- * The collector doesn't tell the SDK session's records from a terminal UI's, so with
- * the SDK enabled a warning says that streamed invocations can lose or mix records once
- * a terminal UI is used.
- */
-export function terminalStreamingWarnings(sdk: boolean, relay: PiRelayRuntime | undefined): string[] {
-  if (!sdk || relay?.pluginConfig === undefined
-    || !atofStreamSinkNames(relay.pluginConfig).includes(FABRIC_STREAM_SINK)) {
-    return [];
-  }
-  return [
-    `terminal UI turns reach the Relay ATOF sink ${FABRIC_STREAM_SINK} (start_runtime(..., streaming=True)), ` +
-    "so invoke_stream() output can lose records or include terminal UI records once a terminal UI is used; " +
-    "use invoke() or a separate runtime for streamed invocations",
-  ];
-}
-
 /** Withdraws the terminal interface before the embedded session stops. */
 export class PiTerminalSessionHandle implements PiSessionHandle {
   private readonly inner: PiSessionHandle;
@@ -839,11 +819,11 @@ async function removeTerminalMcpConfiguration(configuration: PiNativeConfigurati
 
 /**
  * Add Pi's terminal interface to a runtime, as the runtime composes other native
- * processes beside the SDK session (Hermes's InterfaceChildren, Pi's Relay
- * gateway). Without interfaces.terminal, the SDK factory starts the runtime.
- * With it, the SDK factory starts the runtime, or the native-only factory does
- * when sdk.enabled is false; this then writes the launcher and descriptor from
- * the runtime's configuration, and withdraws them before the runtime stops.
+ * processes (Hermes's InterfaceChildren, Pi's Relay gateway). Without
+ * interfaces.terminal, the SDK factory starts the runtime. With it, the native-only
+ * factory does, since a runtime with the terminal interface runs no SDK session;
+ * this then writes the launcher and descriptor from the runtime's configuration,
+ * and withdraws them before the runtime stops.
  */
 export function withTerminalInterface(
   sdk: PiSessionFactory,
@@ -862,8 +842,8 @@ class PiTerminalInterface implements PiSessionFactory {
   }
 
   async create(input: AdapterStartInput): Promise<PiSessionHandle> {
-    // Malformed settings fail here, before the session starts.
-    const terminal = terminalEnabled(input.config);
+    // Malformed settings, and a runtime with both execution paths, fail here, before the session starts.
+    const { terminal } = executionPaths(input.config);
     // An earlier runtime of the agent may have ended without stop, with or without this interface.
     if (keepsState(input)) await retireStaleTerminal(runtimeDirectory(input));
     if (!terminal) {
@@ -871,7 +851,7 @@ class PiTerminalInterface implements PiSessionFactory {
     }
     let handle: PiSessionHandle;
     try {
-      handle = await (sdkEnabled(input.config) ? this.sdk : this.nativeOnly).create(input);
+      handle = await this.nativeOnly.create(input);
     } catch (error) {
       // A start that fails after writing Pi's files mustn't leave mcp.json, which can hold
       // literal MCP stdio env values, in the kept runtime directory.
@@ -897,11 +877,6 @@ class PiTerminalInterface implements PiSessionFactory {
         throw new LifecycleError("pi_terminal_unavailable", "Pi's terminal interface files could not be written", {
           metadata: { cause: error instanceof Error ? error.message : String(error) },
         });
-      }
-      for (const warning of [
-        ...terminalStreamingWarnings(sdkEnabled(input.config), handle.relay),
-      ]) {
-        process.stderr.write(`Pi warning: ${warning}\n`);
       }
       return new PiTerminalSessionHandle(handle, interfaceHandle);
     } catch (error) {

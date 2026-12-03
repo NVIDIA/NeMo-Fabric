@@ -72,7 +72,7 @@
               }
             },
             "additionalProperties": false,
-            "description": "Experimental: Pi's terminal TUI, which runs in its own process and needs no port: the launcher interfaces/terminal in the runtime's Pi directory (<artifact root>/.fabric/pi/runtimes/<runtime-id>, or the agent's state folder with runtime.keep_state) opens it on the runtime's agent directory in a separate conversation. Writes interfaces/terminal and, once the runtime is ready, interfaces/tui.json. The configuration, the launcher, interfaces/tui.json and interfaces/tui.clients may change as the #579 launcher contract is adopted; compatibility is not guaranteed for these surfaces."
+            "description": "Experimental: Pi's terminal TUI, which runs in its own process and needs no port: the launcher interfaces/terminal in the runtime's Pi directory (<artifact root>/.fabric/pi/runtimes/<runtime-id>, or the agent's state folder with runtime.keep_state) opens it on the runtime's agent directory. Requires sdk.enabled false: a runtime runs either the embedded SDK session or terminal UIs. Writes interfaces/terminal and, once the runtime is ready, interfaces/tui.json. The configuration, the launcher, interfaces/tui.json and interfaces/tui.clients may change as the #579 launcher contract is adopted; compatibility is not guaranteed for these surfaces."
           }
         },
         "additionalProperties": false,
@@ -84,7 +84,7 @@
           "enabled": {
             "type": "boolean",
             "default": true,
-            "description": "Initialize the embedded SDK session during startup. Disable for native-only execution; SDK invocation then fails explicitly."
+            "description": "Initialize the embedded SDK session during startup. Disable for native-only execution, which the terminal interface requires; SDK invocation then fails explicitly."
           }
         },
         "additionalProperties": false,
@@ -106,6 +106,21 @@
               "properties": {"terminal": {"properties": {"enabled": {"const": true}}}}
             }
           }
+        }
+      },
+      {
+        "if": {
+          "required": ["interfaces"],
+          "properties": {
+            "interfaces": {
+              "required": ["terminal"],
+              "properties": {"terminal": {"not": {"required": ["enabled"], "properties": {"enabled": {"const": false}}}}}
+            }
+          }
+        },
+        "then": {
+          "required": ["sdk"],
+          "properties": {"sdk": {"required": ["enabled"], "properties": {"enabled": {"const": false}}}}
         }
       }
     ]

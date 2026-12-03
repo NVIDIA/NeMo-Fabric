@@ -296,7 +296,6 @@ def config_with_settings(settings: dict[str, object]) -> FabricConfig:
 @pytest.mark.parametrize(
     "settings",
     [
-        pytest.param({"interfaces": {"terminal": {}}}, id="terminal-and-sdk"),
         pytest.param(
             {"sdk": {"enabled": False}, "interfaces": {"terminal": {}}},
             id="terminal-only",
@@ -322,8 +321,16 @@ def test_pi_descriptor_plans_execution_paths(settings: dict[str, object]):
             {"sdk": {"enabled": False}, "interfaces": {"terminal": {"enabled": False}}},
             id="disabled-terminal-is-not-execution",
         ),
+        pytest.param({"interfaces": {"terminal": {}}}, id="terminal-with-default-sdk"),
+        pytest.param(
+            {"sdk": {"enabled": True}, "interfaces": {"terminal": {"enabled": True}}},
+            id="terminal-with-sdk",
+        ),
         pytest.param({"sdk": {"enabled": "false"}}, id="sdk-not-boolean"),
-        pytest.param({"interfaces": {"terminal": {"port": 9119}}}, id="terminal-takes-no-port"),
+        pytest.param(
+            {"sdk": {"enabled": False}, "interfaces": {"terminal": {"port": 9119}}},
+            id="terminal-takes-no-port",
+        ),
         pytest.param({"interfaces": {"dashboard": {}}}, id="unsupported-interface"),
     ],
 )

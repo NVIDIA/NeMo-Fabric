@@ -59,7 +59,8 @@ def build_config(args: argparse.Namespace, output: Path) -> FabricConfig:
             "harness": {
                 "adapter_id": "nvidia.fabric.pi",
                 "settings": {
-                    "sdk": {"enabled": args.sdk},
+                    # A runtime that offers the terminal interface runs no SDK session.
+                    "sdk": {"enabled": False},
                     "interfaces": {"terminal": {}},
                 },
             },
@@ -185,9 +186,6 @@ def main() -> None:
         type=int,
         default=32768,
         help="With --api: the model's context window",
-    )
-    parser.add_argument(
-        "--sdk", action="store_true", help="Also start the embedded SDK session"
     )
     parser.add_argument(
         "--no-keep-state",

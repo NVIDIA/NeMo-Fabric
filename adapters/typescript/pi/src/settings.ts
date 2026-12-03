@@ -34,11 +34,21 @@ export function terminalEnabled(config: AgentConfig): boolean {
   return switchedOn((interfaces as Record<string, unknown>).terminal, false);
 }
 
-/** The enabled execution paths; refuses a runtime with neither. */
+/**
+ * The enabled execution path; refuses a runtime with neither or both. The SDK session and
+ * Pi's terminal UIs keep separate conversations, and Fabric's stream collector can't tell
+ * their Relay records apart, so a runtime runs one of them.
+ */
 export function executionPaths(config: AgentConfig): { sdk: boolean; terminal: boolean } {
   const paths = { sdk: sdkEnabled(config), terminal: terminalEnabled(config) };
   if (!paths.sdk && !paths.terminal) {
     throw new LifecycleError("pi_no_execution_path", "Enable the Pi SDK or the terminal interface");
+  }
+  if (paths.sdk && paths.terminal) {
+    throw new LifecycleError(
+      "pi_execution_path_conflict",
+      "A Pi runtime runs the SDK session or the terminal interface, not both; set sdk.enabled to false to offer the terminal interface",
+    );
   }
   return paths;
 }
