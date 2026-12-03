@@ -96,3 +96,5 @@ Planned areas of development include:
 - **Usage, cost, and comparison:** Standardize model-usage accounting, add transparent cost estimates, and enable meaningful comparisons across task attempts.
 - **Broader agent coverage:** Expand supported agents and evaluation workflows, including NOOA Atom and Goose.
 - **Simpler integration and setup:** Improve onboarding, configuration validation, and adapter environment setup.
+
+Temporary docs-split check fixture: this draft PR combines documentation and a test file to demonstrate the warning. Do not merge it.
