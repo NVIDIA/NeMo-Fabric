@@ -87,10 +87,15 @@ Use the [Pi extension](https://github.com/NVIDIA/NeMo-Relay/tree/0.11.0/crates/c
 Use normalized `FabricConfig` fields for the model, instructions, tools, skills, MCP servers, workspace, and telemetry. Use `harness.settings` to select the execution path. The following settings offer the terminal TUI:
 
 ```python
-settings = {
-    "sdk": {"enabled": False},
-    "interfaces": {"terminal": {}},
-}
+from nemo_fabric import HarnessConfig
+
+harness = HarnessConfig(
+    adapter_id="nvidia.fabric.pi",
+    settings={
+        "sdk": {"enabled": False},
+        "interfaces": {"terminal": {}},
+    },
+)
 ```
 
 Omit both settings to run the embedded SDK session. A present `interfaces.terminal` is on unless its `enabled` is `false`, and it takes no port.
@@ -106,7 +111,7 @@ Omit both settings to run the embedded SDK session. A present `interfaces.termin
 | Configuration | Pi's configuration files written from `FabricConfig`, loaded by the embedded session | The same files, loaded by each `pi` CLI process |
 | Lifecycle | Runtime startup and owned shutdown | The runtime publishes a launcher; stop closes every terminal TUI it launched |
 | Results | Normalized `RunResult` | Native terminal output; no normalized invocation result |
-| Relay evidence | ATOF and ATIF for each invocation; `invoke_stream()` records | Each terminal TUI is its own Relay session with its own trajectory |
+| Relay evidence | ATOF for each invocation, `invoke_stream()` records, and an ATIF trajectory written when the session closes | Each terminal TUI is its own Relay session with its own trajectory |
 | Usage | Per-invocation token usage from Pi's session ledger | Not collected |
 | Session artifacts | SDK invocation artifact collection | Collection of terminal TUI conversations is planned |
 
@@ -296,8 +301,11 @@ config.tools.enabled = ["read", "review_context"]
 
 The factory receives `{ name, settings, workspace }` and returns a Pi
 `ToolDefinition` with the same name. Tool modules and explicit Pi extensions
-run as trusted code. The adapter rejects paths outside the workspace and
-duplicate names across built-ins, NeMo Fabric definitions, and extensions.
+run as trusted code. The adapter rejects paths outside the workspace and a
+NeMo Fabric definition named like a Pi built-in tool. The SDK session also
+rejects a name that a NeMo Fabric definition and an explicit extension share;
+a terminal TUI leaves that collision to Pi, which reports it as a diagnostic
+and resolves it by load order.
 
 The process that runs the agent loads the tools. The SDK session loads each
 module in the adapter process at startup. A terminal TUI runtime only checks

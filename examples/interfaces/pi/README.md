@@ -9,11 +9,13 @@ Experimental: Pi's terminal TUI as a native interface of a NeMo Fabric runtime, 
 
 ## Set Up
 
-Run commands from the NeMo Fabric repository root. Build the Python SDK and the Pi adapter:
+Run commands from the NeMo Fabric repository root. Build the Python SDK, then the adapter contract, the shared adapter package, and the Pi adapter:
 
 ```bash
 just build-python
 just install-typescript-pi
+npm run build --prefix adapter-contract/typescript
+npm run build --prefix adapters/typescript --workspace nemo-fabric-adapters-common
 npm run build --prefix adapters/typescript --workspace nemo-fabric-adapters-pi
 ```
 

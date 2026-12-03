@@ -480,13 +480,15 @@ On a `noexec` mount, run it as `sh <launcher path>`.
     `NODE_EXTRA_CA_CERTS` from that environment, as it does for the SDK session.
   - The values travel from the runtime's memory to the terminal UI's process and
     are never written to disk. The socket lives in a private temporary directory
-    while the runtime runs, and `stop` closes it before it closes terminal UIs,
-    so no launch can fetch the environment after `stop` begins. Anyone who can
+    while the runtime runs. `stop` closes it right after it removes `tui.json`
+    and before it closes terminal UIs, so only a launch that read `tui.json`
+    before then can still fetch the environment, and that terminal UI is
+    closed with the rest. Anyone who can
     run the launcher runs as the same user as the adapter host.
 - It turns off what an SDK session also turns off: project files, ambient
   extensions, skills, prompt templates, themes, and context files such as
   `AGENTS.md`. It passes the configured extensions, skills, and tool policy as
-  flags, and loads Fabric module tools through a generated extension.
+  flags, and loads NeMo Fabric module tools through a generated extension.
 - Each launch starts a new conversation, stored under
   `<runtime directory>/pi-sessions`; to continue a saved one, pass Pi's
   `--continue`, `--session <path|id>` or `--resume` to the launcher, or use
@@ -505,9 +507,11 @@ On a `noexec` mount, run it as `sh <launcher path>`.
   own arguments under that runtime.
 - Each terminal UI registers its process ID and process identity (its start
   time, from `/proc` or `ps`) under `interfaces/tui.clients` before it fetches
-  the runtime's environment, rewrites the registration with a heartbeat, and
-  closes itself within a second when `tui.json` is gone or names another
-  runtime. A terminal UI that can't identify or register itself closes instead
+  the runtime's environment and rewrites the registration with a heartbeat.
+  Its supervisor checks `tui.json` every 500 ms; once the file is gone or names
+  another runtime, it asks Pi to shut down, and sends the terminal UI SIGTERM
+  2 seconds later if Pi has deferred the shutdown, as it does while a command
+  runs. A terminal UI that can't identify or register itself closes instead
   of running unmanaged, and the terminal interface needs `/proc` or `ps` on the
   host (`pi_terminal_unsupported_platform`). `stop` stops them as the Hermes
   adapter stops its interfaces: it removes `tui.json`, closes the environment

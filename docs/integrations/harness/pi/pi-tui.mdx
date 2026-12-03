@@ -25,10 +25,15 @@ Complete the [shared installation](./pi.mdx#install-the-adapter) first. The laun
 Combine the [shared configuration](./pi.mdx#shared-configuration) with these harness settings:
 
 ```python
-settings = {
-    "sdk": {"enabled": False},
-    "interfaces": {"terminal": {}},
-}
+from nemo_fabric import HarnessConfig
+
+harness = HarnessConfig(
+    adapter_id="nvidia.fabric.pi",
+    settings={
+        "sdk": {"enabled": False},
+        "interfaces": {"terminal": {}},
+    },
+)
 ```
 
 A runtime runs either the SDK session or terminal TUIs. Planning and startup refuse the terminal interface while `sdk.enabled` is on, its default, with `pi_execution_path_conflict`. A terminal TUI runtime still writes the agent directory and the launcher, and your application can still start, check, and stop it, but it runs no embedded session: invocation returns a failed `RunResult` with `pi_sdk_disabled`.
