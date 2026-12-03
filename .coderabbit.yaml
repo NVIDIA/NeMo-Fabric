@@ -76,6 +76,24 @@ reviews:
       instructions: |
         Review documentation for technical accuracy against the current API, command correctness, and consistency with generated schemas.
         For links between files under docs/, require paths relative to the source file with the target file's .mdx extension so they work in both Fern builds and repository browsers. Flag Fern site-root links such as [NeMo Fabric overview](/nemo/fabric/about-nemo-fabric/overview); use the repository-relative equivalent, such as [NeMo Fabric overview](../about-nemo-fabric/overview.mdx).
+    - path: "{README.md,docs/**}"
+      instructions: |
+        Check for mixed documentation and code changes using only this PR's
+        diff against its declared base, including old and new paths for renames.
+        If the PR changes both code and either root README.md or docs/ files
+        outside docs/reference/api/, post one concise inline review comment on
+        a changed line in one of those non-exempt documentation files. Post at
+        most one split recommendation per PR, not one per documentation file.
+        Ask the author to move those documentation changes into a separate,
+        linked PR and coordinate merge timing with the code PR. Keep it advisory.
+        Code includes source, tests, executable examples, and build or runtime
+        configuration; documentation snippets, prose, and documentation-only
+        metadata or configuration are not code. Generated docs/reference/api/
+        changes are exempt. Do not flag documentation-only or code-only PRs,
+        or documentation combined only with other non-code changes. Stacked
+        PRs are allowed: do not combine diffs across PRs or flag a docs PR merely
+        because it depends on a code PR. Avoid duplicating an existing inline
+        split recommendation.
     - path: "{*.md,**/*.md,**/*.mdx,**/*.ipynb}"
       instructions: |
         Enforce the product name in user-facing prose: use "NVIDIA NeMo Fabric" on first use and "NeMo Fabric" thereafter. Flag standalone capitalized "Fabric" when it refers to the product. Do not flag the lowercase `fabric` CLI command, package/import/crate names, code identifiers, API symbols, configuration keys, file paths, or unrelated generic uses of the word.
