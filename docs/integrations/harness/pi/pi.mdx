@@ -84,7 +84,7 @@ Use the [Pi extension](https://github.com/NVIDIA/NeMo-Relay/tree/0.11.0/crates/c
 
 ## Select an Execution Path
 
-Use normalized `FabricConfig` fields for the model, instructions, tools, skills, MCP servers, workspace, and telemetry. Use `harness.settings` to select the execution path. The following settings offer the terminal TUI:
+Use normalized `FabricConfig` fields for the model, instructions, tools, skills, MCP servers, workspace, and telemetry. Use `harness.settings` to select the execution path. The following `harness` offers the terminal TUI; define it in place of the one in the [shared configuration](#shared-configuration), which passes it to `FabricConfig`:
 
 ```python
 from nemo_fabric import HarnessConfig
@@ -125,6 +125,10 @@ npm package:
 from nemo_fabric import DiscoveryConfig, FabricConfig, HarnessConfig
 from nemo_fabric import MetadataConfig, ModelConfig, ToolsConfig
 
+# The SDK session. For the terminal TUI, use the harness from
+# "Select an Execution Path" instead.
+harness = HarnessConfig(adapter_id="nvidia.fabric.pi")
+
 config = FabricConfig(
     metadata=MetadataConfig(name="pi-review"),
     discovery=DiscoveryConfig(
@@ -132,7 +136,7 @@ config = FabricConfig(
             "./node_modules/nemo-fabric-adapters-pi/pi.fabric-adapter.json"
         ]
     ),
-    harness=HarnessConfig(adapter_id="nvidia.fabric.pi"),
+    harness=harness,
     models={
         "default": ModelConfig(
             provider="nvidia",
