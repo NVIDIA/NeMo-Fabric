@@ -1169,6 +1169,70 @@ test("stop kills an open terminal UI's process group five seconds after SIGTERM"
   }
 });
 
+test("stop keeps, and reports, a terminal UI still running after SIGKILL", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-terminal-unkilled-")));
+  const { server, url } = await modelServer();
+  const clients = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "interfaces", "tui.clients");
+  const kill = process.kill;
+  let session;
+  let terminal;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
+    terminal = await fakeTerminal(clients, { ignoreSigterm: true, recordStart: true });
+    const target = terminal.child.pid;
+    // SIGKILL to the terminal UI, group or process, is accepted but doesn't take effect, as
+    // for a process stuck in uninterruptible sleep; other signals go through.
+    process.kill = (pid, signal) => {
+      if (Math.abs(pid) === target && signal === "SIGKILL") return true;
+      return kill.call(process, pid, signal);
+    };
+    await assert.rejects(session.stop(), { code: "pi_interface_cleanup_incomplete" });
+    process.kill = kill;
+    assert.equal(running(target), true);
+    // The registration is kept until the process is gone, so a later stop retries it.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(await exists(join(clients, String(target))), true);
+  } finally {
+    process.kill = kill;
+    if (terminal !== undefined) {
+      for (const pid of [-terminal.child.pid, terminal.tool]) try { process.kill(pid, "SIGKILL"); } catch {}
+    }
+    await session?.stop().catch(() => undefined);
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("a native-only runtime's ready check reads models.json as a new terminal UI would", { skip, timeout: 60_000 }, async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-native-ready-")));
+  const { server, url } = await modelServer();
+  const models = join(workspace, "artifacts", ".fabric", "pi", "runtimes", "rt-terminal", "pi-agent", "models.json");
+  let session;
+  try {
+    session = await sessionFactory().create(startInput(workspace, url, TERMINAL));
+    assert.equal((await session.check("ready")).outcome, "passed");
+    const written = await readFile(models, "utf8");
+
+    // The selected model is gone from the file a terminal UI would load.
+    await writeFile(models, JSON.stringify({ providers: {} }));
+    assert.equal((await session.check("live")).outcome, "passed");
+    assert.equal((await session.check("ready")).reason_code, "health_failed");
+
+    // A file Pi can't parse fails the check too.
+    await writeFile(models, "{");
+    assert.equal((await session.check("ready")).reason_code, "health_failed");
+
+    await writeFile(models, written);
+    assert.equal((await session.check("ready")).outcome, "passed");
+  } finally {
+    await session?.stop();
+    server.closeAllConnections();
+    server.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("a native-only runtime writes Pi's files and the launcher but runs no SDK session",{ skip, timeout: 60_000 }, async () => {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-native-only-")));
   const home = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-native-only-home-")));

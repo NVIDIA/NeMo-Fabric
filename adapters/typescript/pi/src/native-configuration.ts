@@ -976,6 +976,19 @@ export function directoryUnavailable(error: unknown): LifecycleError {
   });
 }
 
+/**
+ * Load Pi's model catalog from an agent directory's models.json, as the `pi` CLI loads it,
+ * with no credentials and no network.
+ */
+export async function loadAgentDirectoryModels(pi: PiSdkModules, agentDir: string): Promise<PiModelRuntime> {
+  return pi.ModelRuntime.create({
+    credentials: new pi.InMemoryCredentialStore(),
+    modelsPath: join(agentDir, "models.json"),
+    allowModelNetwork: false,
+    refreshOnCreate: false,
+  });
+}
+
 /** Write the configuration to its agent directory and load the selected model from those files. */
 async function writeConfiguration(options: {
   pi: PiSdkModules;
@@ -994,13 +1007,8 @@ async function writeConfiguration(options: {
   } catch (error) {
     throw directoryUnavailable(error);
   }
-  const modelRuntime = await pi.ModelRuntime.create({
-    // The key stays in memory; models.json only names its variable.
-    credentials: new pi.InMemoryCredentialStore(),
-    modelsPath: join(configuration.agentDir, "models.json"),
-    allowModelNetwork: false,
-    refreshOnCreate: false,
-  });
+  // The key stays in memory; models.json only names its variable.
+  const modelRuntime = await loadAgentDirectoryModels(pi, configuration.agentDir);
   const modelsError = modelRuntime.getError();
   if (modelsError !== undefined) {
     // Pi reports 'no "api" specified' when it can't resolve the model's wire protocol (not a

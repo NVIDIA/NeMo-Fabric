@@ -42,6 +42,8 @@ const TERMINAL_LAUNCH_HELPER = fileURLToPath(new URL("./terminal-launch.js", imp
 
 /** How long `stop` waits after SIGTERM before it sends SIGKILL to open terminal UIs, as the Hermes adapter does. */
 const TERMINAL_STOP_GRACE_MS = 5_000;
+/** How long stop waits, after SIGKILL, for each terminal UI it signalled to exit. */
+const TERMINAL_KILL_CONFIRM_MS = 2_000;
 const TERMINAL_HEARTBEAT_MS = 500;
 /** How long a terminal UI waits for its orderly shutdown before it sends itself SIGTERM. */
 const TERMINAL_SELF_TERMINATE_MS = 2_000;
@@ -507,7 +509,7 @@ async function closeTerminals(clients: string): Promise<void> {
     }
     throw new LifecycleError(
       "pi_interface_cleanup_incomplete",
-      "A Pi terminal UI's registration or process couldn't be verified, so it wasn't signalled",
+      "A Pi terminal UI couldn't be verified and signalled, or still ran after SIGKILL; its registration is kept",
       { metadata: { pids: unverified } },
     );
   }
@@ -521,8 +523,9 @@ interface RegisteredTerminal {
 }
 
 /**
- * SIGTERM each terminal UI's process group, then SIGKILL the groups after the grace period.
- * Returns the PIDs left unsignalled at the end: their identity couldn't be read, or the signal failed.
+ * SIGTERM each terminal UI's process group, then SIGKILL the groups after the grace period,
+ * and wait for the terminal UIs SIGKILL reached to exit. Returns the PIDs stop can't show are
+ * gone: their identity couldn't be read, the signal failed, or the process still ran after SIGKILL.
  */
 async function stopTerminals(terminals: readonly RegisteredTerminal[], graceMs: number): Promise<number[]> {
   if (terminals.length === 0) return [];
@@ -536,10 +539,51 @@ async function stopTerminals(terminals: readonly RegisteredTerminal[], graceMs: 
   }
   // The group too: processes the terminal UI's tools started can outlive it. A terminal UI
   // seen to exit gets no signal of its own, since its PID may now belong to another process.
-  return [
-    ...await signal(terminals.filter(({ pid }) => !exited.has(pid)), "SIGKILL"),
+  const killed = terminals.filter(({ pid }) => !exited.has(pid));
+  const unsignalled = [
+    ...await signal(killed, "SIGKILL"),
     ...await signal(terminals.filter(({ pid }) => exited.has(pid)), "SIGKILL", { groupOnly: true }),
   ];
+  // SIGKILL takes effect asynchronously, and not while a process waits in the kernel, such as
+  // on a slow disk. A terminal UI's registration is removed only once it is gone, so a kept
+  // directory's next runtime never starts while it can still write to pi-sessions.
+  let running = killed.filter(({ pid }) => !unsignalled.includes(pid));
+  const confirmBy = Date.now() + TERMINAL_KILL_CONFIRM_MS;
+  for (;;) {
+    const still: RegisteredTerminal[] = [];
+    for (const terminal of running) if (await stillRunning(terminal)) still.push(terminal);
+    running = still;
+    if (running.length === 0 || Date.now() >= confirmBy) break;
+    await sleep(50);
+  }
+  return [...unsignalled, ...running.map(({ pid }) => pid)];
+}
+
+/**
+ * Whether a terminal UI is still running: its PID is alive, isn't a zombie, and isn't held by
+ * a later process. An identity that can't be read counts as running, so stop keeps it.
+ */
+async function stillRunning({ pid, identity }: RegisteredTerminal): Promise<boolean> {
+  if (!alive(pid)) return false;
+  const current = await lookupIdentity(pid);
+  if (current !== undefined && comparableIdentities(current, identity) && current !== identity) return false;
+  return !(await zombie(pid));
+}
+
+/** Whether a process has exited and waits for its parent to collect it, so it runs no code. */
+async function zombie(pid: number): Promise<boolean> {
+  try {
+    const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+  } catch {
+    // No /proc: ask ps.
+  }
+  try {
+    const { stdout } = await execFileAsync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+    return stdout.trim().startsWith("Z");
+  } catch {
+    return false;
+  }
 }
 
 /** Whether two identities come from the same source (/proc or ps), so comparing them means something. */
