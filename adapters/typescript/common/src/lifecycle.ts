@@ -20,7 +20,7 @@ import type {
   AdapterCheckResult,
   CheckLevel,
 } from "nemo-fabric-adapter-contract";
-import { collectSoftware, withSoftwareObservations, mergeSoftwareObservations, type SoftwareSelection } from "./provenance.js";
+import { collectSoftware, withSoftwareObservations, mergeSoftwareObservations, wellFormed, type SoftwareSelection } from "./provenance.js";
 import type { ExecutionEvidence, SoftwareEntry } from "nemo-fabric-adapter-contract";
 import { serveHealth, unobservedHealth } from "./health.js";
 
@@ -33,10 +33,44 @@ export interface AdapterStartInput {
   telemetryPlan?: JsonObject;
 }
 
+/** One recovery warning reported when a retained native session is reopened. */
+export interface AdapterRecoveryWarning {
+  stage: "start";
+  code: string;
+  message: string;
+  retryable: boolean;
+  metadata?: JsonObject;
+}
+
+/**
+ * Optional startup output for adapters that keep durable native sessions.
+ *
+ * `session_id` is the confirmed native session identity. Fabric compares it with
+ * an explicit selection, or registers it as a new durable reference.
+ */
+export interface AdapterStartOutput {
+  session_id: string;
+  recovery_warnings?: AdapterRecoveryWarning[];
+}
+
+/** Context for {@link AdapterRuntime.stop}. */
+export interface AdapterStopOptions {
+  /**
+   * True when the host stops the runtime because a start it is handling failed,
+   * including failures after `start()` returned. An adapter may then undo
+   * durable changes that startup made, since no caller holds a reference to
+   * them. The flag can also arrive when `start()` never ran or failed early, so
+   * an undo must tolerate having nothing to undo. Failures that NeMo Fabric
+   * detects after the host replied successfully end the process without a stop.
+   */
+  startFailed?: boolean;
+}
+
 export interface AdapterRuntime {
-  start(input: AdapterStartInput): Promise<void>;
+  /** Start the runtime; return session output only when it opened a durable native session. */
+  start(input: AdapterStartInput): Promise<void | AdapterStartOutput>;
   invoke(request: AgentRunRequest, context: RuntimeContext): Promise<AgentRunResult>;
-  stop(): Promise<void>;
+  stop(options?: AdapterStopOptions): Promise<void>;
   check?(level: CheckLevel): Promise<AdapterCheckResult>;
 }
 
@@ -222,6 +256,83 @@ function decodeInvocation(payload: Record<string, unknown>): {
   };
 }
 
+/** True for a string with content Fabric core does not trim away (Unicode White_Space). */
+function hasText(value: unknown): value is string {
+  return typeof value === "string" && !/^\p{White_Space}*$/u.test(value);
+}
+
+/** True when every string in a JSON value, including object keys, is well formed. */
+function wellFormedJson(value: unknown): boolean {
+  if (typeof value === "string") return wellFormed(value);
+  if (Array.isArray(value)) return value.every(wellFormedJson);
+  if (isRecord(value)) return Object.entries(value).every(([key, item]) => wellFormed(key) && wellFormedJson(item));
+  return true;
+}
+
+/**
+ * Fabric core parses each lifecycle line with serde_json, whose recursion limit is
+ * 128 levels including the response envelope. Startup output gets a generous
+ * budget well inside that limit.
+ */
+const MAX_START_OUTPUT_DEPTH = 64;
+
+/** Whether a JSON value nests no deeper than `limit` arrays and objects. Stops early. */
+function withinDepth(value: unknown, limit: number): boolean {
+  if (typeof value !== "object" || value === null) {
+    return true;
+  }
+  if (limit === 0) {
+    return false;
+  }
+  const children = Array.isArray(value) ? value : Object.values(value);
+  return children.every((child) => withinDepth(child, limit - 1));
+}
+
+function decodeStartOutput(raw: unknown): AdapterStartOutput | null {
+  if (raw === undefined || raw === null) {
+    return null;
+  }
+  const invalid = () =>
+    new LifecycleError("lifecycle_invalid_response", "Adapter returned invalid session startup output");
+  // Validate the value as it will travel, so the Rust core reads what was checked.
+  let value: unknown;
+  try {
+    value = JSON.parse(JSON.stringify(raw));
+  } catch {
+    throw invalid();
+  }
+  if (
+    !isRecord(value) ||
+    !withinDepth(value, MAX_START_OUTPUT_DEPTH) ||
+    !wellFormedJson(value) ||
+    !hasText(value.session_id)
+  ) {
+    throw invalid();
+  }
+  const warnings = value.recovery_warnings;
+  if (warnings !== undefined) {
+    if (!Array.isArray(warnings)) {
+      throw invalid();
+    }
+    for (const warning of warnings) {
+      if (
+        !isRecord(warning) ||
+        warning.stage !== "start" ||
+        !hasText(warning.code) ||
+        typeof warning.message !== "string" ||
+        typeof warning.retryable !== "boolean" ||
+        (warning.metadata !== undefined && !isRecord(warning.metadata))
+      ) {
+        throw invalid();
+      }
+    }
+  }
+  return {
+    session_id: value.session_id,
+    ...(warnings === undefined ? {} : { recovery_warnings: warnings as AdapterRecoveryWarning[] }),
+  };
+}
+
 async function callAdapter<T>(operation: string, call: () => T | Promise<T>): Promise<T> {
   try {
     return await call();
@@ -236,6 +347,25 @@ async function callAdapter<T>(operation: string, call: () => T | Promise<T>): Pr
       `lifecycle_adapter_${operation}_failed`,
       `Adapter failed during lifecycle ${operation}`,
     );
+  }
+}
+
+/**
+ * Stop a runtime whose start failed before the caller sees the failure.
+ *
+ * A failed stop becomes `cleanup_unconfirmed` carrying the start error code, so
+ * the caller learns that the adapter could not confirm its startup cleanup.
+ */
+async function stopFailedStart(runtime: AdapterRuntime, error: unknown, diagnostics: Writable): Promise<void> {
+  try {
+    await callAdapter("stop", () => runtime.stop({ startFailed: true }));
+  } catch (cleanupError) {
+    diagnostics.write(
+      `Adapter cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : "unknown error"}\n`,
+    );
+    throw new LifecycleError("cleanup_unconfirmed", "Adapter startup cleanup could not be confirmed", {
+      metadata: error instanceof LifecycleError ? { start_error_code: error.code } : {},
+    });
   }
 }
 
@@ -285,13 +415,33 @@ async function dispatch(
     const disabled = isRecord(provenance) && provenance.enabled === false;
     state.passive = disabled ? undefined : new Map();
     let candidate: AdapterRuntime | undefined;
+    let output: AdapterStartOutput | null;
     try {
       candidate = await callAdapter("start", factory);
       const active = candidate;
-      await withSoftwareObservations(state.passive, () => callAdapter("start", () => active.start(decodeStart(request.payload))));
+      output = decodeStartOutput(
+        await withSoftwareObservations(state.passive, () => callAdapter("start", () => active.start(decodeStart(request.payload)))),
+      );
+      if (directory !== undefined && active.check !== undefined) {
+        try {
+          state.health = await serveHealth(messageRuntimeId, directory, async (level) => {
+            const generation = state.generation;
+            const runtime = state.runtime;
+            if (state.stopping || runtime?.check === undefined) return unobservedHealth("observation_changed");
+            if (state.failed && level !== "live") return {
+              ...unobservedHealth("endpoint_unavailable"), outcome: "failed",
+            };
+            const result = await runtime.check(level);
+            return state.generation === generation && state.runtime === runtime && !state.stopping
+              ? result : unobservedHealth("observation_changed");
+          });
+        } catch {
+          throw new LifecycleError("lifecycle_health_unavailable", "Adapter health channel could not be started");
+        }
+      }
     } catch (error) {
       if (candidate !== undefined) {
-        await stopQuietly(candidate, diagnostics);
+        await stopFailedStart(candidate, error, diagnostics);
       }
       throw error;
     }
@@ -299,24 +449,7 @@ async function dispatch(
     state.runtimeId = messageRuntimeId;
     state.failed = false;
     state.execution = disabled ? undefined : await collectSoftware(state.software);
-    if (directory !== undefined && candidate.check !== undefined) {
-      try {
-        state.health = await serveHealth(messageRuntimeId, directory, async (level) => {
-          const generation = state.generation;
-          const runtime = state.runtime;
-          if (state.stopping || runtime?.check === undefined) return unobservedHealth("observation_changed");
-          if (state.failed && level !== "live") return {
-            ...unobservedHealth("endpoint_unavailable"), outcome: "failed",
-          };
-          const result = await runtime.check(level);
-          return state.generation === generation && state.runtime === runtime && !state.stopping
-            ? result : unobservedHealth("observation_changed");
-        });
-      } catch {
-        throw new LifecycleError("lifecycle_health_unavailable", "Adapter health channel could not be started");
-      }
-    }
-    return success("start");
+    return success("start", output);
   }
 
   if (state.runtime === undefined || state.runtimeId === undefined) {
@@ -431,13 +564,28 @@ export async function serve(factory: AdapterRuntimeFactory, options: LifecycleHo
         if (operation === "invoke") {
           state.failed = true;
         }
-        response = failure(
-          operation,
-          new LifecycleError(
-            "lifecycle_invalid_response",
-            "Adapter response could not be encoded as lifecycle JSON",
-          ),
+        let encodingFailure = new LifecycleError(
+          "lifecycle_invalid_response",
+          "Adapter response could not be encoded as lifecycle JSON",
         );
+        const started = operation === "start" ? state.runtime : undefined;
+        if (operation === "start") {
+          // A start the caller sees as failed must not leave a retained runtime running.
+          shouldStop = true;
+        }
+        if (started !== undefined) {
+          state.runtime = undefined;
+          state.generation += 1;
+          state.stopping = true;
+          await state.health?.close();
+          state.health = undefined;
+          try {
+            await stopFailedStart(started, encodingFailure, diagnostics);
+          } catch (cleanupError) {
+            encodingFailure = cleanupError as LifecycleError;
+          }
+        }
+        response = failure(operation, encodingFailure);
         encoded = JSON.stringify(response);
       }
       protocolWrite(`${encoded}\n`);
