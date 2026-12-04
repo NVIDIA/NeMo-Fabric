@@ -136,12 +136,40 @@ test("preserves a newly selected default branch and branches used by other open 
   });
   assert.match(cleanup(payload, current), /now exempt/);
   assert.equal(current.git.mock.callCount(), 0);
-  const open = options(payload, {
-    api: (path) =>
-      path.includes("/pulls?") ? [{ number: 2 }] : payload.repository,
+  for (const role of ["head", "base"]) {
+    const open = options(payload, {
+      api: (path) => {
+        if (!path.includes("/pulls?")) return payload.repository;
+        const query = new URLSearchParams(path.split("?")[1]);
+        return query.has(role) ? [{ number: 2 }] : [];
+      },
+    });
+    assert.match(cleanup(payload, open), /open PR/);
+    assert.ok(
+      open.git.mock.calls.every((call) => !call.arguments[0].includes("push")),
+    );
+  }
+});
+
+test("observes a PR opened during the remote-ref lookup before deleting", () => {
+  const payload = event();
+  let opened = false;
+  const opts = options(payload);
+  const readGit = opts.git;
+  opts.git = mock.fn((args) => {
+    if (args[0] === "ls-remote") opened = true;
+    return readGit(args);
   });
-  assert.match(cleanup(payload, open), /open PR/);
-  assert.equal(open.git.mock.callCount(), 0);
+  opts.api = (path) =>
+    path.includes("/pulls?")
+      ? opened
+        ? [{ number: 2 }]
+        : []
+      : payload.repository;
+  assert.match(cleanup(payload, opts), /open PR/);
+  assert.ok(
+    opts.git.mock.calls.every((call) => !call.arguments[0].includes("push")),
+  );
 });
 
 test("skips absent and advanced branches; API failures never lead to a deletion", () => {

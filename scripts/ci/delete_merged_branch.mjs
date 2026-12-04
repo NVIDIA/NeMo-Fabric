@@ -90,15 +90,6 @@ export function cleanup(
   if (!candidate({ ...event, repository: currentRepository })) {
     return "Skipped: branch is now exempt";
   }
-  const query = new URLSearchParams({
-    state: "open",
-    head: `NVIDIA:${target.branch}`,
-    per_page: "1",
-  });
-  const open = api(`repos/${repository}/pulls?${query}`);
-  if (!Array.isArray(open)) throw new Error("Could not verify other open PRs");
-  if (open.length) return "Skipped: branch still has an open PR";
-
   const ref = `refs/heads/${target.branch}`;
   git(["check-ref-format", ref]);
   const tip = git(["ls-remote", "--refs", remote, ref]).trim();
@@ -106,6 +97,22 @@ export function cleanup(
   const [sha, foundRef] = tip.split(/\s+/);
   if (sha !== target.sha || foundRef !== ref) {
     return "Skipped: branch advanced since the merged PR";
+  }
+  // Query immediately before deletion, including stacked PRs targeting this
+  // branch. PR activity and a Git push cannot be checked atomically.
+  for (const selector of [
+    { head: `NVIDIA:${target.branch}` },
+    { base: target.branch },
+  ]) {
+    const query = new URLSearchParams({
+      state: "open",
+      ...selector,
+      per_page: "1",
+    });
+    const open = api(`repos/${repository}/pulls?${query}`);
+    if (!Array.isArray(open))
+      throw new Error("Could not verify other open PRs");
+    if (open.length) return "Skipped: branch still has an open PR";
   }
   // The lease also protects commits pushed between ls-remote and deletion.
   // The remote is fixed to upstream; no PR-controlled URL or shell command.
