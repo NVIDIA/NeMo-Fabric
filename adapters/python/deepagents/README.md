@@ -464,9 +464,10 @@ includes the NeMo Relay Python package.
   - `nemo_relay.integrations.deepagents.add_nemo_relay_integration(...)` injects
     Deep Agents-aware **middleware** that routes model and tool calls through
     Relay and emits skill/subagent configuration marks.
-  - The top-level invocation runs inside a
-    `nemo_relay.scope.scope("deepagents-request", nemo_relay.ScopeType.Agent)`
-    scope, so the whole NeMo Fabric turn is captured under one Agent scope.
+  - The `deepagents-request` Agent scope captures the whole Fabric turn. If the
+    invocation fails, its end event records `otel.status_code: ERROR` with the
+    original exception type and message. A turn that recovers from a child
+    failure and completes records `OK`.
     A UUID `request_id` roots that scope's propagation. To group turns into one
     Relay session, send the same UUID string as
     `RunRequest.relay_session_root`
