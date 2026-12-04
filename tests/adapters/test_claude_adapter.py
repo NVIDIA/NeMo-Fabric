@@ -156,6 +156,17 @@ def test_claude_descriptor_is_narrow_and_versioned():
         "enum"
     ] == list(get_args(EffortLevel))
     assert descriptor == {
+        "maintenance": {
+            "tier": 0,
+            "status": "Maintained",
+            "maintainers": [
+                {
+                    "name": "Ajay Thorve",
+                    "email": "athorve@nvidia.com",
+                    "github": "AjayThorve",
+                }
+            ],
+        },
         "contract_version": "fabric.adapter/v1alpha2",
         "adapter_id": "nvidia.fabric.claude",
         "adapter_kind": "python",

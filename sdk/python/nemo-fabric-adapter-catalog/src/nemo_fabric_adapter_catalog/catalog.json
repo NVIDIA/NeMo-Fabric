@@ -87,6 +87,17 @@
             "type": "object"
           }
         },
+        "maintenance": {
+          "maintainers": [
+            {
+              "email": "athorve@nvidia.com",
+              "github": "AjayThorve",
+              "name": "Ajay Thorve"
+            }
+          ],
+          "status": "Maintained",
+          "tier": 0
+        },
         "model_schema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
@@ -235,7 +246,7 @@
         "name": "nemo-fabric-adapters-claude",
         "version": "0.8.0"
       },
-      "sha256": "303693778c2f6255a8a13f74c8abf2980a998149c93c47a1063913422c9671c8",
+      "sha256": "91d80e50a7f247cd3ea891d56f11a1a441c319b50a14cc16f065690402bbf135",
       "source": "adapters/python/claude/claude.fabric-adapter.json"
     },
     "nvidia.fabric.cline": {
@@ -484,6 +495,17 @@
             "type": "object"
           }
         },
+        "maintenance": {
+          "maintainers": [
+            {
+              "email": "athorve@nvidia.com",
+              "github": "AjayThorve",
+              "name": "Ajay Thorve"
+            }
+          ],
+          "status": "Maintained",
+          "tier": 0
+        },
         "model_schema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
@@ -665,7 +687,7 @@
         "name": "nemo-fabric-adapters-codex",
         "version": "0.8.0"
       },
-      "sha256": "10b0b651b6d367b85c5850b139039a1aeae2a85422af27ab4a4761800ca5a490",
+      "sha256": "2512fcdaf9d13dad3fa1304ce4e15f70e4508d27b20e65c5bbb042a6cd28d027",
       "source": "adapters/python/codex/codex.fabric-adapter.json"
     },
     "nvidia.fabric.droid": {
@@ -849,6 +871,17 @@
             },
             "type": "object"
           }
+        },
+        "maintenance": {
+          "maintainers": [
+            {
+              "email": "stadayon@nvidia.com",
+              "github": "sara-tadayon-nv",
+              "name": "Sara Tadayon"
+            }
+          ],
+          "status": "Maintained",
+          "tier": 0
         },
         "plugins": {
           "agent_installed": {
@@ -1332,7 +1365,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "3873209d1c07c9047400f5eaeba7dd974f0ec398c55cd3cd5321239fe25fc776",
+      "sha256": "07d58aef782cf5dffb8323b159783cb13f3b11c9f74e1a7009b33c5b36041c61",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {
@@ -2605,6 +2638,17 @@
             "type": "object"
           }
         },
+        "maintenance": {
+          "maintainers": [
+            {
+              "email": "stadayon@nvidia.com",
+              "github": "sara-tadayon-nv",
+              "name": "Sara Tadayon"
+            }
+          ],
+          "status": "Maintained",
+          "tier": 0
+        },
         "model_schema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
@@ -3079,7 +3123,7 @@
         "name": "nemo-fabric-adapters-openclaw",
         "version": "0.8.0"
       },
-      "sha256": "3ddfca548e19e98c595d14819d85386f07aeaa6d20c46387a2cfa1565f8cd38f",
+      "sha256": "8074cecac98d7564f9857b8436da8c60006c8fcde2e98e8e1cd78c3b6082e9b6",
       "source": "adapters/python/openclaw/openclaw.fabric-adapter.json"
     },
     "nvidia.fabric.opencode": {
@@ -3612,6 +3656,17 @@
             "type": "object"
           }
         },
+        "maintenance": {
+          "maintainers": [
+            {
+              "email": "yuchenz@nvidia.com",
+              "github": "yczhang-nv",
+              "name": "Yuchen Zhang"
+            }
+          ],
+          "status": "Maintained",
+          "tier": 0
+        },
         "model_schema": {
           "additionalProperties": false,
           "properties": {
@@ -3846,7 +3901,7 @@
         "name": "nemo-fabric-adapters-pi",
         "version": "0.8.0"
       },
-      "sha256": "284ece2aab39b82e05a909aa8d5f51c61effd7053ff62671c3161680c11990db",
+      "sha256": "d84ff57daf516991d3cc12439e84a8622f948d1f5fac85f35ba5fae704a85c9f",
       "source": "adapters/typescript/pi/pi.fabric-adapter.json"
     },
     "nvidia.fabric.qwen": {

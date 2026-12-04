@@ -496,6 +496,14 @@ lock-python:
 adapter-catalog:
     uv run --no-project python scripts/ci/generate_adapter_catalog.py
 
+# Refresh named adapter maintainers and GitHub review ownership.
+adapter-maintainers:
+    python3 scripts/ci/generate_adapter_maintainers.py
+
+# Verify that descriptors and CODEOWNERS match MAINTAINERS.
+check-adapter-maintainers:
+    python3 scripts/ci/generate_adapter_maintainers.py --check
+
 # Verify that the committed catalog matches the adapter sources and package versions.
 check-adapter-catalog:
     uv run --no-project python scripts/ci/generate_adapter_catalog.py --check
