@@ -17,6 +17,8 @@ M: Ajay Thorve <athorve@nvidia.com>
 G: @AjayThorve
 S: Maintained
 F: adapters/python/claude/
+F: crates/fabric-cli/assets/adapters/claude/
+F: examples/harbor/swebench/adapters/claude/
 F: tests/adapters/test_claude*.py
 F: tests/e2e/test_claude*.py
 F: tests/fixtures/claude/
@@ -28,6 +30,7 @@ M: Ajay Thorve <athorve@nvidia.com>
 G: @AjayThorve
 S: Maintained
 F: adapters/python/codex/
+F: crates/fabric-cli/assets/adapters/codex/
 F: tests/adapters/test_codex*.py
 F: tests/e2e/test_codex*.py
 
@@ -38,6 +41,8 @@ M: Sara Tadayon <stadayon@nvidia.com>
 G: @sara-tadayon-nv
 S: Maintained
 F: adapters/python/hermes/
+F: crates/fabric-cli/assets/adapters/hermes/
+F: examples/harbor/swebench/adapters/hermes/
 F: tests/adapters/*hermes*.py
 F: tests/e2e/test_hermes*.py
 F: tests/fixtures/hermes_plugins/

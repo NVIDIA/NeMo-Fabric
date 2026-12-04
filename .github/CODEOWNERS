@@ -8,15 +8,20 @@
 # Generated from MAINTAINERS; run just adapter-maintainers.
 # CLAUDE
 /adapters/python/claude/ @nvidia/nemo-fabric-reviewers @AjayThorve
+/crates/fabric-cli/assets/adapters/claude/ @nvidia/nemo-fabric-reviewers @AjayThorve
+/examples/harbor/swebench/adapters/claude/ @nvidia/nemo-fabric-reviewers @AjayThorve
 /tests/adapters/test_claude*.py @nvidia/nemo-fabric-reviewers @AjayThorve
 /tests/e2e/test_claude*.py @nvidia/nemo-fabric-reviewers @AjayThorve
 /tests/fixtures/claude/ @nvidia/nemo-fabric-reviewers @AjayThorve
 # CODEX
 /adapters/python/codex/ @nvidia/nemo-fabric-reviewers @AjayThorve
+/crates/fabric-cli/assets/adapters/codex/ @nvidia/nemo-fabric-reviewers @AjayThorve
 /tests/adapters/test_codex*.py @nvidia/nemo-fabric-reviewers @AjayThorve
 /tests/e2e/test_codex*.py @nvidia/nemo-fabric-reviewers @AjayThorve
 # HERMES
 /adapters/python/hermes/ @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
+/crates/fabric-cli/assets/adapters/hermes/ @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
+/examples/harbor/swebench/adapters/hermes/ @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
 /tests/adapters/*hermes*.py @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
 /tests/e2e/test_hermes*.py @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
 /tests/fixtures/hermes_plugins/ @nvidia/nemo-fabric-reviewers @sara-tadayon-nv

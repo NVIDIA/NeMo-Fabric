@@ -62,9 +62,14 @@ def read_maintainers(path: Path) -> list[dict]:
             "maintainers": maintainers,
         }
         for pattern in entry["F"]:
-            if not pattern.startswith(("adapters/", "tests/")) or re.search(
-                r"\s|\.\.|[!#\\\[\]]", pattern
-            ):
+            if not pattern.startswith(
+                (
+                    "adapters/",
+                    "tests/",
+                    "crates/fabric-cli/assets/adapters/",
+                    "examples/harbor/swebench/adapters/",
+                )
+            ) or re.search(r"\s|\.\.|[!#\\\[\]]", pattern):
                 raise ValueError(f"Unsupported ownership pattern: {pattern}")
     if not entries:
         raise ValueError("No adapter maintainers found")
@@ -74,36 +79,41 @@ def read_maintainers(path: Path) -> list[dict]:
 def generate_maintainers(root: Path, *, check: bool = False) -> None:
     entries = read_maintainers(root / "MAINTAINERS")
     descriptors = {}
-    for path in sorted((root / "adapters").glob("*/*/*.fabric-adapter.json")):
-        data = json.loads(path.read_bytes())
-        descriptors[data["adapter_id"]] = (path, data)
+    for pattern in (
+        "adapters/*/*/*.fabric-adapter.json",
+        "crates/fabric-cli/assets/adapters/*/*.fabric-adapter.json",
+        "examples/harbor/swebench/adapters/*/*.fabric-adapter.json",
+    ):
+        for path in sorted(root.glob(pattern)):
+            data = json.loads(path.read_bytes())
+            descriptors.setdefault(data["adapter_id"], []).append((path, data))
     updates = {}
     lines = [START, "# Generated from MAINTAINERS; run just adapter-maintainers."]
     for entry in entries:
         if entry["A"] not in descriptors:
             raise ValueError(f"Unknown adapter ID: {entry['A']}")
-        path, data = descriptors[entry["A"]]
-        package = path.parent.relative_to(root).as_posix() + "/"
-        if package not in entry["F"]:
-            raise ValueError(f"Missing adapter package ownership: {package}")
-        if data.get("maintenance") != entry["maintenance"]:
-            # Preserve the descriptor's existing formatting and unrelated fields.
-            original = path.read_text(encoding="utf-8")
-            block = json.dumps(entry["maintenance"], indent=2).replace("\n", "\n  ")
-            if "maintenance" in data:
-                match = re.search(r'(?m)^  "maintenance":\s*', original)
-                if not match:
-                    raise ValueError(
-                        f"Expected an indented maintenance field in {path}"
+        for path, data in descriptors[entry["A"]]:
+            package = path.parent.relative_to(root).as_posix() + "/"
+            if package not in entry["F"]:
+                raise ValueError(f"Missing adapter package ownership: {package}")
+            if data.get("maintenance") != entry["maintenance"]:
+                # Preserve the descriptor's existing formatting and unrelated fields.
+                original = path.read_text(encoding="utf-8")
+                block = json.dumps(entry["maintenance"], indent=2).replace("\n", "\n  ")
+                if "maintenance" in data:
+                    match = re.search(r'(?m)^  "maintenance":\s*', original)
+                    if not match:
+                        raise ValueError(
+                            f"Expected an indented maintenance field in {path}"
+                        )
+                    _, end = json.JSONDecoder().raw_decode(original[match.end() :])
+                    updates[path] = (
+                        original[: match.end()] + block + original[match.end() + end :]
                     )
-                _, end = json.JSONDecoder().raw_decode(original[match.end() :])
-                updates[path] = (
-                    original[: match.end()] + block + original[match.end() + end :]
-                )
-            else:
-                updates[path] = original.replace(
-                    "{", f'{{\n  "maintenance": {block},', 1
-                )
+                else:
+                    updates[path] = original.replace(
+                        "{", f'{{\n  "maintenance": {block},', 1
+                    )
         owners = " ".join(
             "@" + item["github"] for item in entry["maintenance"]["maintainers"]
         )

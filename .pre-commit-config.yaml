@@ -11,7 +11,7 @@ repos:
         name: adapter maintainer metadata and review ownership
         entry: python3 scripts/ci/generate_adapter_maintainers.py --check
         language: system
-        files: '^(MAINTAINERS|\.github/CODEOWNERS|scripts/ci/generate_adapter_maintainers\.py|adapters/.*\.fabric-adapter\.json)$'
+        files: '^(MAINTAINERS|\.github/CODEOWNERS|scripts/ci/generate_adapter_maintainers\.py)$|\.fabric-adapter\.json$'
         pass_filenames: false
 
   # SPDX copyright header check

@@ -34,8 +34,7 @@ tier-0 harness adapters:
 | Hermes, OpenClaw | Sara Tadayon | <stadayon@nvidia.com> |
 | Pi | Yuchen Zhang | <yuchenz@nvidia.com> |
 
-Tier 0 identifies this maintainer-owned harness set; it does not add a runtime
-capability or service-level guarantee.
+Tier 0 identifies the primary maintained harness adapters listed above.
 
 The registry follows the Linux MAINTAINERS style: `M:` names a maintainer,
 `S:` records maintenance status, and repeated `F:` lines identify owned files.
@@ -51,7 +50,8 @@ just adapter-maintainers
 just adapter-catalog
 ```
 
-Commit the generated `maintenance` blocks in the adapter descriptors, the
+Commit the generated `maintenance` blocks in the adapter descriptors (including
+CLI scaffold assets and SWE-bench example copies), the
 catalog, and the generated section of `.github/CODEOWNERS`. The descriptor
 block is informational metadata carried through the descriptor's existing
 additive fields. CI checks that ownership matches the registry.

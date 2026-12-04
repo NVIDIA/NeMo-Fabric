@@ -101,6 +101,34 @@ def test_ownership_change_is_detected_and_regenerated_without_check_writes(
 
 
 @pytest.mark.parametrize(
+    "directory",
+    [
+        "crates/fabric-cli/assets/adapters/example",
+        "examples/harbor/swebench/adapters/example",
+    ],
+)
+def test_scaffold_and_example_copies_receive_maintenance(
+    maintainer_repo: Path, directory: str
+):
+    copy = maintainer_repo / directory / "example.fabric-adapter.json"
+    copy.parent.mkdir(parents=True)
+    copy.write_text(
+        '{\n  "adapter_id": "example.adapter",\n  "runner": {"module": "copy"}\n}\n'
+    )
+    registry = maintainer_repo / "MAINTAINERS"
+    registry.write_text(registry.read_text() + f"F: {directory}/\n")
+    generate_maintainers(maintainer_repo)
+    data = json.loads(copy.read_bytes())
+    assert data["runner"] == {"module": "copy"}
+    assert data["maintenance"]["maintainers"][0]["email"] == "first@nvidia.com"
+    copy.write_text(copy.read_text().replace("first@nvidia.com", "stale@nvidia.com"))
+    with pytest.raises(ValueError, match="Stale maintainer"):
+        generate_maintainers(maintainer_repo, check=True)
+    generate_maintainers(maintainer_repo)
+    generate_maintainers(maintainer_repo, check=True)
+
+
+@pytest.mark.parametrize(
     ("old", "new", "message"),
     [
         ("S: Maintained\n", "", "Incomplete"),
