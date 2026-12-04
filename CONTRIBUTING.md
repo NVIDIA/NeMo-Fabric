@@ -56,14 +56,15 @@ catalog, and the generated section of `.github/CODEOWNERS`. The descriptor
 block is informational metadata carried through the descriptor's existing
 additive fields. CI checks that ownership matches the registry.
 
-GitHub requests the named maintainer for PRs touching the corresponding adapter
-directory under `adapters/`. These directory rules override the repository-wide
-default CODEOWNER for adapter files. Tests, fixtures, CLI assets, and examples
+GitHub requests the named maintainer and `@nvidia/nemo-fabric-reviewers` for PRs
+touching the corresponding adapter directory under `adapters/`. Each directory
+rule lists both owners explicitly. Tests, fixtures, CLI assets, and examples
 use the repository's existing ownership rules. Drafts receive
 requests when marked ready for review. Requests use CODEOWNERS from the PR's
 base branch, so ownership starts working after that branch contains the change.
-Each named maintainer must retain repository write access. For adapter files,
-GitHub's required code-owner review is assigned to the named maintainer.
+Each named maintainer must retain repository write access. Either the named
+maintainer or a member of the reviewer team can provide the required code-owner
+approval. This lets another reviewer approve a PR authored by the maintainer.
 
 ## Development Setup
 

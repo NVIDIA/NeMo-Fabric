@@ -111,7 +111,10 @@ def generate_maintainers(root: Path, *, check: bool = False) -> None:
         owners = " ".join(
             "@" + item["github"] for item in entry["maintenance"]["maintainers"]
         )
-        lines.extend(f"/{pattern} {owners}" for pattern in entry["F"])
+        lines.extend(
+            f"/{pattern} {owners} @nvidia/nemo-fabric-reviewers"
+            for pattern in entry["F"]
+        )
     lines.append(END)
     codeowners = root / ".github/CODEOWNERS"
     original = codeowners.read_text(encoding="utf-8")

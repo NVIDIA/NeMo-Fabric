@@ -69,7 +69,7 @@ def test_generation_preserves_contract_and_other_ownership(maintainer_repo: Path
     assert owners.endswith("/docs/ @org/docs\n")
     generated = owners.split(START)[1].split(END)[0]
     assert [line for line in generated.splitlines() if line.startswith("/")] == [
-        "/adapters/python/example/ @first @second"
+        "/adapters/python/example/ @first @second @nvidia/nemo-fabric-reviewers"
     ]
     generate_maintainers(root, check=True)
 

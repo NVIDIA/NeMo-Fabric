@@ -6,11 +6,11 @@
 
 # BEGIN GENERATED ADAPTER MAINTAINERS
 # Generated from MAINTAINERS; run just adapter-maintainers.
-/adapters/python/claude/ @AjayThorve
-/adapters/python/codex/ @AjayThorve
-/adapters/python/hermes/ @sara-tadayon-nv
-/adapters/python/openclaw/ @sara-tadayon-nv
-/adapters/typescript/pi/ @yczhang-nv
+/adapters/python/claude/ @AjayThorve @nvidia/nemo-fabric-reviewers
+/adapters/python/codex/ @AjayThorve @nvidia/nemo-fabric-reviewers
+/adapters/python/hermes/ @sara-tadayon-nv @nvidia/nemo-fabric-reviewers
+/adapters/python/openclaw/ @sara-tadayon-nv @nvidia/nemo-fabric-reviewers
+/adapters/typescript/pi/ @yczhang-nv @nvidia/nemo-fabric-reviewers
 # END GENERATED ADAPTER MAINTAINERS
 
 # Attribution files require dependency approver review due to change in version(s)
