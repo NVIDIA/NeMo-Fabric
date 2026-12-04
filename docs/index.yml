@@ -164,8 +164,14 @@ navigation:
       path: ./integrations/harness/openhands.mdx
     - page: OpenCode
       path: ./integrations/harness/opencode.mdx
-    - page: Pi
-      path: ./integrations/harness/pi.mdx
+    - section: Pi
+      collapsed: true
+      path: ./integrations/harness/pi/pi.mdx
+      contents:
+      - page: SDK
+        path: ./integrations/harness/pi/pi-sdk.mdx
+      - page: Terminal TUI
+        path: ./integrations/harness/pi/pi-tui.mdx
     - page: Qwen Code
       path: ./integrations/harness/qwen.mdx
     - page: Remote Agent
