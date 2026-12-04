@@ -56,7 +56,58 @@ const picomatchPackages = {
   },
 };
 
-export function checkAudit(report, lockfile = {}, scope = "adapters") {
+// Temporary repository-only risk acceptance: NVIDIA/NeMo-Fabric#735.
+// Owner: AnuradhaKaruppiah. Review by 2026-12-09; hard expiry below.
+// tar 8 breaks pacote/node-gyp's stream API. This does not approve runtime
+// consumers or release images. Keep IDs, ranges, severities and dev paths exact.
+const tarExpires = "2026-12-10T00:00:00Z";
+const tarAdvisories = {
+  "GHSA-25mm-r35j-6hgm": [">=7.5.22 <8.0.0", "high"],
+  "GHSA-mhqm-9wj8-w7r4": ["<8.0.0", "high"],
+  "GHSA-jmj2-9c5q-vw73": [">=7.5.5 <8.0.0", "high"],
+  "GHSA-hqgx-p3r3-2cfg": ["<8.0.0", "high"],
+  "GHSA-gvrf-jx37-rjv5": ["<8.0.0", "high"],
+  "GHSA-6wwr-g865-f46r": [">=7.5.22 <8.0.0", "high"],
+  "GHSA-4pf9-5fpx-xmr6": [">=7.5.5 <8.0.0", "high"],
+  "GHSA-3wwj-8j6r-q339": [">=7.5.5 <8.0.0", "high"],
+  "GHSA-98v3-7xjr-fg83": [">=7.5.22 <8.0.0", "high"],
+  "GHSA-wpwg-r92p-fjjh": ["<8.0.0", "high"],
+  "GHSA-rgjp-p5j7-w36x": [">=7.5.0 <8.0.0", "high"],
+  "GHSA-qv2w-fc3h-pm27": ["<8.0.0", "high"],
+  "GHSA-p96f-8xj2-g85p": [">=7.0.0 <8.0.0", "moderate"],
+  "GHSA-mpg7-vg3p-wc3m": ["<8.0.0", "high"],
+  "GHSA-ffhw-4r4q-5cwv": ["<8.0.0", "high"],
+  "GHSA-7c32-79xj-j3jp": ["<8.0.2", "high"],
+  "GHSA-72fp-85cc-g945": [">=7.5.22 <8.0.0", "high"],
+  "GHSA-xm6h-2993-3ch9": ["<8.0.0", "high"],
+  "GHSA-9hmx-4f52-v64x": ["<8.0.0", "high"],
+};
+const tarPackages = {
+  tar: { "node_modules/tar": "7.5.24" },
+  pacote: { "node_modules/pacote": "21.5.1" },
+  "node-gyp": { "node_modules/node-gyp": "12.4.0" },
+  "@opencode/util": { "node_modules/@opencode/util": "2.0.23" },
+};
+
+function matchesAdvisory(exception, cause) {
+  if (cause.name !== exception.root) return false;
+  if (exception.root !== "tar") {
+    return cause.url === exception.advisory && cause.range === exception.range;
+  }
+  return Object.entries(tarAdvisories).some(
+    ([id, [range, severity]]) =>
+      cause.url === `https://github.com/advisories/${id}` &&
+      cause.range === range &&
+      cause.severity === severity,
+  );
+}
+
+export function checkAudit(
+  report,
+  lockfile = {},
+  scope = "adapters",
+  now = Date.now(),
+) {
   if (!Object.hasOwn(picomatchPackages, scope)) {
     throw new Error(`Unknown audit scope: ${scope}`);
   }
@@ -75,6 +126,7 @@ export function checkAudit(report, lockfile = {}, scope = "adapters") {
       range: "<4.6.6",
       packages: zodPackages,
     });
+    exceptions.push({ root: "tar", packages: tarPackages });
   }
   if (
     report.error ||
@@ -111,8 +163,9 @@ export function checkAudit(report, lockfile = {}, scope = "adapters") {
     );
   }
   for (const [name, finding] of severe) {
-    const exception = exceptions.find((entry) =>
-      Object.hasOwn(entry.packages, name),
+    const exception = exceptions.find(
+      (entry) =>
+        Object.hasOwn(entry.packages, name) && reachesRoot(name, entry.root),
     );
     const allowedNodes = exception?.packages[name];
     if (
@@ -125,10 +178,19 @@ export function checkAudit(report, lockfile = {}, scope = "adapters") {
       finding.nodes.some(
         (path) =>
           !Object.hasOwn(allowedNodes, path) ||
-          lockfile.packages?.[path]?.version !== allowedNodes[path],
+          lockfile.packages?.[path]?.version !== allowedNodes[path] ||
+          (exception.root === "tar" && lockfile.packages[path].dev !== true),
       )
     ) {
       throw new Error(`Unapproved audit package, path or version: ${name}`);
+    }
+    if (
+      exception.root === "tar" &&
+      (!Number.isFinite(now) || now >= Date.parse(tarExpires))
+    ) {
+      throw new Error(
+        `Temporary tar audit exception expired (${tarExpires}); see #735`,
+      );
     }
     for (const cause of finding.via) {
       if (typeof cause === "string") {
@@ -137,11 +199,8 @@ export function checkAudit(report, lockfile = {}, scope = "adapters") {
         }
       } else if (
         cause.severity === "critical" ||
-        (cause.severity === "high" &&
-          (name !== exception.root ||
-            cause.name !== exception.root ||
-            cause.url !== exception.advisory ||
-            cause.range !== exception.range))
+        ((cause.severity === "high" || exception.root === "tar") &&
+          (name !== exception.root || !matchesAdvisory(exception, cause)))
       ) {
         throw new Error(
           `Advisory outside the temporary audit exception: ${name}`,
@@ -153,7 +212,7 @@ export function checkAudit(report, lockfile = {}, scope = "adapters") {
       (name === exception.root &&
         !finding.via.some(
           (cause) =>
-            cause.severity === "high" && cause.url === exception.advisory,
+            cause.severity === "high" && matchesAdvisory(exception, cause),
         ))
     ) {
       throw new Error(
@@ -188,7 +247,9 @@ export function auditDependencies(packageRoot, scope) {
   );
   const counts = checkAudit(report, lockfile, scope);
   const exceptionNames =
-    scope === "adapters" ? "Zod (#485) and picomatch" : "picomatch";
+    scope === "adapters"
+      ? "Zod (#485), picomatch and tar (#735, expires 2026-12-10 UTC)"
+      : "picomatch";
   console.log(
     `npm audit: ${counts.high} high covered by temporary ${exceptionNames} CI exceptions (picomatch review 2026-11-24); ` +
       `${counts.critical} critical; ` +

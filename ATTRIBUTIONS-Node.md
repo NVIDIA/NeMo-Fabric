@@ -36985,7 +36985,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-## tar - 7.5.21
+## tar - 7.5.24
 
 **Repository URL**: https://github.com/isaacs/node-tar
 **License Type(s)**: BlueOak-1.0.0
