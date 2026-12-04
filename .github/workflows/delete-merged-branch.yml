@@ -10,6 +10,7 @@ on:
       - "scripts/ci/delete_merged_branch.mjs"
       - "tests/scripts/delete_merged_branch.test.mjs"
   # Use trusted default-branch code, never the PR head, with a write token.
+  # Public repositories need an Actions event policy allowing this workflow's trigger.
   pull_request_target:
     types: [closed]
 
