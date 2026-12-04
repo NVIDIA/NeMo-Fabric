@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Pi SDK integration boundary. It runs a controlled in-memory Pi session on the
-// runtime's Pi configuration (native-configuration.ts), with the model key in
-// memory, MCP connections the session tracks, and Relay capture.
+// Pi SDK integration boundary. It runs a controlled Pi session on the runtime's
+// Pi configuration (native-configuration.ts), with the model key in memory, MCP
+// connections the session tracks, and Relay capture. The session is in memory
+// unless Fabric supplies a retained state folder, which holds durable native
+// sessions that a later runtime can resume (sessions.ts).
 
 import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -20,7 +22,7 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { AdapterCheckResult, CheckLevel, CheckSource } from "nemo-fabric-adapter-contract";
-import { LifecycleError, unobservedHealth, type AdapterStartInput } from "nemo-fabric-adapters-common";
+import { LifecycleError, unobservedHealth, type AdapterStartInput, type AdapterStopOptions } from "nemo-fabric-adapters-common";
 
 import {
   PiRelayFactory,
@@ -29,16 +31,27 @@ import {
 } from "./relay.js";
 import {
   containedBy,
-  directoryUnavailable,
   PI_BUILTIN_TOOL_NAMES,
   preparePiConfiguration,
   type PiModelRuntime,
   type PiNativeConfiguration,
   type PiSdkModules,
 } from "./native-configuration.js";
-import { privateDirectory } from "./agent-directory.js";
 import { invocationUsage } from "./usage.js";
-import type { PiPromptOutcome, PiSessionFactory, PiSessionHandle } from "./runtime.js";
+import type { PiDurableSession, PiPromptOutcome, PiSessionFactory, PiSessionHandle } from "./runtime.js";
+import {
+  PI_ADAPTER_ID,
+  PiTurnTracker,
+  createSession,
+  openSession,
+  prepareStore,
+  rollbackSession,
+  selectSession,
+  sessionStore,
+  type PiSessionStore,
+  type StorePreparation,
+  type ValidatedSession,
+} from "./sessions.js";
 import { sdkEnabled } from "./settings.js";
 
 const MCP_STARTUP_TIMEOUT_MS = 10_000;
@@ -264,12 +277,87 @@ async function removeEphemeralDirectory(configuration: PiNativeConfiguration): P
   }
 }
 
+interface NativeSessionPlan {
+  stateDir: string;
+  /** Present for a selection; a fresh start prepares its store only after configuration succeeds. */
+  store?: PiSessionStore;
+  selected?: ValidatedSession;
+}
+
+/**
+ * Validate durable session storage and any explicit selection before startup
+ * writes Pi configuration or creates Relay, MCP, or Pi resources. Without a
+ * Fabric state folder the adapter keeps its in-memory session and returns no
+ * durable identity.
+ */
+async function planNativeSession(input: AdapterStartInput): Promise<NativeSessionPlan | undefined> {
+  const stateDir = input.runtimeContext.state_dir ?? undefined;
+  const reference = input.runtimeContext.session_ref ?? undefined;
+  if (stateDir === undefined) {
+    if (reference !== undefined) {
+      throw new LifecycleError("session_storage_required", "Durable Pi sessions require retained storage");
+    }
+    return undefined;
+  }
+  if (reference !== undefined && reference.adapter_id !== PI_ADAPTER_ID) {
+    throw new LifecycleError("session_adapter_mismatch", "Session reference targets another adapter");
+  }
+  if (reference === undefined) {
+    return { stateDir };
+  }
+  const store = await sessionStore(stateDir, false);
+  return { stateDir, store, selected: await selectSession(store, reference.session_id) };
+}
+
+class PiSdkDurableSession implements PiDurableSession {
+  private readonly session: AgentSession;
+  private readonly tracker: PiTurnTracker;
+
+  constructor(session: AgentSession, tracker: PiTurnTracker) {
+    this.session = session;
+    this.tracker = tracker;
+  }
+
+  get sessionId(): string {
+    return this.tracker.sessionId;
+  }
+
+  get recoveryWarnings() {
+    return this.tracker.warnings;
+  }
+
+  confirmIdentity(): void {
+    this.tracker.confirmIdentity(this.session.sessionId);
+  }
+
+  beginTurn(identity: { requestId?: string; invocationId?: string }, acknowledgeRecovery: boolean): Promise<boolean> {
+    return this.tracker.begin(identity, acknowledgeRecovery);
+  }
+
+  markUncertain(): void {
+    this.tracker.markUncertain();
+  }
+
+  finishTurn(): Promise<boolean> {
+    return this.tracker.finish();
+  }
+
+  sync(): Promise<void> {
+    return this.tracker.sync();
+  }
+}
+
 class PiSdkSessionHandle implements PiSessionHandle {
   readonly relay?: PiRelayRuntime;
+  readonly durable?: PiSdkDurableSession;
   private readonly session: AgentSession;
   private readonly state: { shutdownRequested: boolean };
   private readonly unsubscribeTurnCounter: () => void;
   private stopped = false;
+  private disposed = false;
+  private synced = false;
+  private durableSettled = false;
+  private startFailed = false;
   private cumulativeTurnCount = 0;
   private initialized = false;
   private requiredTools: readonly string[] = [];
@@ -278,14 +366,18 @@ class PiSdkSessionHandle implements PiSessionHandle {
   private readonly expectedModel: { id: string; provider: string };
   private readonly connections: Map<string, McpReadiness>;
   readonly configuration: PiNativeConfiguration;
+  /** Undo durable startup changes when the host stops a start that failed. */
+  startRollback?: () => Promise<void>;
 
   constructor(session: AgentSession, state: { shutdownRequested: boolean },
     modelRuntime: PiModelRuntime, expectedModel: { id: string; provider: string },
-    connections: Map<string, McpReadiness>, configuration: PiNativeConfiguration, relay?: PiRelayRuntime) {
+    connections: Map<string, McpReadiness>, configuration: PiNativeConfiguration, relay?: PiRelayRuntime,
+    tracker?: PiTurnTracker) {
     this.session = session;
     this.configuration = configuration;
     this.state = state;
     this.relay = relay;
+    this.durable = tracker === undefined ? undefined : new PiSdkDurableSession(session, tracker);
     this.modelRuntime = modelRuntime;
     this.expectedModel = expectedModel;
     this.connections = connections;
@@ -382,8 +474,34 @@ class PiSdkSessionHandle implements PiSessionHandle {
     };
   }
 
-  async stop(): Promise<void> {
+  /**
+   * Sync retained history, or undo a failed start's changes. Runs only after
+   * Pi is disposed, so no native writer can append after the rollback.
+   */
+  private async settleDurable(): Promise<void> {
+    if (this.startFailed && this.startRollback !== undefined) {
+      // The rollback restores and syncs retained history itself. A sync first could fail
+      // on a file the rollback is about to remove, and would then block the rollback.
+      await this.startRollback();
+    } else if (!this.synced) {
+      // Retained native history must be durable before Fabric releases ownership.
+      await this.durable?.sync();
+      this.synced = true;
+    }
+    this.durableSettled = true;
+  }
+
+  async stop(options?: AdapterStopOptions): Promise<void> {
+    this.startFailed ||= options?.startFailed === true;
     if (this.stopped) {
+      // A retried stop finishes what an earlier stop could not: disposal, then durable work.
+      if (!this.disposed) {
+        this.session.dispose();
+        this.disposed = true;
+      }
+      if (!this.durableSettled) {
+        await this.settleDurable();
+      }
       return;
     }
     this.stopped = true;
@@ -408,8 +526,16 @@ class PiSdkSessionHandle implements PiSessionHandle {
       }
       try {
         this.session.dispose();
+        this.disposed = true;
       } catch (error) {
         failure ??= error;
+      }
+      if (this.disposed) {
+        try {
+          await this.settleDurable();
+        } catch (error) {
+          failure ??= error;
+        }
       }
     } finally {
       await removeEphemeralDirectory(this.configuration);
@@ -432,11 +558,17 @@ export class PiSdkSessionFactory implements PiSessionFactory {
       // A runtime without the SDK runs only native interfaces (see terminal.ts).
       throw new LifecycleError("pi_sdk_disabled", "Embedded Pi SDK execution is disabled");
     }
+    // Fabric has already resolved the state folder inside the artifact root and
+    // holds its writer lock. Validate a selected conversation before anything
+    // is written there.
+    const nativeSession = await planNativeSession(input);
     const { pi, configuration, modelRuntime, model, extensionPaths, skillPaths, customTools, mcpServers } =
       await preparePiConfiguration(input);
     const { workspace, agentDir } = configuration;
     let relay: PiRelayRuntime | undefined;
     let handle: PiSdkSessionHandle | undefined;
+    let rollback: (() => Promise<void>) | undefined;
+    let prepare: (() => Promise<void>) | undefined;
     try {
       const settings = pi.SettingsManager.create(workspace, agentDir, { projectTrusted: false });
       relay = await this.relayFactory.start(input, {
@@ -528,26 +660,55 @@ export class PiSdkSessionFactory implements PiSessionFactory {
       const enabled = input.config.tools?.enabled;
       const blocked = input.config.tools?.blocked ?? [];
       const state = { shutdownRequested: false };
+      let sessionManager = pi.SessionManager.inMemory(workspace);
+      let tracker: PiTurnTracker | undefined;
+      if (nativeSession !== undefined) {
+        // With runtime.keep_state the conversation is kept beside the terminal UI's, so a
+        // later runtime can resume it through its SessionRef or the terminal UI.
+        const store = nativeSession.store ?? await sessionStore(nativeSession.stateDir, true);
+        const native = nativeSession.selected ?? await createSession(store, workspace, pi.SessionManager);
+        const created = nativeSession.selected === undefined;
+        let preparation: StorePreparation | undefined;
+        rollback = async () => {
+          // A failed start leaves retained conversation state as it found it.
+          const restored = await rollbackSession(store, native, created).catch(() => false);
+          const reset = await (preparation?.restore() ?? Promise.resolve()).then(() => true, () => false);
+          if (!restored || !reset) {
+            // Fail the stop so the host reports cleanup_unconfirmed; a retried stop retries this.
+            throw new LifecycleError(
+              "pi_session_rollback_failed",
+              "Pi session state could not be fully restored after a failed start",
+            );
+          }
+        };
+        prepare = async () => {
+          preparation = await prepareStore(store, native);
+        };
+        // The current workspace replaces the saved cwd so a moved mount does not
+        // restore an obsolete working directory.
+        sessionManager = openSession(pi.SessionManager, store, native, workspace);
+        tracker = await PiTurnTracker.open(store, native, sessionManager);
+      }
+      // Model, credentials, tools, skills, extensions, MCP, and Relay all come from
+      // the current Fabric configuration; only conversation history is restored.
       const { session } = await pi.createAgentSession({
         cwd: workspace,
         agentDir,
         model,
         modelRuntime,
         resourceLoader,
-        // With runtime.keep_state the conversation is kept beside the terminal UI's, so a
-        // later runtime's terminal UI can resume it; otherwise it lives only in memory.
-        sessionManager: configuration.keepState
-          ? pi.SessionManager.create(workspace, await privateDirectory(configuration.sessionDir).catch((error: unknown) => {
-            throw directoryUnavailable(error);
-          }))
-          : pi.SessionManager.inMemory(workspace),
+        sessionManager,
         settingsManager: settings,
         customTools,
         tools: enabled === null ? undefined : enabled,
         excludeTools: blocked,
       });
       handle = new PiSdkSessionHandle(session, state, modelRuntime,
-        { id: model.id, provider: model.provider }, mcpConnections, configuration, relay);
+        { id: model.id, provider: model.provider }, mcpConnections, configuration, relay, tracker);
+      handle.startRollback = rollback;
+      if (tracker !== undefined && session.sessionId !== tracker.sessionId) {
+        throw new LifecycleError("session_resume_unconfirmed", "Pi did not confirm the selected native session");
+      }
       const blockedNames = new Set(blocked);
       const availableNames = new Set(session.getAllTools().map((tool) => tool.name));
       const missing = (enabled ?? []).filter((name) => !blockedNames.has(name) && !availableNames.has(name));
@@ -581,18 +742,36 @@ export class PiSdkSessionFactory implements PiSessionFactory {
       });
       await requireMcpConnections(mcpConnections);
       handle.initialize((enabled ?? session.getActiveToolNames()).filter((name) => !blockedNames.has(name)));
+      await prepare?.();
       // bindExtensions emits session_start; emitting it here would create a
       // duplicate Relay session scope.
       return handle;
     } catch (error) {
-      await handle?.stop().catch(() => {
-        process.stderr.write("Pi session cleanup failed after adapter startup error\n");
-      });
+      // The handle rolls back only after Pi is disposed, so no native writer can
+      // append after the rollback; without a handle, Pi never opened a writer.
+      let cleanupFailed = false;
+      if (handle !== undefined) {
+        await handle.stop({ startFailed: true }).catch(() => {
+          cleanupFailed = true;
+          process.stderr.write("Pi session cleanup failed after adapter startup error\n");
+        });
+      } else {
+        await rollback?.().catch(() => {
+          cleanupFailed = true;
+          process.stderr.write("Pi session state could not be fully restored after a failed start\n");
+        });
+      }
       await relay?.stop().catch(() => {
         process.stderr.write("NeMo Relay cleanup failed after Pi adapter startup error\n");
       });
       if (handle === undefined) {
         await removeEphemeralDirectory(configuration);
+      }
+      if (cleanupFailed && rollback !== undefined && !(error instanceof LifecycleError && error.code === "cleanup_unconfirmed")) {
+        // Retained conversation state may keep this startup's changes; say so, as the host would.
+        throw new LifecycleError("cleanup_unconfirmed", "Pi startup cleanup could not be confirmed", {
+          metadata: error instanceof LifecycleError ? { start_error_code: error.code } : {},
+        });
       }
       throw error;
     }

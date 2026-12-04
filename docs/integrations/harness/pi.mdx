@@ -365,10 +365,64 @@ and extensions.
 
 ## Understand the Runtime Lifecycle
 
-Each NeMo Fabric runtime owns one in-memory Pi session in a persistent Node.js
-adapter process. Ordered invocations reuse that session and its conversation
-history until the runtime stops. Start a new runtime to change the model,
-skills, extensions, custom tools, or workspace.
+Each NeMo Fabric runtime owns one Pi session in a persistent Node.js adapter
+process. Ordered invocations reuse that session and its conversation history
+until the runtime stops. Start a new runtime to change the model, skills,
+extensions, custom tools, or workspace.
+
+The session is in memory unless `runtime.keep_state` retains it. A retained
+session can continue in a later runtime, as described in
+[Resume a Retained Conversation](#resume-a-retained-conversation).
+
+## Resume a Retained Conversation
+
+Pi supports cold resume: a new runtime can reopen a conversation that an earlier runtime saved. Without `runtime.keep_state`, `Runtime.session_ref` is `None`. To retain conversations, enable `runtime.keep_state` and set an artifact directory:
+
+```python
+config.runtime.keep_state = True
+config.runtime.artifacts = "./artifacts/pi"
+```
+
+NeMo Fabric then supplies the agent's state folder, `<artifact root>/.fabric/state/nvidia.fabric.pi/<agent name>`, and the adapter stores Pi's native JSONL session files in a private `pi-sessions` folder inside it. Pi's terminal UI uses the same folder, so it can also continue these conversations. An embedded SDK runtime started without a session reference creates a new conversation and returns a durable `Runtime.session_ref` immediately, before the first prompt. A runtime that runs Pi's terminal interface returns no `session_ref`.
+
+Save `runtime.session_ref.to_mapping()` in caller-owned storage. To reopen that exact conversation, pass `session_ref=SessionRef.from_mapping(saved_reference)` to `Fabric.start_runtime()`. Omitting `session_ref` always starts a fresh conversation. A runtime that runs Pi's terminal interface instead of the embedded SDK session (`harness.settings.sdk.enabled: false`) fails with `session_resume_unsupported` when given a `session_ref`. Refer to [Resume a Pi Conversation](../../sdk/requests-and-runtimes.mdx#resume-a-pi-conversation) for a complete example.
+
+### Retain the State
+
+A saved reference works only with the files it points to. Retain the following between runtimes:
+
+- The complete artifact state tree, including NeMo Fabric's private relative bindings in `.fabric/state/nvidia.fabric.pi/.sessions`
+- The workspace
+- Externally installed extension and skill files that the configuration references
+
+An agent name is a label: correcting the name does not change the selected session. NeMo Fabric rejects a reference that a different adapter created.
+
+### What Resume Restores
+
+The replacement runtime has a new runtime ID and the same Pi session ID. Each `RunResult.session_ref` confirms the selected conversation.
+
+Resume restores conversation history only. Pi rebuilds the active history, including tool results and compaction. The model, credentials, system instruction, tool policy, skills, extensions, MCP servers, and Relay setup come from the current configuration. The current workspace becomes the session's working directory, and absolute paths inside earlier messages are not rewritten. Pi also restores the conversation's thinking level when its history records one. Branch selection and session switching are not supported.
+
+Before Pi loads a session file, the adapter validates the complete file without changing anything on disk, and accepts only the Pi 1.0.3 session format, version 3. A missing, empty, malformed, truncated, symlinked, or identity-mismatched file fails startup with `session_not_found` or `session_incompatible`, including a file left incomplete by a power loss. The adapter never rewrites the file or replaces it with a fresh conversation. A damaged session index also fails a start without `session_ref`, so a fresh start never overwrites mappings it cannot read.
+
+If startup fails after validation, the adapter undoes what that startup changed: it removes entries Pi appended, restores earlier file permissions, and removes a new conversation that failed to start. When the adapter cannot restore the conversation, the start fails with `cleanup_unconfirmed` and the retained conversation can keep that startup's changes. NeMo Fabric normally stops the adapter process, so the error carries no cleanup handle; inspect the conversation before resuming it. A failure that NeMo Fabric detects only after the adapter reported a successful start ends the adapter process without this rollback.
+
+### Recover an Interrupted Turn
+
+Before each turn, the adapter durably records that the turn started, and after Pi finishes, it durably records completion. If a runtime stops between those records, the resumed runtime reads the native history. Unless the history ends with an assistant response that stopped normally or was aborted, with a result for every tool call, the resumed runtime returns a `session_recovery_required` warning in `Runtime.recovery_warnings`. A turn that left no native messages returns the same warning, because Pi runs extension hooks before it records the prompt, and so does an unreadable turn record. A response that ended in an error or at the output limit counts as uncertain, because Pi might still have been retrying or compacting. The adapter then blocks ordinary invocations before any model call. The same gate applies within a running runtime after a turn ends without confirmed completion, including when the completion record cannot be saved; blocked requests fail with `session_recovery_required`, and the runtime accepts an acknowledged request.
+
+To continue after a recovery warning or error, complete the following steps:
+
+1. Inspect the native history and any external effects of the earlier turn.
+2. Send a new request with `RunRequest(input=..., acknowledge_recovery=True)`.
+
+Acknowledgment sends only the new request. It does not replay or undo the earlier request, and the model can still act on the unfinished history.
+
+The gate covers turns the adapter starts. Configured Pi extensions run with full authority: model work an extension starts from a startup hook, and external work it does in hooks after Pi records the final response, are outside the gate, and a crash during such hooks is not detected. Use only extensions you trust with retained conversations.
+
+### State Ownership
+
+The NeMo Fabric state lock allows one writer for the retained state at a time. After a failed startup, NeMo Fabric keeps that ownership only when it cannot terminate the adapter process or remove its host files, until a retried cleanup succeeds. The adapter syncs native history before stop completes. On Linux and macOS, it keeps its folders at mode `0700` and its files at mode `0600`, tightening a resumed conversation's files after startup succeeds.
 
 ## Current Limitations
 
