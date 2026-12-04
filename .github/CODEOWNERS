@@ -6,33 +6,11 @@
 
 # BEGIN GENERATED ADAPTER MAINTAINERS
 # Generated from MAINTAINERS; run just adapter-maintainers.
-# CLAUDE
-/adapters/python/claude/ @nvidia/nemo-fabric-reviewers @AjayThorve
-/crates/fabric-cli/assets/adapters/claude/ @nvidia/nemo-fabric-reviewers @AjayThorve
-/examples/harbor/swebench/adapters/claude/ @nvidia/nemo-fabric-reviewers @AjayThorve
-/tests/adapters/test_claude*.py @nvidia/nemo-fabric-reviewers @AjayThorve
-/tests/e2e/test_claude*.py @nvidia/nemo-fabric-reviewers @AjayThorve
-/tests/fixtures/claude/ @nvidia/nemo-fabric-reviewers @AjayThorve
-# CODEX
-/adapters/python/codex/ @nvidia/nemo-fabric-reviewers @AjayThorve
-/crates/fabric-cli/assets/adapters/codex/ @nvidia/nemo-fabric-reviewers @AjayThorve
-/tests/adapters/test_codex*.py @nvidia/nemo-fabric-reviewers @AjayThorve
-/tests/e2e/test_codex*.py @nvidia/nemo-fabric-reviewers @AjayThorve
-# HERMES
-/adapters/python/hermes/ @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
-/crates/fabric-cli/assets/adapters/hermes/ @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
-/examples/harbor/swebench/adapters/hermes/ @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
-/tests/adapters/*hermes*.py @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
-/tests/e2e/test_hermes*.py @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
-/tests/fixtures/hermes_plugins/ @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
-/tests/fixtures/hermes-shim-agent/ @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
-# OPENCLAW
-/adapters/python/openclaw/ @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
-/tests/adapters/test_openclaw*.py @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
-/tests/e2e/test_openclaw*.py @nvidia/nemo-fabric-reviewers @sara-tadayon-nv
-# PI
-/adapters/typescript/pi/ @nvidia/nemo-fabric-reviewers @yczhang-nv
-/tests/adapters/test_pi*.py @nvidia/nemo-fabric-reviewers @yczhang-nv
+/adapters/python/claude/ @AjayThorve
+/adapters/python/codex/ @AjayThorve
+/adapters/python/hermes/ @sara-tadayon-nv
+/adapters/python/openclaw/ @sara-tadayon-nv
+/adapters/typescript/pi/ @yczhang-nv
 # END GENERATED ADAPTER MAINTAINERS
 
 # Attribution files require dependency approver review due to change in version(s)
@@ -47,5 +25,4 @@ ATTRIBUTIONS-*.md @nvidia/nemo-fabric-dep-approvers
 
 # Repository access policy requires Fabric maintainer or admin review.
 /.github/CODEOWNERS @nvidia/nemo-fabric-maintainers @nvidia/nemo-fabric-admins
-/MAINTAINERS @nvidia/nemo-fabric-maintainers @nvidia/nemo-fabric-admins
 /CONTRIBUTING.md @nvidia/nemo-fabric-maintainers @nvidia/nemo-fabric-admins

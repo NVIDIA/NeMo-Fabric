@@ -23,8 +23,7 @@ def maintainer_repo(tmp_path: Path) -> Path:
     (tmp_path / "MAINTAINERS").write_text(
         "EXAMPLE\nA: example.adapter\nT: 0\n"
         "M: First Maintainer <first@nvidia.com>\nG: @first\nM: Second Maintainer <second@nvidia.com>\nG: @second\n"
-        "S: Maintained\nF: adapters/python/example/\n"
-        "F: tests/adapters/test_example*.py\n",
+        "S: Maintained\nF: adapters/python/example/\n",
         encoding="utf-8",
     )
     codeowners = tmp_path / ".github/CODEOWNERS"
@@ -68,14 +67,10 @@ def test_generation_preserves_contract_and_other_ownership(maintainer_repo: Path
     owners = (root / ".github/CODEOWNERS").read_text()
     assert owners.startswith("* @org/reviewers\n")
     assert owners.endswith("/docs/ @org/docs\n")
-    assert (
-        "/adapters/python/example/ @nvidia/nemo-fabric-reviewers @first @second"
-        in owners
-    )
-    assert (
-        "/tests/adapters/test_example*.py @nvidia/nemo-fabric-reviewers @first @second"
-        in owners
-    )
+    generated = owners.split(START)[1].split(END)[0]
+    assert [line for line in generated.splitlines() if line.startswith("/")] == [
+        "/adapters/python/example/ @first @second"
+    ]
     generate_maintainers(root, check=True)
 
 
@@ -115,12 +110,11 @@ def test_scaffold_and_example_copies_receive_maintenance(
     copy.write_text(
         '{\n  "adapter_id": "example.adapter",\n  "runner": {"module": "copy"}\n}\n'
     )
-    registry = maintainer_repo / "MAINTAINERS"
-    registry.write_text(registry.read_text() + f"F: {directory}/\n")
     generate_maintainers(maintainer_repo)
     data = json.loads(copy.read_bytes())
     assert data["runner"] == {"module": "copy"}
     assert data["maintenance"]["maintainers"][0]["email"] == "first@nvidia.com"
+    assert f"/{directory}/" not in (maintainer_repo / ".github/CODEOWNERS").read_text()
     copy.write_text(copy.read_text().replace("first@nvidia.com", "stale@nvidia.com"))
     with pytest.raises(ValueError, match="Stale maintainer"):
         generate_maintainers(maintainer_repo, check=True)
@@ -137,7 +131,8 @@ def test_scaffold_and_example_copies_receive_maintenance(
         ("first@nvidia.com", "first@example.com", "Invalid maintainer"),
         ("G: @first\n", "", "one GitHub handle"),
         ("T: 0", "T: 0\nT: 0", "Duplicate"),
-        ("F: tests/adapters/test_example*.py", "F: ../main", "Unsupported ownership"),
+        ("F: adapters/python/example/", "F: ../main", "Unsupported ownership"),
+        ("F: adapters/python/example/", "F: tests/adapters/", "Unsupported ownership"),
         ("A: example.adapter", "A: unknown.adapter", "Unknown adapter"),
         ("F: adapters/python/example/", "F: adapters/python/other/", "Missing adapter"),
     ],

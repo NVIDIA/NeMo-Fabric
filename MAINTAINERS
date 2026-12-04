@@ -17,11 +17,6 @@ M: Ajay Thorve <athorve@nvidia.com>
 G: @AjayThorve
 S: Maintained
 F: adapters/python/claude/
-F: crates/fabric-cli/assets/adapters/claude/
-F: examples/harbor/swebench/adapters/claude/
-F: tests/adapters/test_claude*.py
-F: tests/e2e/test_claude*.py
-F: tests/fixtures/claude/
 
 CODEX
 A: nvidia.fabric.codex
@@ -30,9 +25,6 @@ M: Ajay Thorve <athorve@nvidia.com>
 G: @AjayThorve
 S: Maintained
 F: adapters/python/codex/
-F: crates/fabric-cli/assets/adapters/codex/
-F: tests/adapters/test_codex*.py
-F: tests/e2e/test_codex*.py
 
 HERMES
 A: nvidia.fabric.hermes
@@ -41,12 +33,6 @@ M: Sara Tadayon <stadayon@nvidia.com>
 G: @sara-tadayon-nv
 S: Maintained
 F: adapters/python/hermes/
-F: crates/fabric-cli/assets/adapters/hermes/
-F: examples/harbor/swebench/adapters/hermes/
-F: tests/adapters/*hermes*.py
-F: tests/e2e/test_hermes*.py
-F: tests/fixtures/hermes_plugins/
-F: tests/fixtures/hermes-shim-agent/
 
 OPENCLAW
 A: nvidia.fabric.openclaw
@@ -55,8 +41,6 @@ M: Sara Tadayon <stadayon@nvidia.com>
 G: @sara-tadayon-nv
 S: Maintained
 F: adapters/python/openclaw/
-F: tests/adapters/test_openclaw*.py
-F: tests/e2e/test_openclaw*.py
 
 PI
 A: nvidia.fabric.pi
@@ -65,4 +49,3 @@ M: Yuchen Zhang <yuchenz@nvidia.com>
 G: @yczhang-nv
 S: Maintained
 F: adapters/typescript/pi/
-F: tests/adapters/test_pi*.py

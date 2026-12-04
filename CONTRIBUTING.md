@@ -40,8 +40,8 @@ The registry follows the Linux MAINTAINERS style: `M:` names a maintainer,
 `S:` records maintenance status, and repeated `F:` lines identify owned files.
 Maintainers use `Full Name <email@nvidia.com>` in `M:`. This repository adds
 `G:` for each maintainer's GitHub handle in the same order, `A:` for the adapter
-ID, and `T:` for its tier. File patterns are repository-relative
-CODEOWNERS patterns, with trailing `/` matching an entire directory tree.
+ID, and `T:` for its tier. `F:` identifies the repository-relative adapter
+package directory, with trailing `/` matching its entire directory tree.
 
 To change ownership, edit `MAINTAINERS`, then run:
 
@@ -56,15 +56,14 @@ catalog, and the generated section of `.github/CODEOWNERS`. The descriptor
 block is informational metadata carried through the descriptor's existing
 additive fields. CI checks that ownership matches the registry.
 
-GitHub requests the named maintainer and the existing reviewer team for PRs
-touching the adapter package or its listed tests and fixtures. Drafts receive
+GitHub requests the named maintainer for PRs touching the corresponding adapter
+directory under `adapters/`. These directory rules override the repository-wide
+default CODEOWNER for adapter files. Tests, fixtures, CLI assets, and examples
+use the repository's existing ownership rules. Drafts receive
 requests when marked ready for review. Requests use CODEOWNERS from the PR's
 base branch, so ownership starts working after that branch contains the change.
-Each named maintainer must retain repository write access. All three initial
-maintainers are already members of the reviewer team; this adds direct review
-requests while keeping that team on every adapter ownership rule. Any listed
-code owner's approval can satisfy GitHub's required code-owner review; the
-named maintainer's personal approval is not additionally required.
+Each named maintainer must retain repository write access. For adapter files,
+GitHub's required code-owner review is assigned to the named maintainer.
 
 ## Development Setup
 

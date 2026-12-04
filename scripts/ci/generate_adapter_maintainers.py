@@ -13,7 +13,6 @@ from pathlib import Path
 
 START = "# BEGIN GENERATED ADAPTER MAINTAINERS"
 END = "# END GENERATED ADAPTER MAINTAINERS"
-REVIEWERS = "@nvidia/nemo-fabric-reviewers"
 
 
 def read_maintainers(path: Path) -> list[dict]:
@@ -62,14 +61,9 @@ def read_maintainers(path: Path) -> list[dict]:
             "maintainers": maintainers,
         }
         for pattern in entry["F"]:
-            if not pattern.startswith(
-                (
-                    "adapters/",
-                    "tests/",
-                    "crates/fabric-cli/assets/adapters/",
-                    "examples/harbor/swebench/adapters/",
-                )
-            ) or re.search(r"\s|\.\.|[!#\\\[\]]", pattern):
+            if not pattern.startswith("adapters/") or re.search(
+                r"\s|\.\.|[!#\\\[\]]", pattern
+            ):
                 raise ValueError(f"Unsupported ownership pattern: {pattern}")
     if not entries:
         raise ValueError("No adapter maintainers found")
@@ -94,7 +88,7 @@ def generate_maintainers(root: Path, *, check: bool = False) -> None:
             raise ValueError(f"Unknown adapter ID: {entry['A']}")
         for path, data in descriptors[entry["A"]]:
             package = path.parent.relative_to(root).as_posix() + "/"
-            if package not in entry["F"]:
+            if package.startswith("adapters/") and package not in entry["F"]:
                 raise ValueError(f"Missing adapter package ownership: {package}")
             if data.get("maintenance") != entry["maintenance"]:
                 # Preserve the descriptor's existing formatting and unrelated fields.
@@ -117,8 +111,7 @@ def generate_maintainers(root: Path, *, check: bool = False) -> None:
         owners = " ".join(
             "@" + item["github"] for item in entry["maintenance"]["maintainers"]
         )
-        lines.append(f"# {entry['title']}")
-        lines.extend(f"/{pattern} {REVIEWERS} {owners}" for pattern in entry["F"])
+        lines.extend(f"/{pattern} {owners}" for pattern in entry["F"])
     lines.append(END)
     codeowners = root / ".github/CODEOWNERS"
     original = codeowners.read_text(encoding="utf-8")
