@@ -77,6 +77,15 @@ reliability, or reproducibility.
 
 ## Validation
 
+The pre-commit CI job audits every maintained Python project with
+`just audit-python` (`uv audit --locked`, including optional and development
+dependencies), and the full Rust feature graph with
+`bash scripts/lint/check_cargo_dependencies.sh` (`cargo deny ... check advisories`).
+Use the uv and cargo-deny versions pinned in `ci_check.yml`. Findings fail CI;
+do not add suppressions merely to enable a new gate. Python/Rust license and
+attribution checks remain separate in the existing `attributions-python`,
+`attributions-rust`, and `license-diff` hooks.
+
 Start with the narrowest useful checks:
 
 ```bash
@@ -105,6 +114,8 @@ source instead of assuming local success proves remote success.
 - `.gitlab-ci.yml`
 - `RELEASING.md`
 - `Cargo.lock`
+- `deny.toml`
+- `scripts/lint/check_cargo_dependencies.sh`
 - `uv.lock`
 - `docs/package-lock.json`
 - `justfile`

@@ -32,7 +32,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8
         with:
-          version: 0.9.22
+          version: 0.13.4
           enable-cache: true
           cache-dependency-glob: uv.lock
 
@@ -48,10 +48,10 @@ jobs:
           toolchain: stable
           cache: false
 
-      - name: Install just and cargo-about
+      - name: Install just, cargo-about and cargo-deny
         uses: taiki-e/install-action@c070f87102a1c75b3183910f391c1cb887fe13c8 # v2.77.6
         with:
-          tool: just@1.50.0,cargo-about@0.9.0
+          tool: just@1.50.0,cargo-about@0.9.0,cargo-deny@0.19.1
 
       - name: Cache pre-commit environments
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5

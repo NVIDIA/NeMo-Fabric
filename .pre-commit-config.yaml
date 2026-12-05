@@ -46,6 +46,23 @@ repos:
         files: '(^|/)(pyproject\.toml|uv\.lock)$'
         pass_filenames: false
 
+  # Dependency vulnerabilities; run even when lockfiles did not change.
+  - repo: local
+    hooks:
+      - id: uv-audit
+        name: Python dependency vulnerabilities (all project lockfiles)
+        entry: just audit-python
+        language: system
+        always_run: true
+        pass_filenames: false
+
+      - id: cargo-deny
+        name: Rust dependency vulnerabilities
+        entry: bash scripts/lint/check_cargo_dependencies.sh
+        language: system
+        always_run: true
+        pass_filenames: false
+
   # Third-party software attributions
   - repo: local
     hooks:
