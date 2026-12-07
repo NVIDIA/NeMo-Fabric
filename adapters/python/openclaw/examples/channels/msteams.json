@@ -1,0 +1,37 @@
+{
+  "agent_id": "default",
+  "plugins": {
+    "external": {
+      "paths": ["/opt/openclaw/plugins/msteams"],
+      "entries": {"msteams": {"enabled": true}}
+    }
+  },
+  "channel_config": {
+    "channels": {
+      "msteams": {
+        "appId": "00000000-0000-0000-0000-000000000001",
+        "appPassword": {"source": "env", "provider": "default", "id": "MSTEAMS_APP_PASSWORD"},
+        "tenantId": "00000000-0000-0000-0000-000000000002",
+        "legacyWebhook": {"port": 3978, "host": "127.0.0.1"},
+        "dmPolicy": "allowlist",
+        "allowFrom": ["00000000-0000-0000-0000-000000000003"],
+        "groupPolicy": "allowlist",
+        "groupAllowFrom": ["00000000-0000-0000-0000-000000000003"],
+        "requireMention": true,
+        "replyStyle": "thread",
+        "historyLimit": 20,
+        "teams": {
+          "19:team@thread.tacv2": {
+            "requireMention": true,
+            "channels": {
+              "19:general@thread.tacv2": {"requireMention": false}
+            }
+          }
+        }
+      }
+    },
+    "bindings": [
+      {"agentId": "default", "match": {"channel": "msteams"}}
+    ]
+  }
+}

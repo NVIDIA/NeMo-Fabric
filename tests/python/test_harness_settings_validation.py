@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -293,6 +295,81 @@ def test_openclaw_rejects_agent_runtime_setting(tmp_path: Path):
                 adapter_id="nvidia.fabric.openclaw",
             ),
             base_dir=tmp_path,
+        )
+
+
+@pytest.mark.parametrize(
+    "channel", ["telegram", "discord", "slack", "msteams", "wechat"]
+)
+def test_openclaw_channel_examples_match_descriptor_schema(
+    tmp_path: Path, channel: str
+):
+    settings = json.loads(
+        (ROOT / f"adapters/python/openclaw/examples/channels/{channel}.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    plan = Fabric().plan(
+        _config(settings, adapter_id="nvidia.fabric.openclaw"), base_dir=tmp_path
+    )
+
+    assert plan.config.harness.settings == settings
+
+
+@pytest.mark.parametrize(
+    ("channels", "field"),
+    [
+        pytest.param(
+            {"telegram": {"botToken": "123456:raw-secret"}},
+            "channels.telegram.botToken",
+            id="raw-secret",
+        ),
+        pytest.param(
+            {
+                "discord": {
+                    "accounts": {
+                        "support": {
+                            "token": {
+                                "source": "exec",
+                                "provider": "default",
+                                "id": "vault read discord",
+                            }
+                        }
+                    }
+                }
+            },
+            "channels.discord.accounts.support.token",
+            id="exec-secret-ref",
+        ),
+        pytest.param(
+            {"telegram": {"tokenFile": "/run/secrets/telegram"}},
+            "channels.telegram.tokenFile",
+            id="token-file",
+        ),
+        pytest.param(
+            {"msteams": {"appPassword": "raw-teams-secret"}},
+            "channels.msteams.appPassword",
+            id="teams-raw-secret",
+        ),
+        pytest.param({"whatsapp": {"enabled": True}}, "channels", id="whatsapp"),
+    ],
+)
+def test_openclaw_channel_schema_rejects_unsupported_settings(
+    tmp_path: Path, channels: dict[str, Any], field: str
+):
+    settings = {
+        "channel_config": {
+            "channels": channels,
+            "bindings": [{"agentId": "default", "match": {"channel": "telegram"}}],
+        }
+    }
+
+    with pytest.raises(
+        FabricConfigError, match=re.escape(f"harness.settings.channel_config.{field}")
+    ):
+        Fabric().plan(
+            _config(settings, adapter_id="nvidia.fabric.openclaw"), base_dir=tmp_path
         )
 
 

@@ -144,11 +144,47 @@ def write_relay_atif():
             (directory / name).write_text('{"schema_version": "ATIF-v1.6"}')
 
 
+channel_status_calls = 0
+
+
+def channels_status_rpc():
+    """Serve scripted channel snapshots, or every configured account connected."""
+    global channel_status_calls
+    channel_status_calls += 1
+    if log_path := os.environ.get("FAKE_OPENCLAW_CHANNEL_STATUS_CALLS"):
+        Path(log_path).write_text(str(channel_status_calls), encoding="utf-8")
+    if script := os.environ.get("FAKE_OPENCLAW_CHANNEL_STATUS"):
+        snapshots = json.loads(script)
+        return {
+            "channelAccounts": snapshots[min(channel_status_calls, len(snapshots)) - 1]
+        }
+    config = json.loads(Path(os.environ["OPENCLAW_CONFIG_PATH"]).read_text())
+    accounts = {}
+    for name, channel in config.get("channels", {}).items():
+        if name == "defaults":
+            continue
+        ids = list(channel.get("accounts", {})) or ["default"]
+        accounts[name] = [
+            {
+                "accountId": account,
+                "enabled": True,
+                "configured": True,
+                "running": True,
+                "connected": True,
+                "lifecycle": "ready",
+            }
+            for account in ids
+        ]
+    return {"channelAccounts": accounts}
+
+
 def session_rpc(method, params):
     if method == "plugins.list":
         return plugins_rpc()
     if method == "nemoRelay.status":
         return relay_status_rpc()
+    if method == "channels.status":
+        return channels_status_rpc()
     if method == "sessions.create":
         key = params["key"].lower()
         if key in native_sessions:
@@ -203,6 +239,15 @@ if readonly_path := os.environ.get("FAKE_OPENCLAW_CONFIG_READONLY"):
 if pid_path := os.environ.get("FAKE_OPENCLAW_PID"):
     with open(pid_path, "w", encoding="utf-8") as stream:
         stream.write(str(os.getpid()))
+if env_path := os.environ.get("FAKE_OPENCLAW_ENV_CAPTURE"):
+    with open(env_path, "w", encoding="utf-8") as stream:
+        json.dump(
+            {
+                name: os.environ.get(name)
+                for name in os.environ["FAKE_OPENCLAW_ENV_NAMES"].split(",")
+            },
+            stream,
+        )
 
 
 def stop_gateway(*_unused):

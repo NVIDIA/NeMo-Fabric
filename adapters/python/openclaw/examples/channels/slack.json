@@ -1,0 +1,44 @@
+{
+  "agent_id": "default",
+  "plugins": {
+    "external": {
+      "paths": ["/opt/openclaw/plugins/slack"],
+      "entries": {"slack": {"enabled": true}}
+    }
+  },
+  "channel_config": {
+    "channels": {
+      "slack": {
+        "mode": "socket",
+        "botToken": {"source": "env", "provider": "default", "id": "SLACK_BOT_TOKEN"},
+        "appToken": {"source": "env", "provider": "default", "id": "SLACK_APP_TOKEN"},
+        "dmPolicy": "allowlist",
+        "allowFrom": ["U0123456789"],
+        "groupPolicy": "allowlist",
+        "requireMention": true,
+        "channels": {
+          "C0123456789": {
+            "enabled": true,
+            "requireMention": false,
+            "users": ["U0123456789"],
+            "replyToMode": "all"
+          }
+        },
+        "replyToMode": "first",
+        "historyLimit": 20,
+        "thread": {"historyScope": "thread", "initialHistoryLimit": 10},
+        "accounts": {
+          "ops": {
+            "mode": "http",
+            "botToken": {"source": "env", "provider": "default", "id": "SLACK_OPS_BOT_TOKEN"},
+            "signingSecret": {"source": "env", "provider": "default", "id": "SLACK_OPS_SIGNING_SECRET"},
+            "webhookPath": "/slack/ops/events"
+          }
+        }
+      }
+    },
+    "bindings": [
+      {"agentId": "default", "match": {"channel": "slack", "accountId": "*"}}
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "agent_id": "default",
+  "plugins": {
+    "external": {
+      "paths": ["/opt/openclaw/plugins/openclaw-weixin"],
+      "entries": {"openclaw-weixin": {"enabled": true}}
+    }
+  },
+  "channel_config": {
+    "channels": {
+      "openclaw-weixin": {"enabled": true}
+    },
+    "bindings": [
+      {"agentId": "default", "match": {"channel": "openclaw-weixin"}}
+    ]
+  }
+}
