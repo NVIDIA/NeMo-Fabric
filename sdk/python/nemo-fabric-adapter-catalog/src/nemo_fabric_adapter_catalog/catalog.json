@@ -818,7 +818,12 @@
           "accepts": [
             "models",
             "models.base_url",
+            "instructions.system",
             "runtime.max_turns"
+          ],
+          "system_instruction_modes": [
+            "replace",
+            "append"
           ]
         },
         "config_schema": {
@@ -913,7 +918,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "00b73dd4cc1f58bbb952d95ce83b6268dcda7c64e2896ff9e0a6f3f2f0d52e0d",
+      "sha256": "1b7f9e92ebb842fa67ca8318d51e4f439178420ebbe23aefc291582b81d59001",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {

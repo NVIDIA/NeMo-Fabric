@@ -16,6 +16,8 @@ from nemo_fabric import (
     FabricConfig,
     FabricConfigError,
     HarnessConfig,
+    InstructionConfig,
+    InstructionsConfig,
     MetadataConfig,
     ModelConfig,
     RuntimeConfig,
@@ -71,6 +73,38 @@ async def test_plan_doctor_and_run_real_freehand(freehand_config, api_server, pr
     assert result.output["response"]
 
 
+@pytest.mark.parametrize("provider", ["openai-responses", "openai-chat", "anthropic"])
+@pytest.mark.parametrize("mode", ["replace", "append"])
+async def test_system_instructions_reach_each_provider_once_per_warm_invocation(
+    freehand_config, api_server, provider, mode
+):
+    marker = "Use this literal policy: {transcript_path} / {image_part} / {{review}}."
+    freehand_config.models["default"].provider = provider
+    freehand_config.instructions = InstructionsConfig(
+        system=InstructionConfig(content=marker, mode=mode)
+    )
+    plan = Fabric().plan(freehand_config)
+    assert plan.config.instructions.system.content == marker
+    assert plan.config.instructions.system.mode == mode
+    async with await Fabric().start_runtime(freehand_config) as runtime:
+        for text in ("First review.", "Follow-up review."):
+            result = await runtime.invoke(input=text)
+            assert result.status == "succeeded", result.to_mapping()
+    captured = requests.get(f"{api_server}/_requests", timeout=5).json()
+    assert len(captured) == 2
+    for request in captured:
+        if provider == "openai-responses":
+            prompt = request["instructions"]
+        elif provider == "openai-chat":
+            prompt = request["messages"][0]["content"]
+        else:
+            prompt = request["system"]
+        assert prompt.count(marker) == 1
+        assert ("You are a coding agent." in prompt) is (mode == "append")
+        if mode == "replace":
+            assert prompt == marker
+
+
 async def test_real_shell_tool_and_two_sdk_invocations(freehand_config, api_server):
     response = await asyncio.to_thread(
         requests.post,
@@ -111,6 +145,22 @@ def test_metadata_only_rejects_unsupported_fields(freehand_config, monkeypatch):
     )
     with pytest.raises(FabricConfigError):
         Fabric().plan(freehand_config)
+
+
+@pytest.mark.parametrize("mode", ["replace", "append"])
+def test_system_instruction_admission_does_not_import_freehand(
+    freehand_config, monkeypatch, mode
+):
+    from nemo_fabric_adapter_catalog import get_adapter_descriptor
+
+    monkeypatch.setitem(sys.modules, "freehand", None)
+    freehand_config.instructions = InstructionsConfig(
+        system=InstructionConfig(content="Review correctness.", mode=mode)
+    )
+    descriptor = get_adapter_descriptor("nvidia.fabric.freehand")
+    assert inspect_adapter(freehand_config, descriptor).issues == []
+    plan = Fabric().plan(freehand_config)
+    assert plan.config.instructions.system.mode == mode
 
 
 async def test_module_protocol_cleans_up_on_eof(freehand_config, tmp_path):

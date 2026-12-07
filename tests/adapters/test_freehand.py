@@ -102,7 +102,7 @@ async def runtime_fixture(payload):
         await value.stop()
 
 
-def test_descriptor_claims_only_phase_one():
+def test_descriptor_claims_lifecycle_and_system_instructions():
     from jsonschema import Draft202012Validator
 
     descriptor = json.loads(
@@ -115,8 +115,10 @@ def test_descriptor_claims_only_phase_one():
     assert descriptor["config"]["accepts"] == [
         "models",
         "models.base_url",
+        "instructions.system",
         "runtime.max_turns",
     ]
+    assert descriptor["config"]["system_instruction_modes"] == ["replace", "append"]
     assert descriptor["capabilities"] == dict.fromkeys(
         ["service", "streaming", "updates", "cancellation", "session_resume"], False
     )
@@ -144,6 +146,90 @@ async def test_start_maps_config_without_inference(runtime, payload, mock_send):
     assert "fixture-key" not in (agent.h / "config.json").read_text()
     assert not agent.items
     mock_send.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", [None, "replace", "append"])
+async def test_system_instructions_are_literal_and_stable_across_warm_turns(
+    payload, context, mock_send, model_reply, mode
+):
+    content = "Review exactly once: {transcript_path}, {image_part}, and {{literal}}."
+    value = {"content": content}
+    if mode is not None:
+        value["mode"] = mode
+    payload["config"].instructions = contract.AgentInstructionsConfig.from_mapping(
+        {"system": value}
+    )
+    runtime = adapter.FreehandRuntime()
+    seen = []
+
+    def send(*_):
+        seen.append(runtime._agent.prompt)
+        return copy.deepcopy(model_reply)
+
+    mock_send.side_effect = send
+    try:
+        await runtime.start(payload)
+        prompt = runtime._agent.prompt
+        assert prompt.count(content) == 1
+        if mode == "append":
+            assert prompt.startswith("You are a coding agent.")
+            assert str(runtime._agent.h / "transcript.json") in prompt
+            assert prompt.endswith("\n\n" + content)
+        else:
+            assert prompt == content
+        assert (runtime._agent.h / "prompt.md").read_text() == prompt
+        mock_send.assert_not_called()
+        payload["config"].instructions.system.content = "Changed after startup."
+        for text in ("First review.", "Follow-up review."):
+            result = await runtime.invoke(contract.AgentRunRequest(input=text), context)
+            assert result.status == "succeeded"
+        assert seen == [prompt, prompt]
+    finally:
+        await runtime.stop()
+
+
+async def test_system_instructions_do_not_leak_between_runtimes(payload, tmp_path):
+    home = tmp_path / "ambient-freehand"
+    home.mkdir()
+    (home / "AGENTS.md").write_text("Ambient instruction must not be loaded.")
+    (tmp_path / "AGENTS.md").write_text("Project instruction must not be loaded.")
+    os.environ["FREEHAND_HOME"] = str(home)
+    payload["config"].instructions = contract.AgentInstructionsConfig(
+        system=contract.AgentInstructionConfig(content="First runtime's instruction.")
+    )
+    first, second = adapter.FreehandRuntime(), adapter.FreehandRuntime()
+    try:
+        await first.start(payload)
+        payload["config"].instructions = None
+        await second.start(payload)
+        assert first._agent.prompt == "First runtime's instruction."
+        assert "First runtime's instruction." not in second._agent.prompt
+        assert second._agent.prompt.startswith("You are a coding agent.")
+        for runtime in (first, second):
+            assert "Ambient instruction" not in runtime._agent.prompt
+            assert "Project instruction" not in runtime._agent.prompt
+    finally:
+        await first.stop()
+        await second.stop()
+
+
+@pytest.mark.parametrize("part", ["instructions_extension", "system_extension"])
+async def test_unsupported_instruction_options_fail_before_creating_state(
+    payload, part
+):
+    instructions = contract.AgentInstructionsConfig(
+        system=contract.AgentInstructionConfig(content="Review the code.")
+    )
+    if part == "instructions_extension":
+        instructions.extensions["unknown"] = True
+    else:
+        instructions.system.extensions["unknown"] = True
+    payload["config"].instructions = instructions
+    runtime = adapter.FreehandRuntime()
+    with pytest.raises(lifecycle.LifecycleError) as caught:
+        await runtime.start(payload)
+    assert caught.value.code == "freehand_unsupported_config"
+    assert runtime._directory is None
 
 
 async def test_invoke_returns_standard_result_and_usage(runtime, context, mock_send):

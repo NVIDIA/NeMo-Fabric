@@ -14,8 +14,10 @@
     "accepts": [
       "models",
       "models.base_url",
+      "instructions.system",
       "runtime.max_turns"
-    ]
+    ],
+    "system_instruction_modes": ["replace", "append"]
   },
   "model_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

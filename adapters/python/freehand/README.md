@@ -60,11 +60,31 @@ Startup initializes the native agent without inference. Each invocation uses `Ag
 | Model `provider` | `openai-responses`, `openai-chat`, or `anthropic`; these values select Freehand's native API protocol. |
 | Model `base_url` | Optional for Responses and Anthropic; required for `openai-chat`. Include the API version expected by the endpoint. |
 | Model `api_key_env` | Required environment-variable name. A missing or empty variable fails startup; saved Freehand credentials are not used. |
+| `instructions.system` | Replace the bundled prompt or append literal instructions after it. Omission preserves the bundled prompt. |
 | `runtime.max_turns` | Maximum loop iterations per invocation. Omission retains Freehand's 1,000-iteration default. |
 | `runtime.timeout_seconds` | Fabric's total invocation deadline. Expiry aborts native work and requires a new runtime. |
 | `environment.workspace` | Existing working directory for native shell commands. |
 
-The adapter preserves Freehand's bundled prompt. It rejects system-instruction overrides, sampling settings, custom harness settings, skills, MCP, tool policies, and registered workflows. It does not load the user's project instruction files or attach user lifecycle hooks. Calls use API-key authentication; interactive sign-in is outside this adapter's scope.
+The adapter rejects sampling settings, custom harness settings, skills, MCP, tool policies, and registered workflows. It does not load the user's project instruction files or attach user lifecycle hooks. Calls use API-key authentication; interactive sign-in is outside this adapter's scope.
+
+## System Instructions (Phase 2.1)
+
+Configure `instructions.system` before starting a runtime. `append` retains Freehand's bundled runtime guidance and adds the supplied text after it; `replace` uses only the supplied text. When the instruction is present and its mode is omitted, Fabric defaults to `replace`.
+
+The following configuration preserves Freehand's prompt and adds a review policy:
+
+```python
+from nemo_fabric import InstructionConfig, InstructionsConfig
+
+config.instructions = InstructionsConfig(
+    system=InstructionConfig(
+        content="Review correctness risks and cite the relevant file and line.",
+        mode="append",
+    )
+)
+```
+
+Instructions are applied once at startup and remain unchanged across warm invocations. User text is literal, including strings such as `{transcript_path}` and `{image_part}`; those placeholders are expanded only in Freehand's bundled prompt. Each runtime owns its prompt and does not import instructions from the user's global Freehand home or project instruction files. Native interfaces and live configuration updates remain deferred.
 
 ## Results and Limits
 
@@ -72,4 +92,4 @@ Only native `done` and `replied` statuses count as success. Turn limits, refusal
 
 Retained context is bounded at 16 MiB of serialized native messages before each model request. Exceeding the bound fails the invocation and requires a new runtime. Shell output and transcript edits otherwise follow Freehand's native behavior. NeMo Fabric supplies no additional sandbox; use a dedicated workspace and the appropriate process/container boundary for shell execution.
 
-Phase 1 supports one active invocation per runtime. User-facing cancellation/steering, cold resume, native interfaces, OpenShell deployment qualification, Harbor qualification, Relay, and streaming are deferred. Internal timeout cleanup does not advertise the optional cancellation capability.
+The adapter supports one active invocation per runtime. Phase 1 implements the buffered lifecycle; phase 2.1 adds system-instruction configuration. The remaining phase-2 model controls, harness settings, skills, MCP, and tool controls are planned separately. User-facing cancellation/steering, cold resume, native interfaces, OpenShell deployment qualification, Harbor qualification, Relay, and streaming are deferred. Internal timeout cleanup does not advertise the optional cancellation capability.

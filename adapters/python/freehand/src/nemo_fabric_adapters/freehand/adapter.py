@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from nemo_fabric_adapter_contract import models as contract
+from nemo_fabric_adapters.common import instructions as common_instructions
 from nemo_fabric_adapters.common import lifecycle
 from nemo_fabric_adapters.common.utils import normalize_user_input
 
@@ -79,15 +80,19 @@ class FreehandRuntime:
         ):
             raise lifecycle.LifecycleError(
                 "freehand_unsupported_model_config",
-                "Freehand phase 1 does not support extra model settings",
+                "Freehand does not yet support extra model settings",
             )
+        instruction = common_instructions.system_instruction(
+            config, adapter="Freehand", supported_modes={"replace", "append"}
+        )
         if (
             config.extensions
             or (
                 config.harness
                 and (config.harness.settings or config.harness.extensions)
             )
-            or config.instructions
+            or (config.instructions and config.instructions.extensions)
+            or (instruction and instruction.extensions)
             or config.skills
             or config.mcp
             or config.tools
@@ -98,7 +103,7 @@ class FreehandRuntime:
         ):
             raise lifecycle.LifecycleError(
                 "freehand_unsupported_config",
-                "Freehand phase 1 supports models and runtime.max_turns only",
+                "Freehand supports models, system instructions, and runtime.max_turns only",
             )
         base_url = model.base_url or _PROVIDERS[model.provider]
         if not base_url:
@@ -143,6 +148,15 @@ class FreehandRuntime:
         )
         self._agent = FabricAgent(root)
         self._agent.start()
+        if instruction is not None:
+            # Native startup expands its own {transcript_path}/{image_part}
+            # placeholders. Compose afterward so user text stays literal.
+            self._agent.prompt = (
+                self._agent.prompt + "\n\n" + instruction.content
+                if instruction.mode == "append"
+                else instruction.content
+            )
+            (root / "prompt.md").write_text(self._agent.prompt, encoding="utf-8")
 
     async def invoke(
         self,

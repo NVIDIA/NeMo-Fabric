@@ -15,6 +15,6 @@ pip install 'nemo-fabric-adapters-freehand[harness]'
 
 Install the SDK, adapter, and harness together with `pip install 'nemo-fabric[freehand]'`. Select adapter ID `nvidia.fabric.freehand`. Configure exactly one model with provider `openai-responses`, `openai-chat`, or `anthropic`, its exact model ID, and an API-key environment-variable name. `openai-chat` also requires a base URL. Linux and macOS with POSIX bash are supported.
 
-The bare package excludes the harness. The `harness` and `full` extras both install `freehand-ai==0.1.2`. Phase 1 excludes user-facing cancellation, cold resume, native interfaces, MCP, skills, Relay, and streaming.
+The bare package excludes the harness. The `harness` and `full` extras both install `freehand-ai==0.1.2`. System instructions support `replace` and `append` modes through `instructions.system`; omission preserves Freehand's bundled prompt. User-facing cancellation, cold resume, native interfaces, MCP, skills, Relay, and streaming remain deferred.
 
 Refer to the [adapter guide](https://github.com/NVIDIA/NeMo-Fabric/tree/main/adapters/python/freehand) for configuration, lifecycle behavior, limits, and examples.
