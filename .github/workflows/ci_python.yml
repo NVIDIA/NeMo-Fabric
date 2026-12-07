@@ -265,6 +265,86 @@ jobs:
       - name: Test ordinary Hermes adapter behavior
         run: just --set hermes_commit '${{ matrix.hermes.commit }}' test-hermes
 
+  openclaw-native:
+    name: OpenClaw native interfaces (${{ matrix.openclaw.version }}, Python 3.12)
+    if: ${{ (inputs.ref_type || github.ref_type) != 'tag' && !inputs.skip_tests }}
+    runs-on: ubuntu-24.04
+    # Each lane runs about 15 minutes of real Gateway, browser and terminal turns.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep in step with SUPPORTED_OPENCLAW_VERSIONS in the OpenClaw adapter.
+        # The older pin also qualifies the retained-state upgrade to the newer one.
+        openclaw:
+          - version: '2026.9.34'
+            upgrade: '2026.11.13'
+          - version: '2026.11.13'
+            upgrade: ''
+    env:
+      UV_PYTHON: '3.12'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@150fca883cd4034361b621bd4e6a9d34e5143606 # v1.15.4
+        with:
+          toolchain: stable
+          cache: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6
+        with:
+          node-version: 24
+
+      - name: Install just
+        uses: taiki-e/install-action@c070f87102a1c75b3183910f391c1cb887fe13c8 # v2.77.6
+        with:
+          tool: just@1.50.0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          shared-key: fabric-rust-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install the pinned OpenClaw
+        env:
+          OPENCLAW_VERSION: ${{ matrix.openclaw.version }}
+          OPENCLAW_UPGRADE_VERSION: ${{ matrix.openclaw.upgrade }}
+        run: |
+          set -euo pipefail
+          # Install each version into its own prefix, as the adapter README does globally.
+          install_openclaw() {
+            local version="$1" variable="$2"
+            local prefix="$RUNNER_TEMP/openclaw-$version"
+            npm install --global --prefix "$prefix" --allow-scripts=openclaw \
+              --no-audit --no-fund "openclaw@$version"
+            "$prefix/bin/openclaw" --version
+            echo "$variable=$prefix/bin/openclaw" >> "$GITHUB_ENV"
+          }
+          install_openclaw "$OPENCLAW_VERSION" FABRIC_OPENCLAW_TEST_COMMAND
+          if [[ -n "$OPENCLAW_UPGRADE_VERSION" ]]; then
+            install_openclaw "$OPENCLAW_UPGRADE_VERSION" FABRIC_OPENCLAW_UPGRADE_COMMAND
+          fi
+
+      - name: Install test dependencies and headless Chromium
+        run: |
+          uv venv --python "$UV_PYTHON" .venv
+          uv sync --frozen --no-default-groups --group adapter-tests --group native-interface-tests --group test
+          uv run --no-sync playwright install --with-deps chromium
+
+      - name: Qualify the OpenClaw native interfaces
+        run: just --set no_uv true test-openclaw-native
+
   opencode-e2e:
     name: OpenCode E2E
     if: ${{ (inputs.ref_type || github.ref_type) != 'tag' && !inputs.skip_tests }}
@@ -426,8 +506,8 @@ jobs:
 
   build-wheels:
     name: Build wheels (${{ matrix.platform }})
-    needs: [test, relay-cli, hermes]
-    if: ${{ always() && (needs.test.result == 'success' || needs.test.result == 'skipped') && (needs.relay-cli.result == 'success' || needs.relay-cli.result == 'skipped') && (needs.hermes.result == 'success' || needs.hermes.result == 'skipped') }}
+    needs: [test, relay-cli, hermes, openclaw-native]
+    if: ${{ always() && (needs.test.result == 'success' || needs.test.result == 'skipped') && (needs.relay-cli.result == 'success' || needs.relay-cli.result == 'skipped') && (needs.hermes.result == 'success' || needs.hermes.result == 'skipped') && (needs.openclaw-native.result == 'success' || needs.openclaw-native.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:

@@ -462,6 +462,30 @@ install-hermes-agent:
 test-hermes: install-hermes-agent
     .venv-hermes/bin/python -m pytest tests/adapters/test_hermes_adapter.py tests/adapters/test_hermes_config_builder.py tests/adapters/test_hermes_native_config.py tests/adapters/test_hermes_interfaces.py tests/adapters/test_hermes_terminal.py tests/adapters/test_hermes_streaming.py tests/adapters/test_hermes_health.py tests/e2e/test_hermes_e2e.py tests/e2e/test_hermes_checks.py tests/adapters/test_hermes_sessions.py tests/adapters/test_hermes_session_lock.py tests/adapters/test_hermes_plugins.py tests/e2e/test_hermes_resume.py -q
 
+# Qualify the OpenClaw native interfaces against an installed, pinned OpenClaw:
+# the Gateway API, the Control UI in headless Chromium, and the terminal
+# launcher. Set FABRIC_OPENCLAW_TEST_COMMAND to the OpenClaw executable, and
+# FABRIC_OPENCLAW_UPGRADE_COMMAND to a 2026.11.13 executable to also qualify the
+# retained-state upgrade from 2026.9.34. Any skipped test fails the run. Extra
+# arguments go to pytest, for example `--basetemp outputs/openclaw-native`.
+# --set [no_uv=true|false]
+test-openclaw-native *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${FABRIC_OPENCLAW_TEST_COMMAND:?set FABRIC_OPENCLAW_TEST_COMMAND to a pinned OpenClaw executable}"
+    if [[ "{{ no_uv }}" != "true" ]]; then
+        uv sync --no-default-groups --group adapter-tests --group native-interface-tests --group test
+    fi
+    tests=(
+        tests/adapters/test_openclaw_native.py
+        tests/adapters/test_openclaw.py::test_native_shared_hook_failures_reject_startup
+        tests/e2e/test_openclaw_skills.py
+    )
+    if [[ -z "${FABRIC_OPENCLAW_UPGRADE_COMMAND:-}" ]]; then
+        tests+=(--deselect tests/adapters/test_openclaw_native.py::test_native_session_survives_openclaw_upgrade)
+    fi
+    uv run --no-sync pytest "${tests[@]}" --fail-on-skip -rs {{ args }}
+
 # Build the TypeScript contract and adapter packages using their locked dependencies.
 build-typescript: install-typescript
     npm run build --prefix adapter-contract/typescript
