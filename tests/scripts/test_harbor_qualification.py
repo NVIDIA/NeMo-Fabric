@@ -75,6 +75,10 @@ def test_plan_uses_complete_catalog_and_distinguishes_prerequisites(qualificatio
     assert rows["nvidia.fabric.kiro"]["api_key_env"] == "KIRO_API_KEY"
     assert "BYOM is unsupported" in rows["nvidia.fabric.kiro"]["reason"]
     assert rows["nvidia.fabric.remote-agent"]["reason"]
+    assert rows["nvidia.fabric.freehand"]["action"] == "blocked"
+    assert (
+        "Harbor qualification is deferred" in rows["nvidia.fabric.freehand"]["reason"]
+    )
     assert rows["nvidia.fabric.pi"]["capabilities"]["mcp"] == "untested"
 
 
@@ -98,7 +102,9 @@ def workflow_row_fixture(qualification_plan):
 @pytest.mark.usefixtures("clean_qualification_checkout")
 def test_workflow_selection_keeps_the_full_catalog(qualification_plan, workflow_row):
     qualify.validate_plan(qualification_plan)
-    assert len(qualification_plan["adapters"]) == 18
+    assert len(qualification_plan["adapters"]) == len(
+        qualify.load(qualify.ROOT / qualify.CATALOG)["adapters"]
+    )
     assert workflow_row["action"] == "run"
     assert "nvidia.nooa.coding-agent" in workflow_row["registered_targets"]
 
@@ -206,7 +212,7 @@ def test_workflow_command_payload_and_report_agree(
     )
     assert selected["workflow_target_id"] == workflow_row["workflow_target_id"]
     assert selected["workflow_settings"] == {}
-    assert len(report["adapters"]) == 18
+    assert len(report["adapters"]) == len(qualification_plan["adapters"])
 
 
 @pytest.mark.parametrize(

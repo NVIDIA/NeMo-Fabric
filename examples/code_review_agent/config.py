@@ -91,6 +91,28 @@ def base_config() -> FabricConfig:
     return config
 
 
+def freehand_config() -> FabricConfig:
+    """Return the buffered Freehand variant without optional capabilities."""
+    return FabricConfig(
+        metadata=MetadataConfig(name="code-review-agent"),
+        harness=HarnessConfig(
+            adapter_id="nvidia.fabric.freehand", resolution="preinstalled"
+        ),
+        models={
+            "default": ModelConfig(
+                provider="openai-chat",
+                model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+                base_url="https://integrate.api.nvidia.com/v1",
+                api_key_env="NVIDIA_API_KEY",
+            )
+        },
+        runtime=RuntimeConfig(
+            max_turns=20, timeout_seconds=120, artifacts="./artifacts"
+        ),
+        environment=EnvironmentConfig(provider="local", workspace=WORKSPACE),
+    )
+
+
 def hermes_config() -> FabricConfig:
     """Return the complete Hermes variant."""
 

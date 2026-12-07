@@ -48,6 +48,7 @@ nemo-fabric-adapters-codex = { path = "../../../adapters/python/codex", editable
 nemo-fabric-adapters-deepagents = { path = "../../../adapters/python/deepagents", editable = true }
 nemo-fabric-adapters-hermes = { path = "../../../adapters/python/hermes", editable = true }
 nemo-fabric-adapters-mini-swe-agent = { path = "../../../adapters/python/mini-swe-agent", editable = true }
+nemo-fabric-adapters-freehand = { path = "../../../adapters/python/freehand", editable = true }
 nemo-fabric-adapters-openhands = { path = "../../../adapters/python/openhands", editable = true }
 nemo-fabric-adapters-nooa = { path = "../../../adapters/python/nooa", editable = true }
 nemo-fabric-adapters-openclaw = { path = "../../../adapters/python/openclaw", editable = true }
@@ -73,6 +74,11 @@ deepagents = [
 
 mini-swe-agent = [
   "nemo-fabric-adapters-mini-swe-agent[harness] == 0.8.0",
+]
+
+
+freehand = [
+  "nemo-fabric-adapters-freehand[harness] == 0.8.0",
 ]
 
 openhands = [

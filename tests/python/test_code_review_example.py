@@ -22,6 +22,7 @@ from examples.code_review_agent import cline_config
 from examples.code_review_agent import codex_config
 from examples.code_review_agent import deepagents_config
 from examples.code_review_agent import droid_config
+from examples.code_review_agent import freehand_config
 from examples.code_review_agent import hermes_config
 from examples.code_review_agent import kilo_config
 from examples.code_review_agent import kiro_config
@@ -52,6 +53,7 @@ def test_variant_builders_return_independent_complete_configs():
     cline = cline_config()
     deepagents = deepagents_config()
     droid = droid_config()
+    freehand = freehand_config()
     nooa = nooa_config()
     openclaw = openclaw_config()
     openhands = openhands_config()
@@ -68,6 +70,7 @@ def test_variant_builders_return_independent_complete_configs():
         cline,
         deepagents,
         droid,
+        freehand,
         nooa,
         openclaw,
         openhands,
@@ -299,6 +302,7 @@ def test_variants_plan_from_complete_configs():
         claude_config(),
         cline_config(),
         deepagents_config(),
+        freehand_config(),
         openclaw_config(),
         openhands_config(),
         pi_config(),
@@ -308,7 +312,7 @@ def test_variants_plan_from_complete_configs():
         assert plan.base_dir == BASE_DIR
         assert plan.agent_name == "code-review-agent"
         assert plan.adapter.adapter_id == config.harness.adapter_id
-        if config.harness.adapter_id == "nvidia.fabric.pi":
+        if config.harness.adapter_id in {"nvidia.fabric.pi", "nvidia.fabric.freehand"}:
             continue
         github_plan = client.plan(with_github_mcp(config), base_dir=BASE_DIR)
         assert "github" in github_plan["capability_plan"]["native"]["mcp_servers"]
@@ -332,6 +336,7 @@ def test_example_entrypoint_plans_without_starting_a_runtime():
         ("claude", "nvidia.fabric.claude"),
         ("cline", "nvidia.fabric.cline"),
         ("deepagents", "nvidia.fabric.langchain.deepagents"),
+        ("freehand", "nvidia.fabric.freehand"),
         ("nooa", "nvidia.fabric.nooa"),
         ("openclaw", "nvidia.fabric.openclaw"),
         ("openhands", "nvidia.fabric.openhands"),
@@ -346,7 +351,8 @@ def test_example_entrypoint_plans_without_starting_a_runtime():
         )
         for variant, adapter_id in variants
         for relay_enabled in (False, True)
-        if variant not in {"cline", "kilo", "kiro", "openclaw", "openhands", "qwen"}
+        if variant
+        not in {"cline", "kilo", "kiro", "openclaw", "openhands", "qwen", "freehand"}
         or not relay_enabled
     )
 

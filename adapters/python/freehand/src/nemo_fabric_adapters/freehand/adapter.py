@@ -1,0 +1,285 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Buffered start/invoke/stop for one isolated Freehand session."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+from contextlib import suppress
+from importlib.resources import files
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+from nemo_fabric_adapter_contract import models as contract
+from nemo_fabric_adapters.common import lifecycle
+from nemo_fabric_adapters.common.utils import normalize_user_input
+
+
+PROVENANCE_PACKAGES = (
+    ("adapter", "nemo-fabric-adapters-freehand", None),
+    ("harness", "freehand-ai", "freehand"),
+)
+_PROVIDERS = {
+    "openai-responses": "https://api.openai.com/v1",
+    "openai-chat": None,
+    "anthropic": "https://api.anthropic.com",
+}
+_CLEANUP_SECONDS = 5
+
+
+class FreehandRuntime:
+    def __init__(self):
+        self._agent = None
+        self._directory = None
+        self._task = None
+        self._failed = False
+
+    async def start(self, payload: dict[str, Any]) -> None:
+        if os.name != "posix":
+            raise lifecycle.LifecycleError(
+                "freehand_platform_unsupported",
+                "Freehand requires POSIX bash on Linux or macOS",
+            )
+        if self._directory is not None:
+            raise lifecycle.LifecycleError(
+                "freehand_already_started", "This Freehand runtime has already started"
+            )
+        if shutil.which("bash") is None:
+            raise lifecycle.LifecycleError(
+                "freehand_bash_missing", "Install POSIX bash in the adapter environment"
+            )
+        config: contract.AgentConfig = payload["config"]
+        context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
+        if len(config.models) != 1:
+            raise lifecycle.LifecycleError(
+                "freehand_model_required", "Freehand requires exactly one model"
+            )
+        model = next(iter(config.models.values()))
+        if model.provider not in _PROVIDERS:
+            raise lifecycle.LifecycleError(
+                "freehand_invalid_provider", "Unsupported Freehand model provider"
+            )
+        if not model.api_key_env or not os.environ.get(model.api_key_env):
+            raise lifecycle.LifecycleError(
+                "freehand_missing_credential",
+                "Set the model's api_key_env to an available environment variable",
+            )
+        if (
+            model.settings
+            or model.extensions
+            or any(
+                value is not None
+                for value in (model.temperature, model.top_p, model.max_tokens)
+            )
+        ):
+            raise lifecycle.LifecycleError(
+                "freehand_unsupported_model_config",
+                "Freehand phase 1 does not support extra model settings",
+            )
+        if (
+            config.extensions
+            or (
+                config.harness
+                and (config.harness.settings or config.harness.extensions)
+            )
+            or config.instructions
+            or config.skills
+            or config.mcp
+            or config.tools
+            or config.workflow
+            or (config.runtime and config.runtime.extensions)
+            or context.session_ref
+            or (context.telemetry and context.telemetry.relay_enabled)
+        ):
+            raise lifecycle.LifecycleError(
+                "freehand_unsupported_config",
+                "Freehand phase 1 supports models and runtime.max_turns only",
+            )
+        base_url = model.base_url or _PROVIDERS[model.provider]
+        if not base_url:
+            raise lifecycle.LifecycleError(
+                "freehand_endpoint_required", "openai-chat requires models.base_url"
+            )
+        workspace = Path(context.environment.workspace or Path.cwd()).resolve()
+        if not workspace.is_dir():
+            raise lifecycle.LifecycleError(
+                "freehand_workspace_missing",
+                "The workspace must be an existing directory",
+            )
+        try:
+            from nemo_fabric_adapters.freehand.native import FabricAgent
+        except ImportError:
+            raise lifecycle.LifecycleError(
+                "freehand_not_installed",
+                "Install nemo-fabric-adapters-freehand[harness] to run Freehand",
+            ) from None
+
+        # Both the editable transcript and Freehand's sibling call trace belong
+        # to this temporary root. Neither survives stop; cold resume is deferred.
+        self._directory = TemporaryDirectory(prefix="fabric-freehand-")
+        root = Path(self._directory.name) / "session"
+        root.mkdir(mode=0o700)
+        native_config = {
+            "provider": model.provider,
+            "model": model.model,
+            "api_base": base_url,
+            "api_key_env": model.api_key_env,
+            "auth": "api_key",
+            "workdir": str(workspace),
+            "stream": False,
+            "unbounded_connection_retries": False,
+        }
+        if config.runtime and config.runtime.max_turns is not None:
+            native_config["max_turns"] = config.runtime.max_turns
+        (root / "config.json").write_text(json.dumps(native_config), encoding="utf-8")
+        (root / "prompt.md").write_text(
+            files("freehand").joinpath("prompt.md").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        self._agent = FabricAgent(root)
+        self._agent.start()
+
+    async def invoke(
+        self,
+        request: contract.AgentRunRequest,
+        context: contract.RuntimeContext,
+    ) -> contract.AgentRunResult:
+        if self._agent is None or self._failed:
+            raise lifecycle.LifecycleError(
+                "freehand_not_active", "Start a new Freehand runtime before invoking"
+            )
+        if self._task is not None:
+            raise lifecycle.LifecycleError(
+                "runtime_busy", "Freehand permits one active invocation per runtime"
+            )
+        from nemo_fabric_adapters.freehand.native import ContextLimitError
+
+        self._agent.reset_usage()
+        self._agent.reset_cancel()
+        task = asyncio.create_task(
+            asyncio.to_thread(
+                self._agent.submit,
+                normalize_user_input(request.input),
+                clear_cancel=False,
+            )
+        )
+        self._task = task
+        deadline = asyncio.timeout_at(lifecycle.invocation_deadline(context))
+        try:
+            async with deadline:
+                status, answer = await asyncio.shield(task)
+        except TimeoutError:
+            self._failed = True
+            await self._abort()
+            if not deadline.expired():
+                return self._result(
+                    "freehand_execution_failed", "Freehand execution failed"
+                )
+            return self._result(
+                "timeout", "The Fabric invocation deadline expired", context=context
+            )
+        except asyncio.CancelledError:
+            self._failed = True
+            await self._abort()
+            raise
+        except ContextLimitError:
+            self._failed = True
+            return self._result(
+                "freehand_context_limit", "Freehand's retained context exceeded 16 MiB"
+            )
+        except Exception:
+            self._failed = True
+            return self._result(
+                "freehand_execution_failed", "Freehand execution failed"
+            )
+        finally:
+            if task.done():
+                self._task = None
+        if status in {"done", "replied"}:
+            return contract.AgentRunResult(
+                status=contract.AgentRunStatus.SUCCEEDED,
+                output={"response": answer},
+                usage=self._usage(),
+            )
+        return self._result(
+            "freehand_incomplete",
+            "Freehand stopped before completing the invocation",
+            native_status=status,
+        )
+
+    def _usage(self) -> contract.AgentUsage | None:
+        agent = self._agent
+        if not agent.observed_calls:
+            return None
+        values = {
+            name: value if agent.usage_known[name] else None
+            for name, value in agent.usage_totals.items()
+        }
+        inp, out = values["input_tokens"], values["output_tokens"]
+        return contract.AgentUsage(
+            **values,
+            input_tokens_include_cache=True if inp is not None else None,
+            total_tokens=inp + out if inp is not None and out is not None else None,
+        )
+
+    def _result(self, code, message, *, native_status=None, context=None):
+        details = {"native_status": native_status} if native_status else {}
+        if context is not None:
+            details.update(
+                owner="fabric_runtime", deadline_millis=context.deadline_millis
+            )
+        return contract.AgentRunResult(
+            status=contract.AgentRunStatus.FAILED,
+            output={"response": ""},
+            error=contract.AgentRunError(
+                code=code, message=message, extensions=details
+            ),
+            usage=self._usage(),
+        )
+
+    async def _abort(self) -> None:
+        self._agent.cancel()
+        if self._task is not None:
+            if self._task.done():
+                with suppress(Exception):
+                    self._task.result()
+                self._task = None
+                return
+            try:
+                await asyncio.wait_for(asyncio.shield(self._task), _CLEANUP_SECONDS)
+            except TimeoutError:
+                raise lifecycle.LifecycleError(
+                    "cleanup_unconfirmed",
+                    "Freehand did not stop within the cleanup budget",
+                ) from None
+            except Exception:
+                # Native cancellation is expected to raise Cancelled in submit.
+                pass
+            self._task = None
+
+    async def stop(self) -> None:
+        if self._agent is not None:
+            await self._abort()
+        try:
+            if self._agent is not None:
+                close = getattr(self._agent.provider, "close", None)
+                if close is not None:
+                    close()
+        finally:
+            self._agent = None
+            if self._directory is not None:
+                self._directory.cleanup()
+                self._directory = None
+
+
+def main() -> None:
+    lifecycle.serve(FreehandRuntime, config_loader=contract.AgentConfig.from_mapping)
+
+
+if __name__ == "__main__":
+    main()

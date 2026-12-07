@@ -227,20 +227,21 @@ wheels = [
 
 [[package]]
 name = "anthropic"
-version = "1.1.0"
+version = "1.17.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
     { name = "docstring-parser" },
     { name = "httpx2" },
     { name = "jiter" },
+    { name = "opentelemetry-api" },
     { name = "pydantic" },
     { name = "sniffio" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c6/40/8249e272c9bba8b4b5802f90717fcdb55996da243a712dca449f2d81c95b/anthropic-1.1.0.tar.gz", hash = "sha256:03d180143ca61177772a35350c78e6ff975b636fd226d221b122b1595f284f3e", size = 1132609, upload-time = "2026-08-26T17:14:53.335Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4e/66/4ec271f7607460005276bb09b0d1c749a9ed0cead35a488a8676f15ed6d5/anthropic-1.17.0.tar.gz", hash = "sha256:dcf77a74dde89a9fd12405fca798b012725a107f7c9488454234a74e275c2163", size = 1756371, upload-time = "2026-10-20T22:13:35.117Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/93/9a/37a5d1913434913ed89bef960693870a1dd9478e76fd12e7b9f2c066270a/anthropic-1.1.0-py3-none-any.whl", hash = "sha256:babf7b217a6f289059a25ba4871c167411c747bbf233a4f1fb8ececc8a22f875", size = 1289646, upload-time = "2026-08-26T17:14:51.773Z" },
+    { url = "https://files.pythonhosted.org/packages/98/9d/b4d4e46ec05bf19bcfd46c1417337e7cf42b9ecb95c3c63f295e2e9fee4b/anthropic-1.17.0-py3-none-any.whl", hash = "sha256:ccb98b85e1a14f81cf1e2ba348393f341f342bad9e07e014f96c9b69f853aaa7", size = 2094718, upload-time = "2026-10-20T22:13:32.585Z" },
 ]
 
 [[package]]
@@ -892,6 +893,20 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/bb/29/745f7d30d47fe0f251d3ad3dc2978a23141917661998763bebb6da007eb1/filetype-1.2.0.tar.gz", hash = "sha256:66b56cd6474bf41d8c54660347d37afcc3f7d1970648de365c102ef77548aadb", size = 998020, upload-time = "2022-11-02T17:34:04.141Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/18/79/1b8fa1bb3568781e84c9200f951c735f3f157429f44be0495da55894d620/filetype-1.2.0-py2.py3-none-any.whl", hash = "sha256:7ce71b6880181241cf7ac8697a2f1eb6a8bd9b429f7ad6d27b8db9ba5f1c2d25", size = 19970, upload-time = "2022-11-02T17:34:01.425Z" },
+]
+
+[[package]]
+name = "freehand-ai"
+version = "0.1.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anthropic" },
+    { name = "prompt-toolkit" },
+    { name = "rich" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/bf/7d/d6f1ddebfec1603c98f02ab27f4de7a7a961a5bca12e1ba3b541f3b21d26/freehand_ai-0.1.2.tar.gz", hash = "sha256:5c2ffce4072a0c8043a1d3e1546bc4e1ce51368f8f77623cda730867267ace28", size = 1088319, upload-time = "2026-12-04T12:23:56.436Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ed/dc/e40913835fc2b0ea5f415fbeabf7397b3fdcfabb37d0a9c99e654746c33e/freehand_ai-0.1.2-py3-none-any.whl", hash = "sha256:27d416b6d0a4891d3da2b4cc60251c5f36835aa9df9c8417deb5699bde27101c", size = 776543, upload-time = "2026-12-04T12:23:54.785Z" },
 ]
 
 [[package]]
@@ -2119,6 +2134,9 @@ codex = [
 deepagents = [
     { name = "nemo-fabric-adapters-deepagents", extra = ["harness"] },
 ]
+freehand = [
+    { name = "nemo-fabric-adapters-freehand", extra = ["harness"] },
+]
 harbor = [
     { name = "harbor", marker = "python_full_version >= '3.12'" },
     { name = "nemo-fabric-adapter-catalog" },
@@ -2156,6 +2174,7 @@ requires-dist = [
     { name = "nemo-fabric-adapters-claude", extras = ["harness"], marker = "extra == 'claude'", editable = "adapters/python/claude" },
     { name = "nemo-fabric-adapters-codex", extras = ["harness"], marker = "extra == 'codex'", editable = "adapters/python/codex" },
     { name = "nemo-fabric-adapters-deepagents", extras = ["harness"], marker = "extra == 'deepagents'", editable = "adapters/python/deepagents" },
+    { name = "nemo-fabric-adapters-freehand", extras = ["harness"], marker = "extra == 'freehand'", editable = "adapters/python/freehand" },
     { name = "nemo-fabric-adapters-hermes", marker = "python_full_version < '3.15' and extra == 'hermes-agent'", editable = "adapters/python/hermes" },
     { name = "nemo-fabric-adapters-mini-swe-agent", extras = ["harness"], marker = "extra == 'mini-swe-agent'", editable = "adapters/python/mini-swe-agent" },
     { name = "nemo-fabric-adapters-nooa", extras = ["harness"], marker = "python_full_version >= '3.12' and python_full_version < '3.14' and extra == 'nooa'", editable = "adapters/python/nooa" },
@@ -2167,7 +2186,7 @@ requires-dist = [
     { name = "nemo-relay", marker = "extra == 'relay'", specifier = ">=0.11,<0.12" },
     { name = "pyyaml", marker = "extra == 'harbor'", specifier = ">=6.0" },
 ]
-provides-extras = ["claude", "codex", "streaming", "deepagents", "mini-swe-agent", "openhands", "nooa", "remote-agent", "openclaw", "harbor", "hermes-agent", "relay"]
+provides-extras = ["claude", "codex", "streaming", "deepagents", "mini-swe-agent", "freehand", "openhands", "nooa", "remote-agent", "openclaw", "harbor", "hermes-agent", "relay"]
 
 [[package]]
 name = "nemo-fabric-adapter-catalog"
@@ -2300,6 +2319,29 @@ requires-dist = [
     { name = "nemo-relay", marker = "extra == 'relay'", specifier = ">=0.11,<0.12" },
 ]
 provides-extras = ["harness", "relay", "full"]
+
+[[package]]
+name = "nemo-fabric-adapters-freehand"
+version = "0.8.0"
+source = { editable = "adapters/python/freehand" }
+dependencies = [
+    { name = "nemo-fabric-adapter-contract" },
+    { name = "nemo-fabric-adapters-common" },
+]
+
+[package.optional-dependencies]
+harness = [
+    { name = "freehand-ai" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "freehand-ai", marker = "extra == 'full'", specifier = "==0.1.2" },
+    { name = "freehand-ai", marker = "extra == 'harness'", specifier = "==0.1.2" },
+    { name = "nemo-fabric-adapter-contract", editable = "adapter-contract/python" },
+    { name = "nemo-fabric-adapters-common", editable = "adapters/python/common" },
+]
+provides-extras = ["harness", "full"]
 
 [[package]]
 name = "nemo-fabric-adapters-hermes"
@@ -2487,6 +2529,9 @@ codex = [
 deepagents = [
     { name = "nemo-fabric", extra = ["deepagents"] },
 ]
+freehand = [
+    { name = "nemo-fabric", extra = ["freehand"] },
+]
 harbor = [
     { name = "nemo-fabric", extra = ["harbor"] },
 ]
@@ -2520,6 +2565,7 @@ adapter-tests = [
     { name = "nemo-fabric-adapters-claude", extra = ["harness"] },
     { name = "nemo-fabric-adapters-codex", extra = ["harness"] },
     { name = "nemo-fabric-adapters-deepagents", extra = ["harness"] },
+    { name = "nemo-fabric-adapters-freehand", extra = ["harness"] },
     { name = "nemo-fabric-adapters-hermes", marker = "python_full_version < '3.15'" },
     { name = "nemo-fabric-adapters-mini-swe-agent", extra = ["harness"] },
     { name = "nemo-fabric-adapters-nooa", extra = ["full"], marker = "python_full_version >= '3.12' and python_full_version < '3.14'" },
@@ -2533,6 +2579,7 @@ adapters = [
     { name = "nemo-fabric-adapters-codex" },
     { name = "nemo-fabric-adapters-common" },
     { name = "nemo-fabric-adapters-deepagents", extra = ["relay"] },
+    { name = "nemo-fabric-adapters-freehand" },
     { name = "nemo-fabric-adapters-hermes", marker = "python_full_version < '3.15'" },
     { name = "nemo-fabric-adapters-mini-swe-agent", extra = ["relay"] },
     { name = "nemo-fabric-adapters-nooa", marker = "python_full_version >= '3.12' and python_full_version < '3.14'" },
@@ -2589,6 +2636,7 @@ requires-dist = [
     { name = "nemo-fabric", extras = ["claude"], marker = "extra == 'claude'", editable = "sdk/python/nemo-fabric" },
     { name = "nemo-fabric", extras = ["codex"], marker = "extra == 'codex'", editable = "sdk/python/nemo-fabric" },
     { name = "nemo-fabric", extras = ["deepagents"], marker = "extra == 'deepagents'", editable = "sdk/python/nemo-fabric" },
+    { name = "nemo-fabric", extras = ["freehand"], marker = "extra == 'freehand'", editable = "sdk/python/nemo-fabric" },
     { name = "nemo-fabric", extras = ["harbor"], marker = "extra == 'harbor'", editable = "sdk/python/nemo-fabric" },
     { name = "nemo-fabric", extras = ["hermes-agent"], marker = "python_full_version < '3.15' and extra == 'hermes-agent'", editable = "sdk/python/nemo-fabric" },
     { name = "nemo-fabric", extras = ["mini-swe-agent"], marker = "extra == 'mini-swe-agent'", editable = "sdk/python/nemo-fabric" },
@@ -2600,13 +2648,14 @@ requires-dist = [
     { name = "nemo-fabric", extras = ["streaming"], marker = "extra == 'streaming'", editable = "sdk/python/nemo-fabric" },
     { name = "nemo-fabric-runtime", editable = "sdk/python/nemo-fabric-runtime" },
 ]
-provides-extras = ["claude", "codex", "streaming", "deepagents", "mini-swe-agent", "openhands", "nooa", "remote-agent", "openclaw", "harbor", "hermes-agent", "relay"]
+provides-extras = ["claude", "codex", "streaming", "deepagents", "mini-swe-agent", "freehand", "openhands", "nooa", "remote-agent", "openclaw", "harbor", "hermes-agent", "relay"]
 
 [package.metadata.requires-dev]
 adapter-tests = [
     { name = "nemo-fabric-adapters-claude", extras = ["harness"], editable = "adapters/python/claude" },
     { name = "nemo-fabric-adapters-codex", extras = ["harness"], editable = "adapters/python/codex" },
     { name = "nemo-fabric-adapters-deepagents", extras = ["harness"], editable = "adapters/python/deepagents" },
+    { name = "nemo-fabric-adapters-freehand", extras = ["harness"], editable = "adapters/python/freehand" },
     { name = "nemo-fabric-adapters-hermes", marker = "python_full_version < '3.15'", editable = "adapters/python/hermes" },
     { name = "nemo-fabric-adapters-mini-swe-agent", extras = ["harness"], editable = "adapters/python/mini-swe-agent" },
     { name = "nemo-fabric-adapters-nooa", extras = ["full"], marker = "python_full_version >= '3.12' and python_full_version < '3.14'", editable = "adapters/python/nooa" },
@@ -2620,6 +2669,7 @@ adapters = [
     { name = "nemo-fabric-adapters-codex", editable = "adapters/python/codex" },
     { name = "nemo-fabric-adapters-common", editable = "adapters/python/common" },
     { name = "nemo-fabric-adapters-deepagents", extras = ["relay"], editable = "adapters/python/deepagents" },
+    { name = "nemo-fabric-adapters-freehand", editable = "adapters/python/freehand" },
     { name = "nemo-fabric-adapters-hermes", marker = "python_full_version < '3.15'", editable = "adapters/python/hermes" },
     { name = "nemo-fabric-adapters-mini-swe-agent", extras = ["relay"], editable = "adapters/python/mini-swe-agent" },
     { name = "nemo-fabric-adapters-nooa", marker = "python_full_version >= '3.12' and python_full_version < '3.14'", editable = "adapters/python/nooa" },

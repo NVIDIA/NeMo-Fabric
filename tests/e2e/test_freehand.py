@@ -1,0 +1,171 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Credential-free public SDK coverage against Freehand and a local model fixture."""
+
+import asyncio
+import json
+import os
+import sys
+
+import pytest
+import requests
+from nemo_fabric import (
+    EnvironmentConfig,
+    Fabric,
+    FabricConfig,
+    FabricConfigError,
+    HarnessConfig,
+    MetadataConfig,
+    ModelConfig,
+    RuntimeConfig,
+    inspect_adapter,
+)
+
+
+pytestmark = pytest.mark.skipif(
+    os.name != "posix", reason="Freehand requires POSIX bash"
+)
+
+
+@pytest.fixture(name="freehand_config")
+def freehand_config_fixture(api_server, tmp_path):
+    os.environ["ADAPTER_PYTHON"] = sys.executable
+    return FabricConfig(
+        metadata=MetadataConfig(name="freehand-fixture"),
+        harness=HarnessConfig(
+            adapter_id="nvidia.fabric.freehand", resolution="preinstalled"
+        ),
+        models={
+            "default": ModelConfig(
+                provider="openai-chat",
+                model="fixture-model",
+                api_key_env="FREEHAND_TEST_API_KEY",
+                base_url=f"{api_server}/v1",
+            )
+        },
+        runtime=RuntimeConfig(
+            max_turns=3, timeout_seconds=15, artifacts=tmp_path / "artifacts"
+        ),
+        environment=EnvironmentConfig(
+            provider="local",
+            workspace=tmp_path,
+            env={"FREEHAND_TEST_API_KEY": "fixture-key"},
+        ),
+    )
+
+
+@pytest.mark.parametrize("provider", ["openai-responses", "openai-chat", "anthropic"])
+async def test_plan_doctor_and_run_real_freehand(freehand_config, api_server, provider):
+    freehand_config.models["default"].provider = provider
+    client = Fabric()
+    plan = client.plan(freehand_config)
+    assert (
+        plan["adapter_descriptor"]["descriptor"]["adapter_id"]
+        == "nvidia.fabric.freehand"
+    )
+    report = await client.doctor(freehand_config)
+    assert report.status == "pass", report
+    result = await client.run(freehand_config, input="Say hello.")
+    assert result.status == "succeeded", result.to_mapping()
+    assert result.output["response"]
+
+
+async def test_real_shell_tool_and_two_sdk_invocations(freehand_config, api_server):
+    response = await asyncio.to_thread(
+        requests.post,
+        f"{api_server}/_scenario",
+        json={
+            "tool_call": {
+                "name": "bash",
+                "arguments": {"command": "printf 'bluebird' > answer.txt"},
+            }
+        },
+        timeout=5,
+    )
+    response.raise_for_status()
+    async with await Fabric().start_runtime(freehand_config) as runtime:
+        first = await runtime.invoke(input="Write the requested answer file.")
+        assert first.status == "succeeded", first.to_mapping()
+        second = await runtime.invoke(input="What did you just do?")
+        assert second.status == "succeeded", second.to_mapping()
+    workspace = freehand_config.environment.workspace
+    assert (workspace / "answer.txt").read_text() == "bluebird"
+    captured = requests.get(f"{api_server}/_requests", timeout=5).json()
+    assert "Write the requested answer file." in json.dumps(captured[-1])
+    assert "What did you just do?" in json.dumps(captured[-1])
+
+
+def test_metadata_only_rejects_unsupported_fields(freehand_config, monkeypatch):
+    from nemo_fabric_adapter_catalog import get_adapter_descriptor
+
+    monkeypatch.setitem(sys.modules, "freehand", None)
+    descriptor = get_adapter_descriptor("nvidia.fabric.freehand")
+    profile = inspect_adapter(freehand_config, descriptor).capability_profile
+    assert not profile.skills and not profile.mcp and not profile.atif
+    freehand_config.models["default"].temperature = 0.5
+    inspection = inspect_adapter(freehand_config, descriptor)
+    assert inspection.capability_profile is None
+    assert any(
+        issue.field == "models.default.temperature" for issue in inspection.issues
+    )
+    with pytest.raises(FabricConfigError):
+        Fabric().plan(freehand_config)
+
+
+async def test_module_protocol_cleans_up_on_eof(freehand_config, tmp_path):
+    from nemo_fabric_adapter_contract import models as contract
+
+    directory = tmp_path / "sessions"
+    directory.mkdir()
+    environment = {
+        **os.environ,
+        "TMPDIR": str(directory),
+        "FREEHAND_TEST_API_KEY": "fixture-key",
+    }
+    context = {
+        "runtime_id": "fixture-runtime",
+        "invocation_id": "fixture-invocation",
+        "request_id": "fixture-request",
+        "environment": {
+            "environment_id": "fixture-environment",
+            "provider": "local",
+            "control_location": "in_env_control",
+            "workspace": str(tmp_path),
+            "ownership": "caller_owned",
+        },
+        "artifacts": {},
+    }
+    config = contract.AgentConfig.from_mapping(
+        {
+            "models": {"default": freehand_config.models["default"].to_mapping()},
+            "runtime": {"max_turns": 2},
+        }
+    )
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "nemo_fabric_adapters.freehand.adapter",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=environment,
+    )
+    try:
+        message = {
+            "operation": "start",
+            "payload": {"config": config.to_mapping(), "runtime_context": context},
+        }
+        process.stdin.write((json.dumps(message) + "\n").encode())
+        await process.stdin.drain()
+        response = json.loads(await asyncio.wait_for(process.stdout.readline(), 10))
+        assert response["outcome"]["status"] == "succeeded", response
+        assert list(directory.glob("fabric-freehand-*"))
+        process.stdin.close()
+        await asyncio.wait_for(process.wait(), 10)
+        assert process.returncode == 0
+        assert not list(directory.glob("fabric-freehand-*"))
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()

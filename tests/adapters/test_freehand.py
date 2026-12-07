@@ -1,0 +1,547 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Phase-1 behavior with the pinned native Freehand runtime and no model credentials."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from nemo_fabric_adapter_contract import models as contract
+from nemo_fabric_adapters.common import lifecycle
+from nemo_fabric_adapters.freehand import adapter
+
+
+ROOT = Path(__file__).resolve().parents[2]
+pytestmark = pytest.mark.skipif(
+    os.name != "posix", reason="Freehand requires POSIX bash"
+)
+
+
+@pytest.fixture(name="payload")
+def payload_fixture(tmp_path):
+    os.environ["FREEHAND_TEST_API_KEY"] = "fixture-key"
+    return {
+        "config": contract.AgentConfig.from_mapping(
+            {
+                "models": {
+                    "default": {
+                        "provider": "openai-responses",
+                        "model": "fixture-model",
+                        "api_key_env": "FREEHAND_TEST_API_KEY",
+                        "base_url": "https://example.test/v1",
+                    }
+                },
+                "runtime": {"max_turns": 3},
+            }
+        ),
+        "runtime_context": {
+            "runtime_id": "freehand-runtime",
+            "invocation_id": "freehand-invocation",
+            "request_id": "freehand-request",
+            "environment": {
+                "environment_id": "freehand-environment",
+                "provider": "local",
+                "control_location": "in_env_control",
+                "workspace": str(tmp_path),
+                "ownership": "caller_owned",
+            },
+            "artifacts": {},
+        },
+    }
+
+
+@pytest.fixture(name="context")
+def context_fixture(payload):
+    return contract.RuntimeContext.from_mapping(payload["runtime_context"])
+
+
+@pytest.fixture(name="model_reply")
+def model_reply_fixture():
+    return {
+        "status": "completed",
+        "output": [
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "done"}],
+            }
+        ],
+        "usage": {
+            "input_tokens": 8,
+            "input_tokens_details": {"cached_tokens": 2},
+            "output_tokens": 4,
+        },
+    }
+
+
+@pytest.fixture(name="mock_send")
+def mock_send_fixture(monkeypatch, model_reply):
+    mock = MagicMock(side_effect=lambda *_: copy.deepcopy(model_reply))
+    monkeypatch.setattr("freehand.runtime.providers.Responses.send", mock)
+    return mock
+
+
+@pytest.fixture(name="runtime")
+async def runtime_fixture(payload):
+    value = adapter.FreehandRuntime()
+    try:
+        await value.start(payload)
+        yield value
+    finally:
+        await value.stop()
+
+
+def test_descriptor_claims_only_phase_one():
+    from jsonschema import Draft202012Validator
+
+    descriptor = json.loads(
+        (ROOT / "adapters/python/freehand/freehand.fabric-adapter.json").read_text()
+    )
+    schema = json.loads(
+        (ROOT / "schemas/adapter-contract/adapter-descriptor.schema.json").read_text()
+    )
+    Draft202012Validator(schema).validate(descriptor)
+    assert descriptor["config"]["accepts"] == [
+        "models",
+        "models.base_url",
+        "runtime.max_turns",
+    ]
+    assert descriptor["capabilities"] == dict.fromkeys(
+        ["service", "streaming", "updates", "cancellation", "session_resume"], False
+    )
+    assert descriptor["telemetry"] == {"providers": {}}
+    config = Draft202012Validator(descriptor["config_schema"])
+    assert not config.is_valid({})
+    assert not config.is_valid({"models": {}})
+    assert not config.is_valid({"models": {"a": {}, "b": {}}})
+    model = Draft202012Validator(descriptor["model_schema"])
+    assert not model.is_valid(
+        {"provider": "openai-chat", "model": "test", "api_key_env": "KEY"}
+    )
+
+
+async def test_start_maps_config_without_inference(runtime, payload, mock_send):
+    agent = runtime._agent
+    assert agent.cfg["provider"] == "openai-responses"
+    assert agent.cfg["model"] == "fixture-model"
+    assert agent.cfg["api_base"] == "https://example.test/v1"
+    assert agent.cfg["max_turns"] == 3
+    assert (
+        agent.cfg["workdir"] == payload["runtime_context"]["environment"]["workspace"]
+    )
+    assert agent.cfg["auth"] == "api_key"
+    assert "fixture-key" not in (agent.h / "config.json").read_text()
+    assert not agent.items
+    mock_send.assert_not_called()
+
+
+async def test_invoke_returns_standard_result_and_usage(runtime, context, mock_send):
+    result = await runtime.invoke(contract.AgentRunRequest(input="Finish."), context)
+    assert result.status == "succeeded"
+    assert result.output == {"response": "done"}
+    assert result.usage.input_tokens == 8
+    assert result.usage.cached_input_tokens == 2
+    assert result.usage.input_tokens_include_cache is True
+    assert result.usage.output_tokens == 4
+    assert result.usage.total_tokens == 12
+    assert result.usage.cost_usd is None
+    assert mock_send.call_count == 1
+
+
+async def test_warm_history_and_usage_are_isolated(
+    runtime, payload, context, monkeypatch, model_reply
+):
+    from freehand.runtime.providers import Responses
+
+    def reply(agent, *_):
+        result = copy.deepcopy(model_reply)
+        text = "remembered" if "bluebird" in json.dumps(agent.items[:-1]) else "new"
+        result["output"][0]["content"][0]["text"] = text
+        return result
+
+    monkeypatch.setattr(Responses, "send", lambda self, *args: reply(*args))
+    await runtime.invoke(contract.AgentRunRequest(input="Remember bluebird."), context)
+    second = await runtime.invoke(
+        contract.AgentRunRequest(input="What was it?"), context
+    )
+    assert second.output["response"] == "remembered"
+    assert second.usage.input_tokens == 8
+    assert runtime._agent.meta["input_tokens"] == 16
+    other = adapter.FreehandRuntime()
+    try:
+        await other.start(payload)
+        assert other._agent.h != runtime._agent.h
+        result = await other.invoke(
+            contract.AgentRunRequest(input="What was it?"), context
+        )
+        assert result.output["response"] == "new"
+    finally:
+        await other.stop()
+
+
+async def test_native_turn_limit_is_a_failure_with_partial_usage(
+    runtime, context, model_reply, mock_send
+):
+    runtime._agent.cfg["max_turns"] = 1
+    model_reply["status"] = "incomplete"
+    result = await runtime.invoke(contract.AgentRunRequest(input="Continue."), context)
+    assert result.status == "failed"
+    assert result.error.extensions["native_status"] == "stopped_max_turns"
+    assert result.usage.input_tokens == 8
+    assert mock_send.call_count == 1
+
+
+@pytest.mark.parametrize("usage", [None, {}, {"output_tokens": 4}])
+async def test_missing_counters_remain_unknown(
+    runtime, context, model_reply, mock_send, usage
+):
+    model_reply["usage"] = usage
+    result = await runtime.invoke(contract.AgentRunRequest(input="Finish."), context)
+    assert result.usage.input_tokens is None
+    assert result.usage.cached_input_tokens is None
+    assert result.usage.cost_usd is None
+    assert result.usage.total_tokens is None
+
+
+async def test_estimated_native_cost_is_not_reported(
+    runtime, context, model_reply, mock_send
+):
+    runtime._agent.cfg["pricing_per_token"] = {"input": 1, "output": 1}
+    result = await runtime.invoke(contract.AgentRunRequest(input="Finish."), context)
+    assert runtime._agent.meta["cost_usd"] > 0
+    assert result.usage.cost_usd is None
+
+
+async def test_provider_reported_cost_is_invocation_local(
+    runtime, context, model_reply, mock_send
+):
+    model_reply["usage"]["cost_usd"] = 0.25
+    first = await runtime.invoke(contract.AgentRunRequest(input="One."), context)
+    second = await runtime.invoke(contract.AgentRunRequest(input="Two."), context)
+    assert first.usage.cost_usd == second.usage.cost_usd == 0.25
+
+
+async def test_exception_is_sanitized_and_runtime_cannot_continue(
+    runtime, context, mock_send
+):
+    mock_send.side_effect = ValueError("private provider response fixture-key")
+    result = await runtime.invoke(contract.AgentRunRequest(input="Finish."), context)
+    assert result.status == "failed"
+    assert result.error.code == "freehand_execution_failed"
+    assert "fixture-key" not in json.dumps(result.to_mapping())
+    with pytest.raises(lifecycle.LifecycleError, match="Start a new"):
+        await runtime.invoke(contract.AgentRunRequest(input="Again."), context)
+
+
+async def test_deadline_aborts_native_work_and_rejects_later_invocations(
+    runtime, context, monkeypatch
+):
+    entered = threading.Event()
+    finished = threading.Event()
+    agent = runtime._agent
+
+    def blocking_send(*_):
+        entered.set()
+        try:
+            agent._cancel.wait(3)
+            agent._check_cancel()
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(agent.provider, "send", blocking_send)
+    context.deadline_millis = int((time.time() + 0.15) * 1000)
+    result = await runtime.invoke(contract.AgentRunRequest(input="Wait."), context)
+    assert entered.is_set() and finished.is_set()
+    assert result.error.code == "timeout"
+    assert result.error.extensions["owner"] == "fabric_runtime"
+    assert runtime._task is None
+
+
+async def test_deadline_kills_the_native_shell_process(
+    runtime, context, model_reply, mock_send, tmp_path
+):
+    model_reply["output"] = [
+        {
+            "type": "function_call",
+            "name": "bash",
+            "call_id": "shell-deadline",
+            "arguments": json.dumps(
+                {"command": "echo $$ > shell.pid; sleep 60", "timeout_s": 60}
+            ),
+        }
+    ]
+    context.deadline_millis = int((time.time() + 1) * 1000)
+    result = await runtime.invoke(
+        contract.AgentRunRequest(input="Run the command."), context
+    )
+    assert result.error.code == "timeout"
+    pid = int((tmp_path / "shell.pid").read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+async def test_caller_cancellation_finishes_native_work(runtime, context, monkeypatch):
+    entered = threading.Event()
+    finished = threading.Event()
+    agent = runtime._agent
+
+    def blocking_send(*_):
+        entered.set()
+        try:
+            agent._cancel.wait(3)
+            agent._check_cancel()
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(agent.provider, "send", blocking_send)
+    invocation = asyncio.create_task(
+        runtime.invoke(contract.AgentRunRequest(input="Wait."), context)
+    )
+    assert await asyncio.to_thread(entered.wait, 3)
+    invocation.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await invocation
+    assert finished.is_set()
+    assert runtime._task is None
+
+
+async def test_unconfirmed_cleanup_keeps_state_until_worker_finishes(
+    runtime, context, monkeypatch, model_reply
+):
+    release = threading.Event()
+
+    def blocked_send(*_):
+        assert release.wait(3)
+        return model_reply
+
+    monkeypatch.setattr(runtime._agent.provider, "send", blocked_send)
+    monkeypatch.setattr(adapter, "_CLEANUP_SECONDS", 0.01)
+    context.deadline_millis = int((time.time() + 0.1) * 1000)
+    root = Path(runtime._directory.name)
+    try:
+        with pytest.raises(lifecycle.LifecycleError) as caught:
+            await runtime.invoke(contract.AgentRunRequest(input="Wait."), context)
+        assert caught.value.code == "cleanup_unconfirmed"
+        assert root.exists()
+        assert runtime._task is not None
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.shield(runtime._task), 3)
+    await runtime.stop()
+    assert not root.exists()
+
+
+async def test_concurrent_invoke_is_rejected(
+    runtime, context, monkeypatch, model_reply
+):
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_send(*_):
+        entered.set()
+        assert release.wait(3)
+        return model_reply
+
+    monkeypatch.setattr(runtime._agent.provider, "send", blocking_send)
+    first = asyncio.create_task(
+        runtime.invoke(contract.AgentRunRequest(input="One."), context)
+    )
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        with pytest.raises(lifecycle.LifecycleError) as caught:
+            await runtime.invoke(contract.AgentRunRequest(input="Two."), context)
+        assert caught.value.code == "runtime_busy"
+    finally:
+        release.set()
+        await first
+
+
+async def test_stop_removes_session_and_sibling_trace_and_is_idempotent(payload):
+    runtime = adapter.FreehandRuntime()
+    await runtime.start(payload)
+    root = Path(runtime._directory.name)
+    assert runtime._agent.trace.dir.is_relative_to(root)
+    assert runtime._agent.trace.dir.exists()
+    await runtime.stop()
+    assert not root.exists()
+    await runtime.stop()
+
+
+async def test_partial_start_cleanup(payload, monkeypatch):
+    from nemo_fabric_adapters.freehand.native import FabricAgent
+
+    monkeypatch.setattr(
+        FabricAgent, "start", MagicMock(side_effect=ValueError("startup failed"))
+    )
+    runtime = adapter.FreehandRuntime()
+    with pytest.raises(ValueError):
+        await runtime.start(payload)
+    root = Path(runtime._directory.name)
+    await runtime.stop()
+    assert not root.exists()
+
+
+async def test_credentials_do_not_fall_back_to_saved_login(runtime, monkeypatch):
+    mock_store = MagicMock(side_effect=AssertionError("ambient credentials accessed"))
+    monkeypatch.setattr("freehand.runtime.providers._auth.Store", mock_store)
+    assert runtime._agent.credentials() == ("fixture-key", "api_key")
+    os.environ.pop("FREEHAND_TEST_API_KEY")
+    with pytest.raises(RuntimeError, match="unavailable"):
+        runtime._agent.credentials()
+    mock_store.assert_not_called()
+
+
+@pytest.mark.parametrize("provider", ["openai-responses", "openai-chat", "anthropic"])
+async def test_provider_selection(payload, provider):
+    payload["config"].models["default"].provider = provider
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        assert runtime._agent.provider.name == provider
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize(
+    "change,code",
+    [
+        (lambda c: c.models.clear(), "freehand_model_required"),
+        (
+            lambda c: c.models.update(other=c.models["default"]),
+            "freehand_model_required",
+        ),
+        (
+            lambda c: setattr(c.models["default"], "provider", "unsupported"),
+            "freehand_invalid_provider",
+        ),
+        (
+            lambda c: setattr(
+                c.models["default"], "api_key_env", "ABSENT_FREEHAND_CREDENTIAL"
+            ),
+            "freehand_missing_credential",
+        ),
+        (
+            lambda c: setattr(c.models["default"], "temperature", 0.5),
+            "freehand_unsupported_model_config",
+        ),
+        (
+            lambda c: setattr(
+                c, "harness", contract.AgentHarnessConfig(settings={"unused": True})
+            ),
+            "freehand_unsupported_config",
+        ),
+        (
+            lambda c: setattr(c, "skills", contract.AgentSkillConfig()),
+            "freehand_unsupported_config",
+        ),
+    ],
+)
+async def test_start_rejects_unsupported_configuration_before_creating_state(
+    payload, change, code
+):
+    change(payload["config"])
+    runtime = adapter.FreehandRuntime()
+    with pytest.raises(lifecycle.LifecycleError) as caught:
+        await runtime.start(payload)
+    assert caught.value.code == code
+    assert runtime._agent is None and runtime._directory is None
+
+
+async def test_missing_harness_is_actionable(payload, monkeypatch):
+    monkeypatch.setitem(sys.modules, "nemo_fabric_adapters.freehand.native", None)
+    runtime = adapter.FreehandRuntime()
+    with pytest.raises(
+        lifecycle.LifecycleError, match=r"freehand\[harness\]"
+    ) as caught:
+        await runtime.start(payload)
+    assert caught.value.code == "freehand_not_installed"
+
+
+async def test_missing_bash_fails_before_creating_state(payload, monkeypatch):
+    monkeypatch.setattr(adapter.shutil, "which", lambda _: None)
+    runtime = adapter.FreehandRuntime()
+    with pytest.raises(lifecycle.LifecycleError) as caught:
+        await runtime.start(payload)
+    assert caught.value.code == "freehand_bash_missing"
+    assert runtime._directory is None
+
+
+async def test_native_exception_timeout_is_not_fabric_deadline(
+    runtime, context, mock_send
+):
+    # A completed worker exception must not be mislabelled as cleanup failure
+    # or as a Fabric-owned invocation deadline.
+    mock_send.side_effect = TimeoutError("native timeout")
+    runtime._agent.cfg["request_max_retries"] = 0
+    runtime._agent.cfg["stream_max_retries"] = 0
+    result = await runtime.invoke(contract.AgentRunRequest(input="Finish."), context)
+    assert result.status == "failed"
+    assert result.error.code != "timeout"
+
+
+async def test_expired_deadline_does_not_clear_native_cancellation(
+    runtime, context, mock_send
+):
+    context.deadline_millis = 1
+    result = await runtime.invoke(contract.AgentRunRequest(input="Finish."), context)
+    assert result.error.code == "timeout"
+    assert runtime._task is None
+
+
+async def test_provider_close_failure_still_removes_session(payload, monkeypatch):
+    runtime = adapter.FreehandRuntime()
+    await runtime.start(payload)
+    root = Path(runtime._directory.name)
+    monkeypatch.setattr(
+        runtime._agent.provider,
+        "close",
+        MagicMock(side_effect=ValueError("close")),
+        raising=False,
+    )
+    with pytest.raises(ValueError):
+        await runtime.stop()
+    assert not root.exists()
+    await runtime.stop()
+
+
+def test_chat_missing_usage_is_not_synthesized():
+    from nemo_fabric_adapters.freehand.native import ObservedChat
+
+    usage = ObservedChat.usage({})
+    assert usage["input_tokens"] is None
+    assert usage["output_tokens"] is None
+    assert usage["input_tokens_details"]["cached_tokens"] is None
+
+
+async def test_context_budget_prevents_model_request(
+    runtime, context, mock_send, monkeypatch
+):
+    monkeypatch.setattr("nemo_fabric_adapters.freehand.native.MAX_CONTEXT_BYTES", 10)
+    result = await runtime.invoke(
+        contract.AgentRunRequest(input="A long request."), context
+    )
+    assert result.error.code == "freehand_context_limit"
+    mock_send.assert_not_called()
+
+
+def test_entrypoint_exits_on_eof():
+    result = subprocess.run(
+        [sys.executable, "-m", "nemo_fabric_adapters.freehand.adapter"],
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""

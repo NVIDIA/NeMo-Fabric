@@ -1,0 +1,23 @@
+---
+title: "Freehand"
+description: "Run Freehand through the buffered NeMo Fabric lifecycle."
+slug: /integrations/harness/freehand
+---
+{/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 */}
+
+The Freehand adapter for NVIDIA NeMo Fabric supports start, invoke, and stop with one isolated native conversation per runtime. Successive invocations retain conversation history until stop. Stop removes temporary session state and call traces without deleting the workspace.
+
+Install the runtime, adapter, and pinned Freehand 0.1.2 harness together:
+
+```bash
+pip install 'nemo-fabric[freehand]'
+```
+
+Select `harness.adapter_id="nvidia.fabric.freehand"` and configure exactly one model. The `provider` selects the native protocol: `openai-responses`, `openai-chat`, or `anthropic`. Supply a model ID and `api_key_env`; `openai-chat` also requires `base_url`. Credentials must be present in the adapter process environment. Saved Freehand credentials and interactive sign-in are not used.
+
+`runtime.max_turns` limits loop iterations per invocation; omission retains Freehand's 1,000-iteration default. `runtime.timeout_seconds` controls Fabric's total invocation deadline. Deadline expiry aborts native work and requires a new runtime. Retained context is limited to 16 MiB of serialized messages before each model request.
+
+Freehand requires Linux or macOS with POSIX bash and executes commands with the adapter user's permissions. Phase 1 returns buffered results and invocation-local usage. It excludes system-instruction overrides, sampling settings, skills, MCP, tool policies, cancellation/steering, cold resume, native interfaces, Relay, streaming, and OpenShell/Harbor qualification.
+
+Refer to the [Freehand adapter guide](https://github.com/NVIDIA/NeMo-Fabric/tree/main/adapters/python/freehand) for a two-turn Python example and detailed limitations, and [Install a Harness Adapter](../../getting-started/install-adapters.mdx) for separate Python environments.

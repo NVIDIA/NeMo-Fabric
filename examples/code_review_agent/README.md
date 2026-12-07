@@ -485,3 +485,13 @@ The example's `config.runtime.response_limits` accepts the normalized
 for every harness, on the host or inside OpenShell. Increase the per-file and
 aggregate artifact byte budgets together when returning large screenshots.
 Check `result.status` and `result.error` before consuming output or artifact paths.
+
+## Freehand Phase-1 Variant
+
+Install `nemo-fabric[freehand]`, export `NVIDIA_API_KEY`, and run the buffered variant from the repository root:
+
+```bash
+python -m examples.code_review_agent --variant freehand
+```
+
+This variant uses Freehand's native prompt with the shared review request. It does not enable skills, MCP, native interfaces, Relay, or streaming. Refer to the [Freehand adapter guide](../../adapters/python/freehand/README.md) for lifecycle limits.

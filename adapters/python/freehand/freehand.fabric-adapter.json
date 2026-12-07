@@ -1,0 +1,104 @@
+{
+  "contract_version": "fabric.adapter/v1alpha2",
+  "adapter_id": "nvidia.fabric.freehand",
+  "adapter_kind": "python",
+  "runner": {
+    "module": "nemo_fabric_adapters.freehand.adapter"
+  },
+  "requirements": {
+    "binaries": [
+      "bash"
+    ]
+  },
+  "config": {
+    "accepts": [
+      "models",
+      "models.base_url",
+      "runtime.max_turns"
+    ]
+  },
+  "model_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "provider": {
+        "type": "string",
+        "enum": [
+          "openai-responses",
+          "openai-chat",
+          "anthropic"
+        ]
+      },
+      "model": {
+        "type": "string",
+        "minLength": 1
+      },
+      "base_url": {
+        "type": "string",
+        "minLength": 1
+      },
+      "api_key_env": {
+        "type": "string",
+        "minLength": 1
+      },
+      "settings": {
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "provider",
+      "model",
+      "api_key_env"
+    ],
+    "additionalProperties": false,
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "provider": {
+              "const": "openai-chat"
+            }
+          },
+          "required": [
+            "provider"
+          ]
+        },
+        "then": {
+          "required": [
+            "base_url"
+          ]
+        }
+      }
+    ]
+  },
+  "settings_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false
+  },
+  "capabilities": {
+    "service": false,
+    "streaming": false,
+    "updates": false,
+    "cancellation": false,
+    "session_resume": false
+  },
+  "telemetry": {
+    "providers": {}
+  },
+  "config_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "models": {
+        "type": "object",
+        "minProperties": 1,
+        "maxProperties": 1
+      }
+    },
+    "required": [
+      "models"
+    ]
+  }
+}

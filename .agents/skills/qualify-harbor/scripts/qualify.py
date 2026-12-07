@@ -587,6 +587,7 @@ def make_plan(args: argparse.Namespace) -> dict:
     catalog = load(getattr(args, "catalog_json", None) or ROOT / CATALOG)
     rows = []
     prerequisites = {
+        "nvidia.fabric.freehand": "Freehand phase 1 covers the local buffered lifecycle; Harbor qualification is deferred.",
         "nvidia.fabric.hermes": "Requires a supported Hermes runtime/source image; select its compatible task_python and record pinned, clean source provenance.",
         "nvidia.fabric.remote-agent": "Requires an explicitly configured compatible HTTP endpoint/profile; workspace/tool execution is separate coverage.",
         "nvidia.fabric.kiro": "Requires Kiro CLI, KIRO_API_KEY, and a Kiro-advertised provider/model. Skip when KIRO_API_KEY is absent; BYOM is unsupported.",

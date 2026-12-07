@@ -803,6 +803,119 @@
       "sha256": "0c44210e0ba4e58a173b6ed1e38ecb4d518d84a4dd5c68449a7155463c591c73",
       "source": "adapters/typescript/droid/droid.fabric-adapter.json"
     },
+    "nvidia.fabric.freehand": {
+      "descriptor": {
+        "adapter_id": "nvidia.fabric.freehand",
+        "adapter_kind": "python",
+        "capabilities": {
+          "cancellation": false,
+          "service": false,
+          "session_resume": false,
+          "streaming": false,
+          "updates": false
+        },
+        "config": {
+          "accepts": [
+            "models",
+            "models.base_url",
+            "runtime.max_turns"
+          ]
+        },
+        "config_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "models": {
+              "maxProperties": 1,
+              "minProperties": 1,
+              "type": "object"
+            }
+          },
+          "required": [
+            "models"
+          ],
+          "type": "object"
+        },
+        "contract_version": "fabric.adapter/v1alpha2",
+        "model_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "provider": {
+                    "const": "openai-chat"
+                  }
+                },
+                "required": [
+                  "provider"
+                ]
+              },
+              "then": {
+                "required": [
+                  "base_url"
+                ]
+              }
+            }
+          ],
+          "properties": {
+            "api_key_env": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "base_url": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "model": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "provider": {
+              "enum": [
+                "openai-responses",
+                "openai-chat",
+                "anthropic"
+              ],
+              "type": "string"
+            },
+            "settings": {
+              "additionalProperties": false,
+              "type": "object"
+            }
+          },
+          "required": [
+            "provider",
+            "model",
+            "api_key_env"
+          ],
+          "type": "object"
+        },
+        "requirements": {
+          "binaries": [
+            "bash"
+          ]
+        },
+        "runner": {
+          "module": "nemo_fabric_adapters.freehand.adapter"
+        },
+        "settings_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "telemetry": {
+          "providers": {}
+        }
+      },
+      "ecosystem": "python",
+      "package": {
+        "name": "nemo-fabric-adapters-freehand",
+        "version": "0.8.0"
+      },
+      "sha256": "00b73dd4cc1f58bbb952d95ce83b6268dcda7c64e2896ff9e0a6f3f2f0d52e0d",
+      "source": "adapters/python/freehand/freehand.fabric-adapter.json"
+    },
     "nvidia.fabric.hermes": {
       "descriptor": {
         "adapter_id": "nvidia.fabric.hermes",

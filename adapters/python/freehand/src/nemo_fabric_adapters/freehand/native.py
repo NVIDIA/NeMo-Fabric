@@ -1,0 +1,99 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Compatibility boundary for the pinned Freehand 0.1.2 runtime."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+
+from freehand.runtime.agent import Agent
+from freehand.runtime.providers import Chat
+
+
+MAX_CONTEXT_BYTES = 16 * 1024 * 1024
+
+
+class ContextLimitError(Exception):
+    """The retained native conversation exceeded the adapter's memory budget."""
+
+
+class ObservedChat(Chat):
+    @staticmethod
+    def usage(value):
+        # Freehand substitutes zero for absent Chat Completions counters. Keep
+        # missing observations distinct from genuine zero before accounting.
+        result = Chat.usage(value)
+        if type(value.get("prompt_tokens")) is not int:
+            result["input_tokens"] = None
+        if type(value.get("completion_tokens")) is not int:
+            result["output_tokens"] = None
+        details = value.get("prompt_tokens_details") or {}
+        if (
+            type(details.get("cached_tokens")) is not int
+            and type(value.get("prompt_cache_hit_tokens")) is not int
+        ):
+            result["input_tokens_details"]["cached_tokens"] = None
+        return result
+
+
+class FabricAgent(Agent):
+    """Retain native context while observing only invocation-local usage."""
+
+    def reset_usage(self):
+        self.usage_totals = {
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "cost_usd": 0.0,
+        }
+        self.usage_known = dict.fromkeys(self.usage_totals, True)
+        self.observed_calls = 0
+
+    def start(self):
+        resumed = super().start()
+        if self.provider.name == "openai-chat":
+            self.provider = ObservedChat()
+        self.reset_usage()
+        return resumed
+
+    def credentials(self, force_refresh=False):
+        # API-key mode must never fall back to the user's saved sign-in/keys.
+        key = os.environ.get(self.cfg["api_key_env"])
+        if not key:
+            raise RuntimeError("The configured model credential is unavailable")
+        return key, "api_key"
+
+    def call_model(self):
+        # Let Freehand retain and edit its own transcript, with a fixed bound
+        # checked before every model request, including later warm turns.
+        if len(json.dumps(self.items).encode("utf-8")) > MAX_CONTEXT_BYTES:
+            raise ContextLimitError()
+        return super().call_model()
+
+    def account(self, response):
+        usage = response.get("usage") or {}
+        values = {
+            "input_tokens": usage.get("input_tokens"),
+            "cached_input_tokens": (usage.get("input_tokens_details") or {}).get(
+                "cached_tokens"
+            ),
+            "output_tokens": usage.get("output_tokens"),
+            # Only provider-reported cost is normalized. Native price-table
+            # calculations remain available to Freehand's own status meter.
+            "cost_usd": usage.get("cost_usd"),
+        }
+        for name, value in values.items():
+            valid = (
+                type(value) in (int, float)
+                if name == "cost_usd"
+                else type(value) is int
+            )
+            if not valid or value < 0 or not math.isfinite(value):
+                self.usage_known[name] = False
+            else:
+                self.usage_totals[name] += value
+        self.observed_calls += 1
+        super().account(response)
