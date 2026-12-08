@@ -28,6 +28,7 @@ from nemo_fabric import (
     McpConfig,
     McpServerConfig,
     ModelConfig,
+    MetadataConfig,
     RuntimeConfig,
 )
 
@@ -92,6 +93,7 @@ async def test_live_native_mcp_policy_context_and_teardown(tmp_path):
         "binaries": [{"path": "/**"}],
     }
     config = FabricConfig(
+        metadata=MetadataConfig(name="freehand-openshell-qualification"),
         harness=HarnessConfig(
             adapter_id="nvidia.fabric.freehand",
             resolution="preinstalled",
