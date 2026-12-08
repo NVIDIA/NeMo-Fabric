@@ -130,6 +130,23 @@ def _model_saw(api_server: str, marker: str) -> bool:
     return any(marker in json.dumps(request) for request in captured)
 
 
+async def _gateway_accepts(port: int, token: str) -> bool:
+    """Whether the TUI backend's /api/ws, which the renderer uses, takes ``token``."""
+    import aiohttp
+
+    async with aiohttp.ClientSession() as client:
+        try:
+            gateway = await client.ws_connect(
+                f"ws://127.0.0.1:{port}/api/ws", params={"token": token}
+            )
+        except aiohttp.WSServerHandshakeError as refused:
+            # Hermes closes before accepting, which uvicorn sends as HTTP 403.
+            assert refused.status == 403
+            return False
+        await gateway.close()
+        return True
+
+
 async def _until(condition, timeout: float, message: str) -> None:
     deadline = time.monotonic() + timeout
     while not await asyncio.to_thread(condition):
@@ -353,6 +370,7 @@ async def test_stop_with_an_attached_terminal_mid_turn(tmp_path, api_server):
             30,
             "the second turn never reached the model",
         )
+        stale_token = connection.with_name("tui.token").read_text().strip()
         before_stop = len(first.output)
         started = time.monotonic()
         await runtime.stop()
@@ -365,12 +383,15 @@ async def test_stop_with_an_attached_terminal_mid_turn(tmp_path, api_server):
         assert f"latest=say{in_flight}" not in first.text(before_stop)
         assert first.process.returncode is None
 
+        # Hermes keeps the saved turn and the cut-off turn's prompt, but no reply.
         with sqlite3.connect(state_dir / "state.db") as database:
             stored = [
-                str(row[0]) for row in database.execute("SELECT content FROM messages")
+                (str(role), str(content))
+                for role, content in database.execute("SELECT role, content FROM messages")
             ]
-        assert any(f"latest=say {saved}" in content for content in stored)
-        assert not any(f"latest=say {in_flight}" in content for content in stored)
+        assert any(f"latest=say {saved}" in content for _, content in stored)
+        assert ("user", f"say {in_flight}") in stored
+        assert not any(f"latest=say {in_flight}" in content for _, content in stored)
 
         requests.post(f"{api_server}/_reset", timeout=5)
         await runtime.start(payload)
@@ -379,7 +400,12 @@ async def test_stop_with_an_attached_terminal_mid_turn(tmp_path, api_server):
         await second.submit(f"say {fresh}")
         await second.wait_for(f"latest=say{fresh}")
 
-        # The old renderer can't reach the next runtime with its stale credential.
+        # The next runtime refuses the old renderer's credential, whenever the
+        # renderer next tries to reconnect, so its prompts never reach the model.
+        token = connection.with_name("tui.token").read_text().strip()
+        assert token != stale_token
+        assert await _gateway_accepts(port, token)
+        assert not await _gateway_accepts(port, stale_token)
         await first.submit(f"say {stale}")
         await asyncio.sleep(5)
         assert not await asyncio.to_thread(_model_saw, api_server, stale)
