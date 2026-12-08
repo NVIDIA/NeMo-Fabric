@@ -1556,3 +1556,40 @@ def test_trial_finalizes_cleanup_scrubbing_and_report(
         assert any(f["category"] == "cancelled" for f in result["failures"])
     artifact = next(output.glob("*/artifact.txt"))
     assert "private-test-credential" not in artifact.read_text()
+
+
+def _row(plan: dict, adapter_id: str) -> dict:
+    return next(r for r in plan["adapters"] if r["adapter_id"] == adapter_id)
+
+
+@pytest.mark.parametrize(
+    ("adapter_id", "telemetry", "trajectory", "expected"),
+    [
+        ("nvidia.fabric.codex", None, {"required": True}, "relay"),
+        ("nvidia.fabric.openclaw", None, {"required": True}, "none"),
+        ("nvidia.fabric.codex", "none", None, "none"),
+        ("nvidia.fabric.openclaw", "relay", None, "relay"),
+    ],
+)
+def test_effective_telemetry_follows_bridge_selection(
+    qualification_plan, adapter_id, telemetry, trajectory, expected
+):
+    row = _row(qualification_plan, adapter_id)
+    row.update(telemetry=telemetry, trajectory=trajectory)
+    assert qualify.effective_telemetry(row) == expected
+
+
+@pytest.mark.parametrize("relay", [False, True])
+def test_relay_rows_install_adapter_relay_dependencies(qualification_plan, relay):
+    deepagents = _row(qualification_plan, "nvidia.fabric.langchain.deepagents")
+    pi = _row(qualification_plan, "nvidia.fabric.pi")
+    for row in (deepagents, pi):
+        row["telemetry"] = "relay" if relay else "none"
+    deepagents_file = adapter_dockerfile(qualification_plan, deepagents, "base:exact")
+    pi_file = adapter_dockerfile(qualification_plan, pi, "base:exact")
+    assert ("nemo-fabric-adapters-deepagents[full]" in deepagents_file) is relay
+    assert ("nemo-fabric-adapters-deepagents[harness]" in deepagents_file) is not relay
+    assert ('"nemo-relay-cli-bin==0.11.3"' in pi_file) is relay
+    assert (
+        "--branch 0.11.3 https://github.com/NVIDIA/NeMo-Relay.git" in pi_file
+    ) is relay

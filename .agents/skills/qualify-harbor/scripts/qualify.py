@@ -726,10 +726,16 @@ def trajectory_required(row: dict) -> bool:
 
 
 def effective_telemetry(row: dict) -> str:
-    """Telemetry the bridge selects: a required trajectory enables Relay when unset."""
-    if row["telemetry"] is None:
-        return "relay" if trajectory_required(row) else "none"
-    return row["telemetry"]
+    """Telemetry the bridge selects: a required trajectory enables Relay when unset.
+
+    The bridge selects Relay only for adapters that declare Relay ATIF; it
+    rejects the others before any trial work, so their trials run without it.
+    """
+    if row["telemetry"] is not None:
+        return row["telemetry"]
+    providers = row["catalog"]["descriptor"].get("telemetry", {}).get("providers", {})
+    relay_atif = "atif" in providers.get("relay", {}).get("outputs", [])
+    return "relay" if trajectory_required(row) and relay_atif else "none"
 
 
 def harbor_command(

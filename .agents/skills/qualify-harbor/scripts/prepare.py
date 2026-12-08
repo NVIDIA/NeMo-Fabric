@@ -15,7 +15,7 @@ import subprocess
 import tarfile
 from pathlib import Path
 
-from qualify import ROOT, execute, load, save, stop, validate_plan
+from qualify import ROOT, effective_telemetry, execute, load, save, stop, validate_plan
 
 
 def base_environment(plan: dict, work: Path, host_python: str) -> dict:
@@ -141,19 +141,28 @@ def base_environment(plan: dict, work: Path, host_python: str) -> dict:
     }
 
 
+PI_RELAY_VERSION = "0.11.3"
+PI_RELAY_EXTENSION = "/opt/nemo-relay/crates/cli/assets/pi-extension"
+
+
 def adapter_dockerfile(plan: dict, row: dict, base: str) -> str:
     record = row["catalog"]
     leaf = Path(record["source"]).parent.name
     name = record["package"]["name"]
     version = record["package"]["version"]
     lines = [f"FROM {base}"]
+    relay = effective_telemetry(row) == "relay"
     if record["ecosystem"] == "python":
         manifest = load_manifest(
             ROOT / Path(record["source"]).parent / "pyproject.toml"
         )
+        extras = manifest["project"].get("optional-dependencies", {})
+        # Relay rows need the adapter's Relay dependency, which only "full" adds.
         extra = (
-            "[harness]"
-            if "harness" in manifest["project"].get("optional-dependencies", {})
+            "[full]"
+            if relay and "full" in extras
+            else "[harness]"
+            if "harness" in extras
             else ""
         )
         requirement = (
@@ -200,6 +209,15 @@ def adapter_dockerfile(plan: dict, row: dict, base: str) -> str:
         "nvidia.fabric.strands": "npm install --global @strands-agents/cli@0.2.1",
         "nvidia.fabric.opencode": "npm install --global bun@1.4.2",
     }
+    if relay:
+        # Pi loads Relay through an extension from the same release as the CLI.
+        installs["nvidia.fabric.pi"] = (
+            f'pip install "nemo-relay-cli-bin=={PI_RELAY_VERSION}" '
+            "&& git clone --quiet --depth 1 --filter=blob:none --sparse "
+            f"--branch {PI_RELAY_VERSION} https://github.com/NVIDIA/NeMo-Relay.git "
+            "/opt/nemo-relay "
+            "&& git -C /opt/nemo-relay sparse-checkout set crates/cli/assets/pi-extension"
+        )
     if row["adapter_id"] in installs:
         lines.append("RUN " + installs[row["adapter_id"]])
     lines.extend(
