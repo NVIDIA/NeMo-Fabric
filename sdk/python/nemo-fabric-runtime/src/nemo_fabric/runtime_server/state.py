@@ -163,6 +163,18 @@ class RuntimeServer:
                 return envelope(
                     operation, result.to_mapping() if result is not None else None
                 )
+            if operation == "steer":
+                owned = self._owned(request)
+                stage = "steer"
+                if owned.runtime is None or owned.state != "running":
+                    raise ProtocolError("runtime_unavailable", stage)
+                changed, effects = None, "unknown"
+                report = await owned.runtime.steer(
+                    request_id=request["request_id"],
+                    message=request["message"],
+                    timeout_seconds=request.get("timeout_seconds", 3.0),
+                )
+                return envelope(operation, report.to_mapping(), changed=None)
             if operation == "status":
                 owned = self._owned(request)
                 stage = "status"

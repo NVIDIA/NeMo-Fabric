@@ -91,6 +91,7 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
             "--agent",
             "--runtime-id",
             "--request-id",
+            "--message",
             "--config",
             "--session-ref",
             "--input",
@@ -98,7 +99,8 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
             "--timeout-seconds",
         ):
             if index + 1 == len(arguments) or (
-                flag != "--request-id" and arguments[index + 1].startswith("--")
+                flag not in ("--request-id", "--message")
+                and arguments[index + 1].startswith("--")
             ):
                 raise ProtocolError()
             flags[flag] = arguments[index + 1]
@@ -106,20 +108,26 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
         else:
             raise ProtocolError()
     required = set()
-    if operation in ("start", "invoke", "stop", "status", "result"):
+    if operation in ("start", "invoke", "stop", "status", "result", "steer"):
         required.add("--agent")
-    if operation in ("invoke", "stop", "status", "result"):
+    if operation in ("invoke", "stop", "status", "result", "steer"):
         required.add("--runtime-id")
     if operation in CONFIG_OPERATIONS:
         config_flags = flags.keys() & {"--config", "--request"}
         if len(config_flags) != 1:
             raise ProtocolError()
         required.update(config_flags)
-    if operation == "result":
+    if operation in ("result", "steer"):
         required.add("--request-id")
     allowed = required.copy()
     if operation == "start" and "--config" in flags:
         allowed.add("--session-ref")
+    if operation == "steer":
+        allowed.add("--timeout-seconds")
+        payload_flags = flags.keys() & {"--message", "--request"}
+        if len(payload_flags) != 1:
+            raise ProtocolError()
+        allowed.update(payload_flags)
     if operation == "check":
         allowed.add("--timeout-seconds")
         if flags.keys() & {"--agent", "--runtime-id"}:
@@ -151,9 +159,15 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
         "--agent",
         "--runtime-id",
         "--request-id",
+        "--message",
     ):
         if flag in flags:
             request[flag[2:].replace("-", "_")] = flags[flag]
+    if operation == "steer" and "--request" in flags:
+        payload = read_input(flags["--request"])
+        if not isinstance(payload, dict) or set(payload) != {"message"}:
+            raise ProtocolError()
+        request["message"] = payload["message"]
     if operation in CONFIG_OPERATIONS:
         if "--config" in flags:
             request["config"] = read_input(flags["--config"])

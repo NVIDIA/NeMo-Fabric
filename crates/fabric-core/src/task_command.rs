@@ -34,6 +34,13 @@ pub(crate) enum TaskCommand {
         runtime_id: String,
         request: Value,
     },
+    Steer {
+        agent: String,
+        runtime_id: String,
+        request_id: String,
+        timeout_seconds: f64,
+        message: String,
+    },
     Status {
         agent: String,
         runtime_id: String,

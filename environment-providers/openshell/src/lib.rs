@@ -435,6 +435,7 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
                     | "result"
                     | "check"
                     | "status"
+                    | "steer"
                     | "transport"
             )
             || !valid_diagnostic_code(&error.code)
@@ -496,7 +497,7 @@ fn decode_sdk_command_response(
             "task command output was not one SDK response envelope",
         ));
     }
-    if matches!(operation, "status" | "result") {
+    if matches!(operation, "status" | "result" | "steer") {
         strict_json::validate(stdout).map_err(|_| {
             ProviderError::contract("invalid_response", "status command returned invalid JSON")
         })?;
@@ -634,6 +635,7 @@ fn decode_sdk_command_response(
                 | "check"
                 | "status"
                 | "result"
+                | "steer"
                 | "transport"
         )
         || !matches!(effects, "none" | "applied" | "unknown")
@@ -1661,6 +1663,13 @@ enum TaskCommand {
         runtime_id: String,
         request: Value,
     },
+    Steer {
+        agent: String,
+        runtime_id: String,
+        request_id: String,
+        timeout_seconds: f64,
+        message: String,
+    },
     Status {
         agent: String,
         runtime_id: String,
@@ -1678,6 +1687,9 @@ enum TaskCommand {
 impl TaskCommand {
     fn check_timeout(&self) -> Option<f64> {
         match self {
+            Self::Steer {
+                timeout_seconds, ..
+            } => Some(*timeout_seconds),
             Self::Check {
                 timeout_seconds, ..
             } => Some(*timeout_seconds),
@@ -1689,6 +1701,40 @@ impl TaskCommand {
         let mut arguments = vec!["fabric-agent-ctl".to_string()];
         let mut bundled_start = false;
         let (operation, agent, runtime_id, payload) = match self {
+            Self::Steer {
+                agent,
+                runtime_id,
+                request_id,
+                timeout_seconds,
+                message,
+            } => {
+                if [agent.as_str(), runtime_id.as_str(), request_id.as_str()]
+                    .iter()
+                    .any(|v| v.trim().is_empty() || v.contains('\0'))
+                    || !timeout_seconds.is_finite()
+                    || !(0.0 < timeout_seconds && timeout_seconds <= 300.0)
+                    || message.trim().is_empty()
+                    || message.chars().count() > 2048
+                {
+                    return Err(ProviderError::contract(
+                        "invalid_runtime_command",
+                        "invalid invocation control",
+                    ));
+                }
+                arguments.extend([
+                    "steer".into(),
+                    "--agent".into(),
+                    agent,
+                    "--runtime-id".into(),
+                    runtime_id,
+                    "--request-id".into(),
+                    request_id,
+                    "--timeout-seconds".into(),
+                    timeout_seconds.to_string(),
+                ]);
+                arguments.extend(["--request".into(), "-".into()]);
+                return Ok(("steer", arguments, Some(json!({"message": message}))));
+            }
             Self::Check {
                 timeout_seconds,
                 agent,
@@ -4452,4 +4498,25 @@ fn gateway_capture(mut report: Value, observed_at: Option<u64>) -> Value {
         report["metadata"]["openshell.gateway_version_observed_at_millis"] = json!(observed_at);
     }
     report
+}
+
+#[cfg(test)]
+mod steer_command_tests {
+    use super::*;
+    #[test]
+    fn forwards_exact_invocation_control() {
+        let command: TaskCommand=serde_json::from_value(json!({"operation":"steer", "agent":"demo", "runtime_id":"r", "request_id":"q", "timeout_seconds":1.0, "message":"Tuesday"})).unwrap();
+        let (operation, args, payload) = command.arguments().unwrap();
+        assert_eq!(operation, "steer");
+        assert!(args.windows(2).any(|pair| pair == ["--request-id", "q"]));
+        assert!(!args.iter().any(|value| value == "Tuesday"));
+        assert!(args.windows(2).any(|pair| pair == ["--request", "-"]));
+        assert_eq!(payload, Some(json!({"message": "Tuesday"})));
+        let report = json!({"outcome":"accepted"});
+        let wire = json!({"operation":"steer","status":"succeeded","changed":null,"result":report,"error":null});
+        assert_eq!(
+            decode_sdk_command_response(operation, 0, wire.to_string().as_bytes()).unwrap()["value"],
+            report
+        );
+    }
 }

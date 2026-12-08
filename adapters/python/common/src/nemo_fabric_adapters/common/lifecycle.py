@@ -407,6 +407,8 @@ class _HostState:
     failed: bool = False
     generation: int = 0
     stopping: bool = False
+    active_context: RuntimeContext | None = None
+    active_result: asyncio.Future | None = None
     health: health_transport._HealthServer | None = None
     execution: dict[str, Any] | None = None
 
@@ -627,7 +629,12 @@ async def _handle_start(
 
             try:
                 state.health = await health_transport.serve_health(
-                    message_runtime_id, directory, observe
+                    message_runtime_id,
+                    directory,
+                    observe,
+                    control=lambda request: _control_invocation(
+                        state, "steer", request
+                    ),
                 )
             except Exception:
                 raise LifecycleError(
@@ -654,6 +661,39 @@ async def _handle_start(
     return _response("start", output=output)
 
 
+async def _control_invocation(state, operation, request):
+    """Check identity and signal on the host event loop before another invoke can start."""
+    context, done = state.active_context, state.active_result
+    result = {"outcome": "rejected", "reason_code": "target_inactive"}
+
+    if (
+        operation != "steer"
+        or state.stopping
+        or state.failed
+        or context is None
+        or done is None
+        or done.done()
+        or request.get("runtime_id") != state.runtime_id
+        or request.get("request_id") != context.request_id
+        or request.get("invocation_id") != context.invocation_id
+    ):
+        return result
+    callback = getattr(state.runtime, operation, None)
+    if not callable(callback):
+        return {
+            **result,
+            "outcome": "unsupported",
+            "reason_code": "unsupported_adapter",
+        }
+    try:
+        accepted = await callback(context, request["message"])
+        if not accepted:
+            return result
+        return {"outcome": "accepted", "reason_code": None}
+    except Exception:
+        return {**result, "outcome": "unknown", "reason_code": "control_unconfirmed"}
+
+
 async def _handle_invoke(
     state: _HostState,
     runtime: AdapterRuntime,
@@ -665,12 +705,23 @@ async def _handle_invoke(
             "Lifecycle runtime cannot accept another invocation",
         )
     request, context = _typed_invocation(payload)
-    with _invocation_environment(payload):
-        result = await _adapter_call(
-            "invoke",
-            lambda: runtime.invoke(request, context),
-        )
-    return _response("invoke", output=_typed_result(result))
+    state.active_context = context
+    done = asyncio.get_running_loop().create_future()
+    state.active_result = done
+    try:
+        with _invocation_environment(payload):
+            result = await _adapter_call(
+                "invoke", lambda: runtime.invoke(request, context)
+            )
+        output = _typed_result(result)
+        done.set_result(output)
+        return _response("invoke", output=output)
+    finally:
+        if not done.done():
+            done.set_result(None)
+        if state.active_result is done:
+            state.active_context = None
+            state.active_result = None
 
 
 async def _handle_invoke_openai_stream(

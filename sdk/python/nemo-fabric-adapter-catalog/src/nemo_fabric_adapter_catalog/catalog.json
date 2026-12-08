@@ -813,7 +813,8 @@
               "live",
               "active",
               "ready"
-            ]
+            ],
+            "steering": true
           },
           "session_resume": true
         },
@@ -1332,7 +1333,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "3873209d1c07c9047400f5eaeba7dd974f0ec398c55cd3cd5321239fe25fc776",
+      "sha256": "6a54300fe046f7d94e8806fa1b004e38b68fe393126b1968c72a549de24f74de",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {

@@ -1,0 +1,215 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Control an exact invocation through the adapter's authenticated side channel.
+use super::{artifact_manifest, default_artifact_root, results};
+use crate::{FabricError, Result, RunPlan, RuntimeHandle};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::time::Instant;
+
+/// Select the original request. Fabric resolves the invocation before dispatch.
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SteerRequest {
+    /// Original consumer request identifier within this runtime.
+    #[schemars(length(min = 1, max = 1024))]
+    pub request_id: String,
+    /// Total dispatch and acknowledgement budget in seconds.
+    #[serde(default = "default_timeout")]
+    #[schemars(extend("exclusiveMinimum"=0.0, "maximum"=300.0))]
+    pub timeout_seconds: f64,
+    /// Correction delivered to the active turn; never logged by this control path.
+    #[schemars(length(min = 1, max = 2048))]
+    pub message: String,
+}
+fn default_timeout() -> f64 {
+    3.0
+}
+
+/// Evidence obtained from a steering attempt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SteerOutcome {
+    /// Hermes accepted the correction for processing.
+    Accepted,
+    /// The correction was observed in the active turn context.
+    Applied,
+    /// The target is inactive or cannot accept the correction.
+    Rejected,
+    /// The selected adapter does not expose steering.
+    Unsupported,
+    /// The available evidence cannot confirm acceptance.
+    Unknown,
+}
+
+/// Evidence for the selected invocation, independent of its original RunResult.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SteerReport {
+    /// Exact owning agent name.
+    #[schemars(length(min = 1))]
+    pub agent_name: String,
+    /// Selected runtime lifecycle identifier.
+    #[schemars(length(min = 1))]
+    pub runtime_id: String,
+    /// Original consumer request identifier within this runtime.
+    #[schemars(length(min = 1))]
+    pub request_id: String,
+    /// Resolved invocation identifier, or null for an unresolved target.
+    #[schemars(length(min = 1))]
+    pub invocation_id: Option<String>,
+    /// Evidence obtained from this control attempt.
+    pub outcome: SteerOutcome,
+    /// Bounded diagnostic identifier without native error text.
+    #[schemars(regex(pattern = r"^[a-z][a-z0-9_]{0,63}$"))]
+    pub reason_code: Option<String>,
+}
+
+/// Steer one selected invocation while preserving its runtime and native session.
+pub fn steer_runtime(
+    plan: &RunPlan,
+    runtime: &RuntimeHandle,
+    request: &SteerRequest,
+) -> Result<SteerReport> {
+    if request.request_id.trim().is_empty()
+        || request.request_id.chars().count() > 1024
+        || request.request_id.contains('\0')
+        || !request.timeout_seconds.is_finite()
+        || !(0.0 < request.timeout_seconds && request.timeout_seconds <= 300.0)
+        || runtime.agent_name != plan.agent_name
+        || request.message.trim().is_empty()
+        || request.message.chars().count() > 2048
+    {
+        return Err(FabricError::InvalidConfig {
+            field: "steer".into(),
+            reason: "a valid target and finite positive deadline are required".into(),
+        });
+    }
+    let started = Instant::now();
+    let mut report = SteerReport {
+        agent_name: runtime.agent_name.clone(),
+        runtime_id: runtime.runtime_id.clone(),
+        request_id: request.request_id.clone(),
+        invocation_id: None,
+        outcome: SteerOutcome::Rejected,
+        reason_code: Some("target_inactive".into()),
+    };
+    if runtime.environment.provider == "openshell" {
+        let command = crate::task_command::TaskCommand::Steer {
+            agent: runtime.agent_name.clone(),
+            runtime_id: runtime.runtime_id.clone(),
+            request_id: request.request_id.clone(),
+            timeout_seconds: request.timeout_seconds,
+            message: request.message.clone(),
+        };
+        let value = match crate::environment::command_runtime(
+            &runtime.environment,
+            &command,
+            Some(request.timeout_seconds.ceil() as u64),
+        )? {
+            crate::task_command::TaskCommandResponse::Returned { value } => value,
+            crate::task_command::TaskCommandResponse::Rejected { .. } => {
+                report.outcome = SteerOutcome::Unknown;
+                report.reason_code = Some("control_unconfirmed".into());
+                return Ok(report);
+            }
+        };
+        return checked_report(value, report);
+    }
+    if plan
+        .capabilities
+        .metadata
+        .get("steering")
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        report.outcome = SteerOutcome::Unsupported;
+        report.reason_code = Some("unsupported_adapter".into());
+        return Ok(report);
+    }
+    let root = artifact_manifest(plan)?
+        .root
+        .map_or_else(default_artifact_root, Ok)?;
+    let Some(target) = results::invocation_handle(
+        &root,
+        &runtime.agent_name,
+        &runtime.runtime_id,
+        &request.request_id,
+    )?
+    else {
+        return Ok(report);
+    };
+    report.invocation_id = Some(target.invocation_id.clone());
+    if let Some(completed) = results::unfinalized_result(
+        &root,
+        &runtime.agent_name,
+        &runtime.runtime_id,
+        &request.request_id,
+    )? {
+        let _ = completed;
+        report.reason_code = Some("target_completed".into());
+        return Ok(report);
+    }
+    let remaining = request.timeout_seconds - started.elapsed().as_secs_f64();
+    if remaining <= 0.0 {
+        report.outcome = SteerOutcome::Unknown;
+        report.reason_code = Some("control_timeout".into());
+        return Ok(report);
+    }
+    let payload = json!({"operation":"steer", "runtime_id":runtime.runtime_id,"request_id":request.request_id,
+        "invocation_id":target.invocation_id,"timeout_seconds":remaining, "message":request.message, });
+    match crate::check::adapter_request(&runtime.runtime_id, &payload, remaining) {
+        Ok(value) => {
+            // Adapter reports carry only outcome evidence; identity is supplied by the reservation.
+            let mut full = serde_json::to_value(&report).map_err(FabricError::SerializeJson)?;
+            let Some(fields) = value.as_object() else {
+                report.outcome = SteerOutcome::Unknown;
+                report.reason_code = Some("control_unconfirmed".into());
+                return Ok(report);
+            };
+            for (key, value) in fields {
+                if !["outcome", "reason_code"].contains(&key.as_str()) {
+                    report.outcome = SteerOutcome::Unknown;
+                    report.reason_code = Some("control_unconfirmed".into());
+                    return Ok(report);
+                }
+                full[key] = value.clone();
+            }
+            checked_report(full, report)
+        }
+        Err(_) => {
+            report.outcome = SteerOutcome::Unknown;
+            report.reason_code = Some("control_unconfirmed".into());
+            Ok(report)
+        }
+    }
+}
+
+fn checked_report(value: Value, mut fallback: SteerReport) -> Result<SteerReport> {
+    if let Ok(report) = serde_json::from_value::<SteerReport>(value) {
+        if report.agent_name == fallback.agent_name
+            && report.runtime_id == fallback.runtime_id
+            && report.request_id == fallback.request_id
+            && report.invocation_id.as_ref().is_none_or(|v| !v.is_empty())
+            && (fallback.invocation_id.is_none() || report.invocation_id == fallback.invocation_id)
+            && (!matches!(
+                report.outcome,
+                SteerOutcome::Accepted | SteerOutcome::Applied
+            ) || report.invocation_id.as_ref().is_some_and(|v| !v.is_empty()))
+            && report.reason_code.as_ref().is_none_or(|v| {
+                !v.is_empty()
+                    && v.len() <= 64
+                    && v.bytes().enumerate().all(|(i, c)| {
+                        c.is_ascii_lowercase() || i > 0 && (c.is_ascii_digit() || c == b'_')
+                    })
+            })
+        {
+            return Ok(report);
+        }
+    }
+    fallback.outcome = SteerOutcome::Unknown;
+    fallback.reason_code = Some("control_unconfirmed".into());
+    Ok(fallback)
+}

@@ -18,6 +18,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager, redirect_stdout
 from dataclasses import dataclass
@@ -171,6 +172,8 @@ class HermesRuntime:
         self._sdk_enabled = True
         self._owns_mcp = False
         self._stopping = False
+        self._turn_control_lock = threading.Lock()
+        self._control_invocation_id: str | None = None
         self._health_lock = asyncio.Lock()
         self._health_task: asyncio.Task[Any] | None = None
         self._agent_config: AgentConfig | None = None
@@ -344,8 +347,10 @@ class HermesRuntime:
 
             if relay_plugin_config is not None:
                 relay_payload = {**payload, "config": agent_config.to_mapping()}
-                self._relay_plugin_config_path = telemetry.write_hermes_relay_plugin_config(
-                    relay_plugin_config, relay_payload
+                self._relay_plugin_config_path = (
+                    telemetry.write_hermes_relay_plugin_config(
+                        relay_plugin_config, relay_payload
+                    )
                 )
                 self._relay_plugin_config = relay_plugin_config
                 for name in telemetry.HERMES_RELAY_ENV_NAMES:
@@ -583,13 +588,22 @@ class HermesRuntime:
             if self._relay_plugin_config is not None:
                 common_utils.reject_ambient_relay_plugin_config()
             try:
-                result = _invoke_hermes_turn(
-                    agent=self._agent,
-                    system_prompt=system_prompt,
-                    user_message=user_message,
-                    conversation_history=self._conversation_history,
-                    task_id=runtime_context.request_id,
-                )
+                with self._turn_control_lock:
+                    self._control_invocation_id = runtime_context.invocation_id
+                try:
+                    result = _invoke_hermes_turn(
+                        agent=self._agent,
+                        system_prompt=system_prompt,
+                        user_message=user_message,
+                        conversation_history=self._conversation_history,
+                        task_id=runtime_context.request_id,
+                    )
+                finally:
+                    # Close admission in the native worker before result/Relay finalization.
+                    # Native cleanup drops guidance that the completed turn did not consume.
+                    with self._turn_control_lock:
+                        self._control_invocation_id = None
+                        self._agent.clear_interrupt(hard_cancel=True)
                 if native_session:
                     completed = native_session.finish_turn(
                         str(self._agent.session_id), result[0]
@@ -971,6 +985,29 @@ class HermesRuntime:
         subscribers.flush()
         self._relay_session_pending = False
         self._relay_finalize_hook_invoked = False
+
+    async def steer(self, context: RuntimeContext, message: str) -> bool:
+        """Signal Hermes while the lifecycle host holds the original invocation identity."""
+
+        abandoned = threading.Event()
+
+        def dispatch() -> bool:
+            with self._turn_control_lock:
+                if (
+                    abandoned.is_set()
+                    or self._agent is None
+                    or self._runtime_id != context.runtime_id
+                    or self._control_invocation_id != context.invocation_id
+                ):
+                    return False
+                return bool(self._agent.redirect(message))
+
+        try:
+            return await asyncio.to_thread(dispatch)
+        except asyncio.CancelledError:
+            # A timed-out coroutine cannot remove a thread already waiting at the gate.
+            abandoned.set()
+            raise
 
     async def check(self, level: str) -> dict[str, Any]:
         """Observe SDK health when enabled, otherwise the native backends."""

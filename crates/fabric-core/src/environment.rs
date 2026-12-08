@@ -694,6 +694,12 @@ where
     ) {
         return request_check_provider_process(command, operation, 10.0);
     }
+    if let TaskCommand::Steer {
+        timeout_seconds, ..
+    } = task_command
+    {
+        return request_check_provider_process(command, operation, *timeout_seconds);
+    }
     let operation_name = operation.name();
     let request_id = new_id("environment-provider-request");
     let environment_key = environment_resource_key(environment)?;
@@ -701,6 +707,7 @@ where
         TaskCommand::Check { .. } | TaskCommand::Status { .. } | TaskCommand::Result { .. } => {
             unreachable!("reads use a separate provider process")
         }
+        TaskCommand::Steer { .. } => unreachable!("controls use a separate provider process"),
         TaskCommand::Start { .. } => (request_id.clone(), true, false),
         TaskCommand::Invoke { runtime_id, .. } => (runtime_id.clone(), false, false),
         TaskCommand::Stop { runtime_id, .. } => (runtime_id.clone(), false, true),

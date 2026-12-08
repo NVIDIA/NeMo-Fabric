@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Select the original request. Fabric resolves the invocation before dispatch.",
+  "properties": {
+    "message": {
+      "description": "Correction delivered to the active turn; never logged by this control path.",
+      "maxLength": 2048,
+      "minLength": 1,
+      "type": "string"
+    },
+    "request_id": {
+      "description": "Original consumer request identifier within this runtime.",
+      "maxLength": 1024,
+      "minLength": 1,
+      "type": "string"
+    },
+    "timeout_seconds": {
+      "default": 3.0,
+      "description": "Total dispatch and acknowledgement budget in seconds.",
+      "exclusiveMinimum": 0.0,
+      "format": "double",
+      "maximum": 300.0,
+      "type": "number"
+    }
+  },
+  "required": [
+    "request_id",
+    "message"
+  ],
+  "title": "SteerRequest",
+  "type": "object"
+}

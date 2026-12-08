@@ -121,7 +121,7 @@ async def client(
             }
             request["request"] = payload.to_mapping()
             encoded = encode_request(request)
-        if operation == "check":
+        if operation in ("check", "steer"):
             timeout = min(
                 timeout if timeout is not None else CALL_SECONDS,
                 request.get("timeout_seconds", CHECK_SECONDS),
@@ -138,7 +138,7 @@ async def client(
             reader, writer = await asyncio.open_unix_connection(
                 socket_path, limit=response_limit
             )
-            if operation == "check":
+            if operation in ("check", "steer"):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError()
@@ -161,6 +161,14 @@ async def client(
                         ("request_id", "request_id"),
                     )
                 ):
+                    raise ProtocolError("invalid_response", "transport")
+            if operation == "steer" and response["status"] == "succeeded":
+                result = response["result"]
+                if (
+                    result["runtime_id"],
+                    result["agent_name"],
+                    result["request_id"],
+                ) != (request["runtime_id"], request["agent"], request["request_id"]):
                     raise ProtocolError("invalid_response", "transport")
             if operation == "status" and response["status"] == "succeeded":
                 result = response["result"]
@@ -234,7 +242,7 @@ async def client(
                 else "host_unavailable",
                 "transport",
             )
-        uncertain = sent and operation in (*LIFECYCLE_OPERATIONS, "invoke")
+        uncertain = sent and operation in (*LIFECYCLE_OPERATIONS, "invoke", "steer")
         recovery = None
         if uncertain and operation == "invoke" and "request" in request:
             recovery = {

@@ -307,7 +307,9 @@ def test_write_hermes_relay_plugin_config_passes_through_v4(
     }
 
     plugin_config = telemetry.load_hermes_relay_plugin_config((0, 11, 0))
-    plugin_config_path = telemetry.write_hermes_relay_plugin_config(plugin_config, payload)
+    plugin_config_path = telemetry.write_hermes_relay_plugin_config(
+        plugin_config, payload
+    )
 
     assert plugin_config_path == tmp_path / "relay-config" / "plugins.toml"
     with plugin_config_path.open("rb") as stream:
@@ -4141,3 +4143,68 @@ def test_oauth_api_resolves_against_installed_hermes():
         assert callable(getattr(api, name)), name
     # A server name Hermes has never connected is reported as not ready.
     assert api.server_ready("fabric-test-unknown-server") is False
+
+
+async def test_steer_closes_native_admission_before_result_finalization(
+    started_hermes_runtime, monkeypatch
+):
+    runtime, turn = started_hermes_runtime
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+    entered, release = threading.Event(), threading.Event()
+
+    def finalize(_session_id):
+        entered.set()
+        assert release.wait(5)
+
+    runtime._relay_plugin_config = {"enabled": True}
+    monkeypatch.setattr(adapter.telemetry, "finalize_hermes_relay_session", finalize)
+    runtime._agent.redirect = MagicMock(return_value=True)
+    turn.return_value = ({"completed": True, "messages": []}, "")
+    invocation = asyncio.create_task(
+        runtime.invoke(AgentRunRequest(input="Monday"), context)
+    )
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert await runtime.steer(context, "Tuesday") is False
+        runtime._agent.redirect.assert_not_called()
+    finally:
+        release.set()
+        await invocation
+    runtime._agent.clear_interrupt.assert_called_once_with(hard_cancel=True)
+
+
+async def test_steer_expired_gate_wait_cannot_dispatch_later(
+    started_hermes_runtime, monkeypatch
+):
+    runtime, turn = started_hermes_runtime
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+    runtime._control_invocation_id = context.invocation_id
+    entered, finished = threading.Event(), threading.Event()
+    original = asyncio.to_thread
+
+    async def tracked_dispatch(func):
+        def tracked():
+            entered.set()
+            try:
+                return func()
+            finally:
+                finished.set()
+
+        return await original(tracked)
+
+    monkeypatch.setattr(adapter.asyncio, "to_thread", tracked_dispatch)
+    runtime._turn_control_lock.acquire()
+    task = asyncio.create_task(runtime.steer(context, "Tuesday"))
+    try:
+        async with asyncio.timeout(2):
+            while not entered.is_set():
+                await asyncio.sleep(0.001)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        runtime._turn_control_lock.release()
+    async with asyncio.timeout(2):
+        while not finished.is_set():
+            await asyncio.sleep(0.001)
+    runtime._agent.redirect.assert_not_called()

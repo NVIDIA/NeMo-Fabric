@@ -41,6 +41,7 @@ use crate::system_stats::{CgroupStats, InvocationSystemStats, StatsSession, Syst
 mod openshell;
 mod response_limits;
 mod results;
+pub mod steer;
 use openshell::OpenShellRuntimeAdapter;
 #[doc(hidden)]
 pub use results::invocation_result;
@@ -9193,6 +9194,56 @@ else:
         assert_eq!(second.output["invocation_count"], 2);
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn steer_targets_the_original_completed_request() {
+        for request_id in [
+            "request-ascii".to_owned(),
+            "界".repeat(400),
+            "界".repeat(1024),
+        ] {
+            let (root, mut plan) = local_host_plan("success");
+            plan.capabilities
+                .metadata
+                .insert("steering".into(), Value::Bool(true));
+            let runtime = start_runtime(&plan).unwrap();
+            let mut request = RunRequest::text("first");
+            request.request_id = request_id;
+            let result = invoke_runtime(&plan, &runtime, request.clone()).unwrap();
+            let report = crate::steer_runtime(
+                &plan,
+                &runtime,
+                &crate::SteerRequest {
+                    request_id: request.request_id.clone(),
+                    timeout_seconds: 1.0,
+                    message: "Tuesday".into(),
+                },
+            )
+            .unwrap();
+            assert_eq!(report.invocation_id, Some(result.invocation_id.clone()));
+            assert_eq!(
+                report.outcome,
+                crate::runtime::steer::SteerOutcome::Rejected
+            );
+            let later = invoke_runtime(&plan, &runtime, RunRequest::text("later")).unwrap();
+            assert_eq!(later.status, RunStatus::Succeeded);
+            assert_ne!(later.invocation_id, result.invocation_id);
+            assert_eq!(
+                invocation_result(
+                    result.artifacts.root.as_ref().unwrap(),
+                    &runtime.agent_name,
+                    &runtime.runtime_id,
+                    &request.request_id
+                )
+                .unwrap()
+                .unwrap()
+                .invocation_id,
+                result.invocation_id
+            );
+            stop_runtime(&plan, &runtime).unwrap();
+            let _ = fs::remove_dir_all(root);
+        }
     }
 
     fn assert_unavailable(result: &Result<RuntimeResourceSnapshot>, runtime_id: &str) {

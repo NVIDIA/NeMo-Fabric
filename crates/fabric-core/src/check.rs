@@ -1117,89 +1117,14 @@ fn probe_target(
     let budget = Duration::try_from_secs_f64(timeout).unwrap_or(Duration::MAX);
     let remaining = || budget.saturating_sub(started.elapsed());
     let result = (|| -> std::io::Result<AdapterCheckResult> {
-        let path = crate::runtime::local_host_directory(runtime_id)
-            .map_err(|_| std::io::Error::other("default host storage unavailable"))?
-            .join("health.endpoint.json");
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        let file = options.open(path)?;
-        if !file.metadata()?.is_file() || file.metadata()?.len() > LIMIT {
-            return Err(std::io::Error::other("invalid health endpoint file"));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let metadata = file.metadata()?;
-            if metadata.uid() != unsafe { libc::getuid() } || metadata.mode() & 0o077 != 0 {
-                return Err(std::io::Error::other("invalid health endpoint permissions"));
-            }
-        }
-        let endpoint: Endpoint = serde_json::from_reader(file.take(LIMIT))?;
-        if endpoint.runtime_id != runtime_id || endpoint.port == 0 || endpoint.token.len() != 64 {
-            return Err(std::io::Error::other("invalid health endpoint"));
-        }
-        let _ = endpoint.protocol_version;
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
-        let mut stream = TcpStream::connect_timeout(&address, remaining())?;
-        stream.set_write_timeout(Some(remaining()))?;
-        let mut challenge = [0; 32];
-        getrandom::fill(&mut challenge)
-            .map_err(|_| std::io::Error::other("health challenge unavailable"))?;
-        let nonce = hex(&challenge);
-        let payload = serde_json::to_string(&serde_json::json!({
-            "runtime_id": runtime_id, "level": level,
-            "timeout_seconds": remaining().as_secs_f64(),
-        }))?;
-        let proof = hex(&health_mac(&endpoint.token, "request", &nonce, &payload)
-            .finalize()
-            .into_bytes());
-        let encoded = serde_json::to_vec(
-            &serde_json::json!({"nonce": nonce, "payload": payload, "proof": proof}),
+        let raw = adapter_request(
+            runtime_id,
+            &serde_json::json!({
+                "runtime_id": runtime_id, "level": level, "timeout_seconds": remaining().as_secs_f64(),
+            }),
+            remaining().as_secs_f64(),
         )?;
-        stream.write_all(&encoded)?;
-        stream.write_all(b"\n")?;
-        let mut line = Vec::new();
-        loop {
-            let budget = remaining();
-            if budget.is_zero() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "health deadline",
-                ));
-            }
-            stream.set_read_timeout(Some(budget))?;
-            let mut chunk = [0; 1024];
-            let count = stream.read(&mut chunk)?;
-            if count == 0 {
-                return Err(std::io::Error::other("truncated health response"));
-            }
-            line.extend_from_slice(&chunk[..count]);
-            if line.len() > LIMIT as usize {
-                return Err(std::io::Error::other("oversized health response"));
-            }
-            if let Some(end) = line.iter().position(|byte| *byte == b'\n') {
-                if end + 1 != line.len() {
-                    return Err(std::io::Error::other("invalid health framing"));
-                }
-                break;
-            }
-        }
-        let response: SignedResponse = serde_json::from_slice(&line)?;
-        if !verify_health_mac(
-            &endpoint.token,
-            "response",
-            &nonce,
-            &response.payload,
-            &response.proof,
-        ) {
-            return Err(std::io::Error::other("unauthenticated health response"));
-        }
-        let observation: AdapterCheckResult = serde_json::from_str(&response.payload)?;
+        let observation: AdapterCheckResult = serde_json::from_value(raw)?;
         let valid_time = observation.observed_at.as_ref().is_some_and(|value| {
             DateTime::parse_from_rfc3339(value).is_ok_and(|time| {
                 time.offset().local_minus_utc() == 0
@@ -1243,6 +1168,102 @@ fn probe_target(
         }
         Err(_) => unobserved(CheckReason::ProbeError),
     }
+}
+
+/// Signed, deadline-bounded exchange with a running adapter, independent of invoke.
+pub(crate) fn adapter_request(
+    runtime_id: &str,
+    payload: &serde_json::Value,
+    timeout: f64,
+) -> std::io::Result<serde_json::Value> {
+    let started = Instant::now();
+    let budget = Duration::try_from_secs_f64(timeout)
+        .map_err(|_| std::io::Error::other("invalid deadline"))?;
+    let remaining = || budget.saturating_sub(started.elapsed());
+    let path = crate::runtime::local_host_directory(runtime_id)
+        .map_err(|_| std::io::Error::other("default host storage unavailable"))?
+        .join("health.endpoint.json");
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() || file.metadata()?.len() > LIMIT {
+        return Err(std::io::Error::other("invalid health endpoint file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        if metadata.uid() != unsafe { libc::getuid() } || metadata.mode() & 0o077 != 0 {
+            return Err(std::io::Error::other("invalid health endpoint permissions"));
+        }
+    }
+    let endpoint: Endpoint = serde_json::from_reader(file.take(LIMIT))?;
+    if endpoint.runtime_id != runtime_id || endpoint.port == 0 || endpoint.token.len() != 64 {
+        return Err(std::io::Error::other("invalid health endpoint"));
+    }
+    let _ = endpoint.protocol_version;
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
+    let mut stream = TcpStream::connect_timeout(&address, remaining())?;
+    stream.set_write_timeout(Some(remaining()))?;
+    let mut challenge = [0; 32];
+    getrandom::fill(&mut challenge)
+        .map_err(|_| std::io::Error::other("health challenge unavailable"))?;
+    let nonce = hex(&challenge);
+    let payload = serde_json::to_string(payload)?;
+    if payload.len() > 12 * 1024 {
+        return Err(std::io::Error::other("oversized adapter request"));
+    }
+    let proof = hex(&health_mac(&endpoint.token, "request", &nonce, &payload)
+        .finalize()
+        .into_bytes());
+    let encoded = serde_json::to_vec(
+        &serde_json::json!({"nonce": nonce, "payload": payload, "proof": proof}),
+    )?;
+    stream.write_all(&encoded)?;
+    stream.write_all(b"\n")?;
+    let mut line = Vec::new();
+    loop {
+        let budget = remaining();
+        if budget.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "health deadline",
+            ));
+        }
+        stream.set_read_timeout(Some(budget))?;
+        let mut chunk = [0; 1024];
+        let count = stream.read(&mut chunk)?;
+        if count == 0 {
+            return Err(std::io::Error::other("truncated health response"));
+        }
+        line.extend_from_slice(&chunk[..count]);
+        if line.len() > LIMIT as usize {
+            return Err(std::io::Error::other("oversized health response"));
+        }
+        if let Some(end) = line.iter().position(|byte| *byte == b'\n') {
+            if end + 1 != line.len() {
+                return Err(std::io::Error::other("invalid health framing"));
+            }
+            break;
+        }
+    }
+    let response: SignedResponse = serde_json::from_slice(&line)?;
+    if !verify_health_mac(
+        &endpoint.token,
+        "response",
+        &nonce,
+        &response.payload,
+        &response.proof,
+    ) {
+        return Err(std::io::Error::other("unauthenticated health response"));
+    }
+
+    serde_json::from_str(&response.payload).map_err(std::io::Error::other)
 }
 
 #[cfg(test)]

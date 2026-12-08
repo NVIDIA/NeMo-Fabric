@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -76,6 +77,8 @@ async def serve_health(
     runtime_id: str,
     directory: str | Path,
     probe: Callable[[str], Awaitable[dict[str, Any]]],
+    *,
+    control: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
 ) -> _HealthServer:
     """Publish an authenticated loopback endpoint for one adapter host.
 
@@ -84,6 +87,7 @@ async def serve_health(
     """
     token = secrets.token_hex(32)
     state = _HealthServer(Path(directory) / "health.endpoint.json")
+    control_nonces: dict[str, None] = {}
 
     def proof(direction: str, nonce: str, payload: str) -> str:
         return hmac.new(
@@ -124,6 +128,57 @@ async def serve_health(
                         proof("request", nonce, payload), signature
                     )
                 ):
+                    return
+                decoded = json.loads(payload, object_pairs_hook=_unique)
+                if (
+                    isinstance(decoded, dict)
+                    and decoded.get("operation") == "steer"
+                    and control is not None
+                ):
+                    required = {
+                        "operation",
+                        "runtime_id",
+                        "request_id",
+                        "invocation_id",
+                        "timeout_seconds",
+                        "message",
+                    }
+                    timeout = decoded.get("timeout_seconds")
+                    if (
+                        set(decoded) != required
+                        or decoded.get("runtime_id") != runtime_id
+                        or any(
+                            not isinstance(decoded.get(key), str)
+                            or not decoded[key].strip()
+                            or len(decoded[key]) > 1024
+                            or "\0" in decoded[key]
+                            for key in ("runtime_id", "request_id", "invocation_id")
+                        )
+                        or type(timeout) not in (int, float)
+                        or not math.isfinite(timeout)
+                        or not 0 < timeout <= 300
+                        or nonce in control_nonces
+                        or not isinstance(decoded.get("message"), str)
+                        or not decoded["message"].strip()
+                        or len(decoded["message"]) > 2048
+                    ):
+                        return
+                    if len(control_nonces) >= 1024:
+                        control_nonces.pop(next(iter(control_nonces)))
+                    control_nonces[nonce] = None
+                    async with asyncio.timeout(timeout):
+                        result = await control(decoded)
+                    payload = json.dumps(result, separators=(",", ":"), allow_nan=False)
+                    writer.write(
+                        json.dumps(
+                            {
+                                "payload": payload,
+                                "proof": proof("response", nonce, payload),
+                            }
+                        ).encode()
+                        + b"\n"
+                    )
+                    await writer.drain()
                     return
                 request = AdapterCheckRequest.from_mapping(
                     json.loads(payload, object_pairs_hook=_unique)

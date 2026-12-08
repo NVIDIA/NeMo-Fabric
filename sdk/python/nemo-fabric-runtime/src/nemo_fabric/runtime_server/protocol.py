@@ -26,7 +26,7 @@ CALL_SECONDS = 320.0
 READ_SECONDS = 10.0
 SHUTDOWN_SECONDS = 4.0
 SOCKET_PATH = "/sandbox/fabric.sock"
-OPERATIONS = ("start", "invoke", "stop", "serve", "check", "status", "result")
+OPERATIONS = ("start", "invoke", "stop", "serve", "check", "status", "result", "steer")
 # A cause is an SDK or adapter error code, never its message or other values.
 CAUSE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 CAUSE_SUFFIX = re.compile(rf" Cause: ({CAUSE.pattern})\.\Z")
@@ -53,6 +53,7 @@ MESSAGES = {
     "start_uncertain": "A previous runtime start has an uncertain outcome; replace the sandbox before starting another.",
     "runtime_id_conflict": "Fabric returned a runtime ID that is already in use.",
     "runtime_limit_reached": "The client runtime limit has been reached; stop an owned runtime before starting another.",
+    "steer_failed": "Fabric could not establish the steer outcome.",
     "status_failed": "Fabric could not read the recorded runtime status.",
     "stop_failed": "Fabric could not complete the stop operation.",
     "timeout": "The invocation exceeded its deadline.",
@@ -174,9 +175,9 @@ def validate_request(request: Any) -> str:
     ):
         raise ProtocolError("interface_unsupported", unsupported=True)
     required = {"interface_version", "operation"}
-    if operation in ("start", "invoke", "stop", "status", "result"):
+    if operation in ("start", "invoke", "stop", "status", "result", "steer"):
         required.add("agent")
-    if operation in ("invoke", "stop", "status", "result"):
+    if operation in ("invoke", "stop", "status", "result", "steer"):
         required.add("runtime_id")
     if operation == "start":
         required.add("config")
@@ -185,11 +186,27 @@ def validate_request(request: Any) -> str:
         if len(payload_fields) != 1:
             raise ProtocolError()
         required.update(payload_fields)
-    if operation == "result":
+    if operation in ("result", "steer"):
         required.add("request_id")
     allowed = required.copy()
     if operation == "start":
         allowed.add("session_ref")
+    if operation == "steer":
+        allowed.add("timeout_seconds")
+        required.add("message")
+        allowed.add("message")
+        from nemo_fabric.steer import SteerRequest
+
+        try:
+            SteerRequest.model_validate(
+                {
+                    key: request[key]
+                    for key in ("request_id", "timeout_seconds", "message")
+                    if key in request
+                }
+            )
+        except ValueError:
+            raise ProtocolError() from None
     if operation == "check":
         allowed.add("timeout_seconds")
         if request.keys() & {"agent", "runtime_id"}:
@@ -330,6 +347,7 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
                 "check",
                 "status",
                 "result",
+                "steer",
                 "transport",
             )
             or error["effects"] not in ("none", "applied", "unknown")
@@ -367,6 +385,10 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
     try:
         if operation == "check":
             validate_check_response(response)
+        elif operation == "steer":
+            from nemo_fabric.steer import SteerReport
+
+            response["result"] = SteerReport.from_mapping(result).to_mapping()
         elif operation == "status":
             report = RuntimeStatusReport.from_mapping(result)
             if response["changed"] is not False or report.server_state is None:

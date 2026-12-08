@@ -1,0 +1,223 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Public steer operations keep the selected invocation's identity."""
+
+import asyncio
+import json
+from unittest.mock import MagicMock
+
+import pytest
+from test_runtime import _runtime_wrapper
+from nemo_fabric.runtime_server import cli, protocol
+
+
+def test_steer_command_targets_original_request():
+    command = cli.parse_command(
+        [
+            "steer",
+            "--agent",
+            "demo",
+            "--runtime-id",
+            "runtime-1",
+            "--request-id",
+            "venue-1",
+            "--message",
+            "Check Tuesday instead.",
+            "--timeout-seconds",
+            "1",
+        ]
+    )
+    assert command["request_id"] == "venue-1"
+    assert command["runtime_id"] == "runtime-1"
+    assert command["timeout_seconds"] == 1
+    protocol.validate_request(command)
+
+
+async def test_steer_sdk_bypasses_invoke_and_preserves_target():
+    from nemo_fabric import SteerReport
+
+    native = MagicMock()
+    result = dict(
+        agent_name="demo",
+        runtime_id="runtime-1",
+        request_id="venue-1",
+        invocation_id="invocation-1",
+        reason_code=None,
+        outcome="accepted",
+    )
+    native.steer_runtime.return_value = json.dumps(result)
+    runtime = _runtime_wrapper(native)
+    response = await runtime.steer(
+        request_id="venue-1", message="Check Tuesday instead.", timeout_seconds=1
+    )
+    assert isinstance(response, SteerReport)
+    assert response.to_mapping() == result
+    native.invoke_runtime.assert_not_called()
+    native.stop_runtime.assert_not_called()
+    args = native.steer_runtime.call_args.args
+    assert json.loads(args[2])["request_id"] == "venue-1"
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan"), True])
+async def test_steer_rejects_invalid_deadline_before_native(timeout):
+    from nemo_fabric import FabricConfigError
+
+    native = MagicMock()
+    runtime = _runtime_wrapper(native)
+    with pytest.raises(FabricConfigError):
+        await runtime.steer(
+            request_id="venue-1",
+            message="Check Tuesday instead.",
+            timeout_seconds=timeout,
+        )
+    native.steer_runtime.assert_not_called()
+
+
+def test_steer_report_rejects_unresolved_success():
+    from nemo_fabric import SteerReport
+
+    with pytest.raises(ValueError):
+        SteerReport.from_mapping(
+            dict(
+                agent_name="demo",
+                runtime_id="r",
+                request_id="q",
+                invocation_id=None,
+                reason_code=None,
+                outcome="accepted",
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"invocation_id": ""},
+        {"reason_code": "private error details"},
+        {"unexpected": True},
+        {"invocation_id": None},
+    ],
+)
+def test_steer_schema_and_python_report_reject_invalid_evidence(repo_root, changes):
+    from jsonschema import Draft202012Validator
+    from nemo_fabric import SteerReport
+
+    value = dict(
+        agent_name="demo",
+        runtime_id="r",
+        request_id="q",
+        invocation_id="i",
+        reason_code=None,
+        outcome="accepted",
+    )
+    value.update(changes)
+    schema = json.loads(
+        (repo_root / "schemas/sdk/steer-report.schema.json").read_text()
+    )
+    assert not Draft202012Validator(schema).is_valid(value)
+    with pytest.raises(ValueError):
+        SteerReport.from_mapping(value)
+
+
+def test_steer_command_accepts_message_starting_with_dashes():
+    command = cli.parse_command(
+        [
+            "steer",
+            "--agent",
+            "demo",
+            "--runtime-id",
+            "runtime-1",
+            "--request-id",
+            "venue-1",
+            "--message",
+            "--verbose is required.",
+        ]
+    )
+    assert command["message"] == "--verbose is required."
+    protocol.validate_request(command)
+
+
+async def test_steer_bypasses_saturated_default_executor():
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    native = MagicMock()
+    native.steer_runtime.return_value = json.dumps(
+        dict(
+            agent_name="demo",
+            runtime_id="runtime-1",
+            request_id="q",
+            invocation_id="i",
+            reason_code=None,
+            outcome="accepted",
+        )
+    )
+    runtime = _runtime_wrapper(native)
+    loop = asyncio.get_running_loop()
+    previous = loop._default_executor
+    executor = ThreadPoolExecutor(max_workers=1)
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        entered.set()
+        release.wait(5)
+
+    loop.set_default_executor(executor)
+    occupied = loop.run_in_executor(None, occupy)
+    while not entered.is_set():
+        await asyncio.sleep(0.001)
+    task = asyncio.create_task(
+        runtime.steer(request_id="q", message="Tuesday", timeout_seconds=0.05)
+    )
+    try:
+        await asyncio.sleep(0.15)
+        assert task.done(), "steering must bypass the shared executor"
+        assert (await task).outcome == "accepted"
+    finally:
+        release.set()
+        await occupied
+        await task
+        loop.set_default_executor(previous or ThreadPoolExecutor())
+        executor.shutdown()
+
+
+async def test_steer_does_not_dispatch_after_local_deadline(monkeypatch):
+    from nemo_fabric import runtime as runtime_module
+
+    native = MagicMock()
+    runtime = _runtime_wrapper(native)
+
+    async def delayed_dispatch(func, **kwargs):
+        await asyncio.sleep(0.03)
+        return func()
+
+    monkeypatch.setattr(runtime_module, "_call_blocking", delayed_dispatch)
+    report = await runtime.steer(
+        request_id="q", message="Tuesday", timeout_seconds=0.01
+    )
+    assert report.outcome == "unknown"
+    native.steer_runtime.assert_not_called()
+
+
+def test_steer_command_accepts_private_stdin_payload(monkeypatch):
+    from io import TextIOWrapper, BytesIO
+
+    monkeypatch.setattr(
+        "sys.stdin", TextIOWrapper(BytesIO(b'{"message":"private correction"}'))
+    )
+    command = cli.parse_command(
+        [
+            "steer",
+            "--agent",
+            "demo",
+            "--runtime-id",
+            "r",
+            "--request-id",
+            "q",
+            "--request",
+            "-",
+        ]
+    )
+    assert command["message"] == "private correction"
+    protocol.validate_request(command)
