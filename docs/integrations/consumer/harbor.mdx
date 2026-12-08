@@ -69,20 +69,6 @@ The NeMo Fabric SDK bridge accepts `fabric_relay_export` with `fabric_telemetry=
 
 Each switch is independent. Unset ATIF switches use Relay's defaults, and the bridge enables ATOF by default. The ATIF switches require Relay 0.11.0 or later in the task environment. The bridge continues to validate and publish the finalized ATIF as `agent/trajectory.json`. Use the export sections required by your verifier if it reads raw events or model request bodies. Native Harbor needs corresponding support in its installed agent.
 
-## Required Trajectory
-
-Trajectory-based verifiers need a usable ATIF trajectory. Add this Harbor agent argument to make one a requirement of the trial:
-
-```bash
---ak 'fabric_trajectory={"required": true}'
-```
-
-Before any trial work, the bridge checks that the adapter declares Relay ATIF output. When `fabric_telemetry` is unset, it enables Relay; `fabric_relay_export` still applies. An adapter without Relay ATIF fails with `trajectory_unsupported`, and an explicit `fabric_telemetry=none` fails with `trajectory_source_disabled`.
-
-After a completed run, a trajectory that is missing, ATOF-only, invalid, or ambiguous raises `FabricTrajectoryError`. Its `code` is `trajectory_missing`, `trajectory_atof_only`, `trajectory_invalid`, or `trajectory_ambiguous`. Harbor records the error and skips the verifier, so the attempt is unscored rather than scored 0. Token and cost accounting from the completed invocation are kept. An invocation failure or timeout takes precedence over the trajectory check. The verdict is recorded under `metadata.fabric.trajectory_evidence`, and `agent/telemetry-validation.json` carries the task-side verdict in its `trajectory` block for every run.
-
-The option is off by default and changes nothing when omitted. Use matching host bridge and task runner versions: an older task runner reports no verdict, which a required trajectory treats as `trajectory_missing`.
-
 ## Failure Evidence
 
 Raised lifecycle failures retain an optional versioned `evidence` object beside `runner_error`. It records only obtained identities, cleanup events, selected software evidence, validated persisted stats and artifact references. Each dimension has explicit coverage; missing usage and cost remain unknown, and absent samples are not reconstructed. A result obtained before a later publication failure is retained as `partial_result`, without changing the failure into a successful run. Partial usage remains evidence and does not populate Harbor's final accounting totals.
