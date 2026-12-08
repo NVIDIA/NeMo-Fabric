@@ -956,6 +956,53 @@
                   "provider"
                 ]
               }
+            },
+            {
+              "else": {
+                "required": [
+                  "api_key_env"
+                ]
+              },
+              "if": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "auth": {
+                        "const": "none"
+                      }
+                    },
+                    "required": [
+                      "auth"
+                    ]
+                  }
+                },
+                "required": [
+                  "settings"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "provider": {
+                    "const": "anthropic"
+                  }
+                },
+                "required": [
+                  "provider"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "auth": {
+                        "const": "api_key"
+                      }
+                    }
+                  }
+                }
+              }
             }
           ],
           "properties": {
@@ -985,6 +1032,14 @@
             },
             "settings": {
               "additionalProperties": false,
+              "properties": {
+                "auth": {
+                  "enum": [
+                    "api_key",
+                    "none"
+                  ]
+                }
+              },
               "type": "object"
             },
             "temperature": {
@@ -1000,8 +1055,7 @@
           },
           "required": [
             "provider",
-            "model",
-            "api_key_env"
+            "model"
           ],
           "type": "object"
         },
@@ -1063,7 +1117,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "8f05ee2fcd15251b4f4e18fb15b318ddfab5a22ed038a5732498e50d03956b3d",
+      "sha256": "7f709dba835f1b6a3125251bd8a448509ba09625d936d81b845da6c5878c4c84",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {

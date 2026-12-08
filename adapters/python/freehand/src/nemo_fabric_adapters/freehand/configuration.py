@@ -21,6 +21,23 @@ SETTING_BOUNDS = {
 }
 
 
+def model_settings(model):
+    settings = model.settings or {}
+    if model.extensions or set(settings) - {"auth"}:
+        raise LifecycleError(
+            "freehand_unsupported_model_config", "Unsupported Freehand model setting"
+        )
+    auth = settings.get("auth", "api_key")
+    if auth not in ("api_key", "none") or (
+        auth == "none" and model.provider == "anthropic"
+    ):
+        raise LifecycleError(
+            "freehand_invalid_auth",
+            "Use API-key authentication or an unauthenticated OpenAI-compatible endpoint",
+        )
+    return {"auth": auth}
+
+
 def harness_settings(config):
     settings = config.harness.settings if config.harness else {}
     for key, value in settings.items():

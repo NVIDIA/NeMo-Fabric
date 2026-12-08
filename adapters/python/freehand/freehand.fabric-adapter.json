@@ -59,7 +59,15 @@
       },
       "settings": {
         "type": "object",
-        "additionalProperties": false
+        "additionalProperties": false,
+        "properties": {
+          "auth": {
+            "enum": [
+              "api_key",
+              "none"
+            ]
+          }
+        }
       },
       "temperature": {
         "type": "number",
@@ -74,8 +82,7 @@
     },
     "required": [
       "provider",
-      "model",
-      "api_key_env"
+      "model"
     ],
     "additionalProperties": false,
     "allOf": [
@@ -121,6 +128,53 @@
                 ]
               }
             ]
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "settings": {
+              "properties": {
+                "auth": {
+                  "const": "none"
+                }
+              },
+              "required": [
+                "auth"
+              ]
+            }
+          },
+          "required": [
+            "settings"
+          ]
+        },
+        "else": {
+          "required": [
+            "api_key_env"
+          ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "provider": {
+              "const": "anthropic"
+            }
+          },
+          "required": [
+            "provider"
+          ]
+        },
+        "then": {
+          "properties": {
+            "settings": {
+              "properties": {
+                "auth": {
+                  "const": "api_key"
+                }
+              }
+            }
           }
         }
       }

@@ -22,7 +22,11 @@ from nemo_fabric_adapter_contract import models as contract
 from nemo_fabric_adapters.common import instructions as common_instructions
 from nemo_fabric_adapters.common import lifecycle
 from nemo_fabric_adapters.common.utils import normalize_user_input
-from nemo_fabric_adapters.freehand.configuration import bash_enabled, harness_settings
+from nemo_fabric_adapters.freehand.configuration import (
+    bash_enabled,
+    harness_settings,
+    model_settings,
+)
 from nemo_fabric_adapters.freehand.skills import skill_context
 from nemo_fabric_adapters.freehand.mcp import native_servers
 
@@ -72,15 +76,13 @@ class FreehandRuntime:
             raise lifecycle.LifecycleError(
                 "freehand_invalid_provider", "Unsupported Freehand model provider"
             )
-        if not model.api_key_env or not os.environ.get(model.api_key_env):
+        native_model = model_settings(model)
+        if native_model["auth"] == "api_key" and (
+            not model.api_key_env or not os.environ.get(model.api_key_env)
+        ):
             raise lifecycle.LifecycleError(
                 "freehand_missing_credential",
                 "Set the model's api_key_env to an available environment variable",
-            )
-        if model.settings or model.extensions:
-            raise lifecycle.LifecycleError(
-                "freehand_unsupported_model_config",
-                "Freehand does not yet support extra model settings",
             )
         if model.temperature is not None and (
             model.provider != "openai-chat"
@@ -158,7 +160,7 @@ class FreehandRuntime:
             "model": model.model,
             "api_base": base_url,
             "api_key_env": model.api_key_env,
-            "auth": "api_key",
+            **native_model,
             "workdir": str(workspace),
             "stream": False,
             "shell_environment_policy": {"set": {"FREEHAND_HOME": str(home)}},

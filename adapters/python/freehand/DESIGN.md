@@ -33,7 +33,7 @@ Instructions are applied at startup and remain stable across invocations. User t
 
 ### 2.2 Models
 
-Exactly one model is required. `provider` selects `openai-responses`, `openai-chat`, or `anthropic`; `model` identifies the served model. The adapter requires `api_key_env` and uses API-key mode; native Freehand also offers sign-in and unauthenticated compatible connections. Chat Completions also requires `base_url`; the other protocols have default endpoints.
+Exactly one model is required. `provider` selects `openai-responses`, `openai-chat`, or `anthropic`; `model` identifies the served model. Authentication defaults to explicit `api_key_env`. Set `models.<name>.settings.auth="none"` for an unauthenticated OpenAI-compatible endpoint; no dummy key is needed and ambient credentials are ignored. Anthropic requires API-key authentication. Saved sign-in is not imported. Chat Completions also requires `base_url`; the other protocols have default endpoints.
 
 `max_tokens` limits output per model request, including requests after tool execution. It is not a total invocation budget. Omission preserves native defaults. Chat Completions also accepts `temperature` from 0 to 2 and `top_p` from 0 to 1. Sampling overrides for Responses and Anthropic are rejected because pinned Freehand has no equivalent native mapping. Endpoint-specific model restrictions remain subject to provider validation.
 

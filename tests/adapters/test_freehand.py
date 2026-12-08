@@ -172,6 +172,32 @@ async def test_start_maps_config_without_inference(runtime, payload, mock_send):
     mock_send.assert_not_called()
 
 
+async def test_explicit_no_auth_does_not_use_ambient_key(payload, mock_send):
+    from jsonschema import Draft202012Validator
+
+    model = payload["config"].models["default"]
+    model.api_key_env = None
+    model.settings = {"auth": "none"}
+    descriptor = json.loads(
+        (ROOT / "adapters/python/freehand/freehand.fabric-adapter.json").read_text()
+    )
+    Draft202012Validator(descriptor["model_schema"]).validate(
+        {"provider": model.provider, "model": model.model, "settings": model.settings}
+    )
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        assert runtime._agent.credentials() == (None, "none")
+        result = await runtime.invoke(
+            contract.AgentRunRequest(input="Finish."),
+            contract.RuntimeContext.from_mapping(payload["runtime_context"]),
+        )
+        assert result.status == "succeeded"
+        assert mock_send.call_args.args[-2:] == (None, "none")
+    finally:
+        await runtime.stop()
+
+
 async def test_harness_settings_control_native_output(payload):
     settings = {
         "bash_timeout_s": 5,

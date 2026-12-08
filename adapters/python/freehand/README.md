@@ -61,14 +61,14 @@ Startup initializes the native agent without inference. Each invocation uses `Ag
 | `models` | Exactly one model; preserve its model ID unchanged. |
 | Model `provider` | `openai-responses`, `openai-chat`, or `anthropic`; these values select Freehand's native API protocol. |
 | Model `base_url` | Optional for Responses and Anthropic; required for `openai-chat`. Include the API version expected by the endpoint. |
-| Model `api_key_env` | Required environment-variable name. A missing or empty variable fails startup; saved Freehand credentials are not used. |
+| Model `api_key_env` | Environment-variable name for API-key mode. Explicit `models.<name>.settings.auth="none"` omits authentication for OpenAI-compatible endpoints; saved credentials are never used. |
 | Model `max_tokens` | Positive output-token limit per model request. Omission preserves native defaults. |
 | `instructions.system` | Replace the bundled prompt or append literal instructions after it. Omission preserves the bundled prompt. |
 | `runtime.max_turns` | Maximum loop iterations per invocation. Omission retains Freehand's 1,000-iteration default. |
 | `runtime.timeout_seconds` | Fabric's total invocation deadline. Expiry aborts native work and requires a new runtime. |
 | `environment.workspace` | Existing working directory for native shell commands. |
 
-The adapter rejects registered workflows and custom tool definitions. It does not load the user's project instruction files or attach user lifecycle hooks. Calls use API-key authentication; interactive sign-in is outside this adapter's scope.
+The adapter rejects registered workflows and custom tool definitions. It does not load the user's project instruction files or attach user lifecycle hooks. Calls default to API-key authentication. Explicit `models.<name>.settings.auth="none"` selects an unauthenticated OpenAI-compatible endpoint without a dummy key or ambient credential lookup. Anthropic requires an API key; interactive sign-in remains outside this adapter's scope.
 
 ## System Instructions (Phase 2.1)
 
@@ -93,7 +93,7 @@ Instructions are applied once at startup and remain unchanged across warm invoca
 
 Set `models.<name>.max_tokens` to limit output tokens per model request, including requests after tool execution. The adapter maps it to Freehand’s native `max_output_tokens`; Freehand selects the appropriate Responses, Chat Completions, or Anthropic request field. This is separate from `runtime.max_turns` and is not a total invocation budget. Omission preserves native defaults; endpoint-specific limits are validated by the provider.
 
-The code-review example sets a 4,096-token limit. Chat Completions supports `temperature` from 0 to 2 and `top_p` from 0 to 1. Responses and Anthropic sampling overrides are rejected because pinned Freehand has no native mapping. Additional model settings remain unsupported.
+The code-review example sets a 4,096-token limit. Chat Completions supports `temperature` from 0 to 2 and `top_p` from 0 to 1. Responses and Anthropic sampling overrides are rejected because pinned Freehand has no native mapping. Other model settings remain unsupported.
 
 ## Harness Settings (Phase 2.3)
 

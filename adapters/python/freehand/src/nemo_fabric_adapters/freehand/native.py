@@ -87,6 +87,8 @@ class FabricAgent(Agent):
         return resumed
 
     def credentials(self, force_refresh=False):
+        if self.cfg["auth"] == "none":
+            return None, "none"
         # API-key mode must never fall back to the user's saved sign-in/keys.
         key = os.environ.get(self.cfg["api_key_env"])
         if not key:
