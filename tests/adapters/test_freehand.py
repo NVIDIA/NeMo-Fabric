@@ -116,6 +116,7 @@ def test_descriptor_claims_lifecycle_and_system_instructions():
         "models",
         "models.base_url",
         "models.temperature",
+        "models.top_p",
         "models.max_tokens",
         "instructions.system",
         "runtime.max_turns",

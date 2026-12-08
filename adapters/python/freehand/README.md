@@ -91,7 +91,7 @@ Instructions are applied once at startup and remain unchanged across warm invoca
 
 Set `models.<name>.max_tokens` to limit output tokens per model request, including requests after tool execution. The adapter maps it to Freehand’s native `max_output_tokens`; Freehand selects the appropriate Responses, Chat Completions, or Anthropic request field. This is separate from `runtime.max_turns` and is not a total invocation budget. Omission preserves native defaults; endpoint-specific limits are validated by the provider.
 
-The code-review example sets a 4,096-token limit. Chat Completions supports `temperature` from 0 to 2. Responses and Anthropic sampling overrides are rejected because pinned Freehand has no native mapping. Top-p and additional model settings remain unsupported.
+The code-review example sets a 4,096-token limit. Chat Completions supports `temperature` from 0 to 2 and `top_p` from 0 to 1. Responses and Anthropic sampling overrides are rejected because pinned Freehand has no native mapping. Additional model settings remain unsupported.
 
 ## Results and Limits
 

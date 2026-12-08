@@ -71,7 +71,7 @@ class FreehandRuntime:
                 "freehand_missing_credential",
                 "Set the model's api_key_env to an available environment variable",
             )
-        if model.settings or model.extensions or model.top_p is not None:
+        if model.settings or model.extensions:
             raise lifecycle.LifecycleError(
                 "freehand_unsupported_model_config",
                 "Freehand does not yet support extra model settings",
@@ -84,6 +84,10 @@ class FreehandRuntime:
             raise lifecycle.LifecycleError(
                 "freehand_invalid_sampling_config",
                 "temperature requires openai-chat and a finite value between 0 and 2",
+            )
+        if model.top_p is not None and model.provider != "openai-chat":
+            raise lifecycle.LifecycleError(
+                "freehand_invalid_sampling_config", "top_p requires openai-chat"
             )
         instruction = common_instructions.system_instruction(
             config, adapter="Freehand", supported_modes={"replace", "append"}
@@ -144,8 +148,16 @@ class FreehandRuntime:
         }
         if config.runtime and config.runtime.max_turns is not None:
             native_config["max_turns"] = config.runtime.max_turns
-        if model.temperature is not None:
-            native_config["request_extra"] = {"temperature": model.temperature}
+        sampling = {
+            key: value
+            for key, value in {
+                "temperature": model.temperature,
+                "top_p": model.top_p,
+            }.items()
+            if value is not None
+        }
+        if sampling:
+            native_config["request_extra"] = sampling
         if model.max_tokens is not None:
             native_config["max_output_tokens"] = model.max_tokens
         (root / "config.json").write_text(json.dumps(native_config), encoding="utf-8")

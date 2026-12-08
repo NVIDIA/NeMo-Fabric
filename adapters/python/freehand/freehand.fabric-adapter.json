@@ -15,6 +15,7 @@
       "models",
       "models.base_url",
       "models.temperature",
+      "models.top_p",
       "models.max_tokens",
       "instructions.system",
       "runtime.max_turns"
@@ -60,6 +61,11 @@
         "type": "number",
         "minimum": 0,
         "maximum": 2
+      },
+      "top_p": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
       }
     },
     "required": [
@@ -99,8 +105,17 @@
         },
         "else": {
           "not": {
-            "required": [
-              "temperature"
+            "anyOf": [
+              {
+                "required": [
+                  "temperature"
+                ]
+              },
+              {
+                "required": [
+                  "top_p"
+                ]
+              }
             ]
           }
         }

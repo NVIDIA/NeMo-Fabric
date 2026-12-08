@@ -220,9 +220,7 @@ def test_metadata_only_rejects_unsupported_fields(freehand_config, monkeypatch):
     freehand_config.models["default"].temperature = 0.5
     inspection = inspect_adapter(freehand_config, descriptor)
     assert inspection.capability_profile is None
-    assert any(
-        issue.field.startswith("models.default") for issue in inspection.issues
-    )
+    assert any(issue.field.startswith("models.default") for issue in inspection.issues)
     with pytest.raises(FabricConfigError):
         Fabric().plan(freehand_config)
 
@@ -299,3 +297,22 @@ async def test_module_protocol_cleans_up_on_eof(freehand_config, tmp_path):
         if process.returncode is None:
             process.kill()
             await process.wait()
+
+
+@pytest.mark.parametrize("top_p", [0.0, 0.8, 1.0])
+async def test_top_p_reaches_chat_provider(freehand_config, api_server, top_p):
+    freehand_config.models["default"].top_p = top_p
+    freehand_config.models["default"].temperature = 0.2
+    result = await Fabric().run(freehand_config, input="Review the file.")
+    assert result.status == "succeeded", result.to_mapping()
+    captured = requests.get(f"{api_server}/_requests", timeout=5).json()
+    assert captured[0]["top_p"] == top_p
+    assert captured[0]["temperature"] == 0.2
+
+
+@pytest.mark.parametrize("provider", ["openai-responses", "anthropic"])
+def test_top_p_without_native_mapping_is_rejected(freehand_config, provider):
+    freehand_config.models["default"].provider = provider
+    freehand_config.models["default"].top_p = 0.8
+    with pytest.raises(FabricConfigError):
+        Fabric().plan(freehand_config)
