@@ -95,7 +95,7 @@ Set `models.<name>.max_tokens` to limit output tokens per model request, includi
 
 The code-review example sets a 4,096-token limit. Chat Completions supports `temperature` from 0 to 2 and `top_p` from 0 to 1. Responses and Anthropic sampling overrides are rejected because pinned Freehand has no native mapping. Other model settings remain unsupported.
 
-`models.<name>.settings.reasoning_effort` passes a nonempty effort name through Freehand's native protocol mapping. Omission preserves the native default; the selected service validates model support without adapter downgrading.
+`models.<name>.settings.reasoning_effort` passes a nonempty effort name through Freehand's native protocol mapping. Omission preserves the native default; the selected service validates model support without adapter downgrading. `settings.service_tier` selects a Responses processing tier; null or omission leaves it unspecified. Tier names pass through unchanged, with no fallback if the service rejects them.
 
 ## Harness Settings (Phase 2.3)
 

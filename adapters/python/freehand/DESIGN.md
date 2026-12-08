@@ -37,7 +37,7 @@ Exactly one model is required. `provider` selects `openai-responses`, `openai-ch
 
 `max_tokens` limits output per model request, including requests after tool execution. It is not a total invocation budget. Omission preserves native defaults. Chat Completions also accepts `temperature` from 0 to 2 and `top_p` from 0 to 1. Sampling overrides for Responses and Anthropic are rejected because pinned Freehand has no equivalent native mapping. Endpoint-specific model restrictions remain subject to provider validation.
 
-`models.<name>.settings.reasoning_effort` passes a nonempty effort name through Freehand's native protocol mapping. Omission preserves the native default; the selected service validates model support without adapter downgrading.
+`models.<name>.settings.reasoning_effort` passes a nonempty effort name through Freehand's native protocol mapping. Omission preserves the native default; the selected service validates model support without adapter downgrading. `settings.service_tier` selects a Responses processing tier; null or omission leaves it unspecified. Tier names pass through unchanged, with no fallback if the service rejects them.
 
 ### 2.3 Harness Settings
 

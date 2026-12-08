@@ -23,7 +23,7 @@ SETTING_BOUNDS = {
 
 def model_settings(model):
     settings = model.settings or {}
-    if model.extensions or set(settings) - {"auth", "reasoning_effort"}:
+    if model.extensions or set(settings) - {"auth", "reasoning_effort", "service_tier"}:
         raise LifecycleError(
             "freehand_unsupported_model_config", "Unsupported Freehand model setting"
         )
@@ -42,6 +42,20 @@ def model_settings(model):
         raise LifecycleError(
             "freehand_invalid_model_setting",
             "reasoning_effort must be a nonempty string",
+        )
+    if "service_tier" in settings and (
+        model.provider != "openai-responses"
+        or (
+            settings["service_tier"] is not None
+            and (
+                not isinstance(settings["service_tier"], str)
+                or not settings["service_tier"]
+            )
+        )
+    ):
+        raise LifecycleError(
+            "freehand_invalid_model_setting",
+            "service_tier requires Responses and a nonempty string or null",
         )
     return {**settings, "auth": auth}
 

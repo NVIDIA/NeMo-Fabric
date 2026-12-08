@@ -240,6 +240,21 @@ async def test_reasoning_effort_uses_native_protocol_mapping(payload, provider):
         await runtime.stop()
 
 
+@pytest.mark.parametrize("tier", [None, "priority", "custom-provider-tier"])
+async def test_processing_tier_preserves_native_request_value(payload, tier):
+    payload["config"].models["default"].settings = {"service_tier": tier}
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        body = runtime._agent.provider.body(runtime._agent, False)
+        if tier is None:
+            assert "service_tier" not in body
+        else:
+            assert body["service_tier"] == tier
+    finally:
+        await runtime.stop()
+
+
 async def test_mcp_configuration_is_private_and_removed_at_stop(payload, tmp_path):
     ambient = tmp_path / "ambient-home"
     ambient.mkdir()
