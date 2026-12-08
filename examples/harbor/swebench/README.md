@@ -522,3 +522,38 @@ uv run --extra harbor harbor job resume \
 
 Remove `--n-tasks` only after the shard is healthy, and choose concurrency that
 respects model and Docker resource limits.
+
+## Freehand
+
+The Freehand profile uses the same Django task and verifier with a separate Python 3.12 Fabric environment and `freehand-ai==0.1.2`. Benchmark commands retain the testbed Python on `PATH`. Build portable Fabric wheels from the committed revision first; complete the shared Harbor host setup, using the same noneditable wheel set on the host and task.
+
+```bash
+export FABRIC_WHEELS_DIR="$PWD/dist"
+export FREEHAND_SWEBENCH_RUN_ROOT="$(mktemp -d "$PWD/.tmp/freehand-swebench.XXXXXX")"
+# Set HARBOR_BIN to the isolated host environment's Harbor executable if needed.
+bash examples/harbor/swebench/prepare_freehand_swebench.sh
+export TMPDIR="$FREEHAND_SWEBENCH_RUN_ROOT/tmp"
+mkdir -p "$TMPDIR"
+export FREEHAND_MODEL="your-served-model-id"
+export FREEHAND_BASE_URL="http://model-server:8000/v1"
+export FREEHAND_MODEL_CONFIG="$(python3 - <<'PY'
+import json, os
+print(json.dumps({"provider": "openai-chat", "model": os.environ["FREEHAND_MODEL"],
+                  "base_url": os.environ["FREEHAND_BASE_URL"],
+                  "settings": {"auth": "none"}, "max_tokens": 4096}))
+PY
+)"
+"${HARBOR_BIN:-harbor}" run --path "$FREEHAND_SWEBENCH_RUN_ROOT/task" \
+  --agent nemo_fabric.integrations.harbor:FabricAgent \
+  --model "$FREEHAND_MODEL" --ak fabric_adapter_id=nvidia.fabric.freehand \
+  --ak "fabric_model_config=$FREEHAND_MODEL_CONFIG" \
+  --ak fabric_python=/opt/nemo-fabric-venv/bin/python \
+  --ak fabric_config_base_dir=/testbed --ak fabric_workspace=/testbed \
+  --ak fabric_runtime_timeout_seconds=900 --ak fabric_max_turns=100 \
+  --job-name freehand-django --jobs-dir "$FREEHAND_SWEBENCH_RUN_ROOT/jobs" \
+  --n-concurrent 1 --n-attempts 1 --force-build
+```
+
+This example explicitly selects an unauthenticated endpoint. For an authenticated service, use `settings.auth="api_key"`, add `api_key_env="MODEL_API_KEY"`, and pass `--ae 'MODEL_API_KEY=${MODEL_API_KEY}'` using an existing credential source. Freehand's command durations and retry behavior retain their native defaults; the invocation has an explicit total deadline.
+
+Inspect the trial's Fabric result, native artifacts, exception information and verifier output separately. A completed integration with reward zero records an unsuccessful solution, while a missing verifier or failed invocation leaves qualification incomplete. One task does not qualify the SWE-Bench dataset. Harbor owns this task environment; this profile does not exercise OpenShell.
