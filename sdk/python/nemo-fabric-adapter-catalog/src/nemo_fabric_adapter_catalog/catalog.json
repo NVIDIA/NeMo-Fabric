@@ -1302,6 +1302,54 @@
                 "null"
               ]
             },
+            "shell_environment_policy": {
+              "additionalProperties": false,
+              "properties": {
+                "exclude": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "ignore_default_excludes": {
+                  "type": "boolean"
+                },
+                "include_only": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "inherit": {
+                  "enum": [
+                    "all",
+                    "core",
+                    "none"
+                  ]
+                },
+                "set": {
+                  "additionalProperties": {
+                    "pattern": "^[^\\u0000]*$",
+                    "type": "string"
+                  },
+                  "propertyNames": {
+                    "minLength": 1,
+                    "not": {
+                      "enum": [
+                        "FREEHAND_HOME",
+                        "FREEHAND_SESSION"
+                      ]
+                    },
+                    "pattern": "^[^=\\u0000]+$"
+                  },
+                  "type": "object"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
             "stream_idle_timeout_ms": {
               "minimum": 1,
               "type": "integer"
@@ -1330,7 +1378,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "3084dfea49b955e3231a1e643ce49f4d0d72cb88fe53a29cb549088fd3d71f91",
+      "sha256": "484d8a8eb30e1f17d6b6d4aed77ed1ad0dc6d98d2777029692f9d1a1ba76cfa5",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {

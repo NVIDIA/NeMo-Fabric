@@ -220,6 +220,35 @@ async def test_harness_settings_control_native_output(payload):
         await runtime.stop()
 
 
+async def test_native_shell_filter_preserves_runtime_home(payload):
+    os.environ["FREEHAND_FILTER_TEST_SECRET"] = "should-not-reach-bash"
+    payload["config"].harness = contract.AgentHarnessConfig(
+        settings={
+            "shell_environment_policy": {
+                "inherit": "none",
+                "set": {"VISIBLE": "selected"},
+            }
+        }
+    )
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        shown = runtime._agent.tool_bash(
+            {
+                "command": 'printf "visible=%s home=%s secret=%s" "$VISIBLE" "$FREEHAND_HOME" "$FREEHAND_FILTER_TEST_SECRET"'
+            },
+            1,
+        )
+        assert "visible=selected" in shown
+        assert f"home={runtime._agent.h.parent / 'home'}" in shown
+        assert "should-not-reach-bash" not in shown
+        assert payload["config"].harness.settings["shell_environment_policy"][
+            "set"
+        ] == {"VISIBLE": "selected"}
+    finally:
+        await runtime.stop()
+
+
 @pytest.mark.parametrize("provider", ["openai-responses", "openai-chat", "anthropic"])
 async def test_reasoning_effort_uses_native_protocol_mapping(payload, provider):
     model = payload["config"].models["default"]

@@ -114,6 +114,9 @@ def model_settings(model):
 def harness_settings(config):
     settings = config.harness.settings if config.harness else {}
     for key, value in settings.items():
+        if key == "shell_environment_policy":
+            shell_policy(value)
+            continue
         bounds = SETTING_BOUNDS.get(key)
         if bounds is None:
             raise LifecycleError(
@@ -144,6 +147,49 @@ def harness_settings(config):
                 metadata={"field": f"harness.settings.{key}"},
             )
     return dict(settings)
+
+
+def shell_policy(value):
+    if value is None:
+        return
+    valid = isinstance(value, dict) and not set(value) - {
+        "inherit",
+        "ignore_default_excludes",
+        "exclude",
+        "include_only",
+        "set",
+    }
+    if valid:
+        valid = value.get("inherit", "all") in ("all", "core", "none")
+        valid = valid and type(value.get("ignore_default_excludes", True)) is bool
+        for key in ("exclude", "include_only"):
+            patterns = value.get(key, [])
+            valid = (
+                valid
+                and isinstance(patterns, list)
+                and all(isinstance(p, str) for p in patterns)
+            )
+        assignments = value.get("set", {})
+        valid = valid and isinstance(assignments, dict)
+        if isinstance(assignments, dict):
+            valid = (
+                valid
+                and all(
+                    isinstance(k, str)
+                    and k
+                    and "=" not in k
+                    and "\0" not in k
+                    and isinstance(v, str)
+                    and "\0" not in v
+                    for k, v in assignments.items()
+                )
+                and not {"FREEHAND_HOME", "FREEHAND_SESSION"}.intersection(assignments)
+            )
+    if not valid:
+        raise LifecycleError(
+            "freehand_invalid_harness_setting",
+            "Invalid shell_environment_policy; native session paths are adapter-owned",
+        )
 
 
 def bash_enabled(config):

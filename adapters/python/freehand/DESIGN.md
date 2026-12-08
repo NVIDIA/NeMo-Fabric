@@ -41,7 +41,7 @@ Exactly one model is required. `provider` selects `openai-responses`, `openai-ch
 
 ### 2.3 Harness Settings
 
-`harness.settings` exposes native command/output defaults and retry controls: `bash_timeout_s`, `tool_output_max_chars`, `request_max_retries`, `stream_max_retries`, `stream_idle_timeout_ms`, `unbounded_connection_retries`, and `retry_budget_s`. Omission preserves native defaults; unknown settings fail startup.
+`harness.settings` exposes native command/output defaults and retry controls: `bash_timeout_s`, `tool_output_max_chars`, `request_max_retries`, `stream_max_retries`, `stream_idle_timeout_ms`, `unbounded_connection_retries`, and `retry_budget_s`. Omission preserves native defaults; unknown settings fail startup. `shell_environment_policy` supports native inheritance, include/exclude patterns and explicit string assignments. The adapter preserves its private Freehand home; session path variables cannot be reassigned. This optional filter is not a sandbox.
 
 The shell timeout is a default that a tool call can override. The output setting truncates the transcript view while native temporary files retain full output. The retry budget caps retry waits, not request duration. Fabric's deadline remains the overall time bound, and native unbounded connection retries remain enabled unless explicitly disabled.
 

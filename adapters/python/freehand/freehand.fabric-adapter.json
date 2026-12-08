@@ -431,6 +431,54 @@
       "stream_idle_timeout_ms": {
         "type": "integer",
         "minimum": 1
+      },
+      "shell_environment_policy": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "inherit": {
+            "enum": [
+              "all",
+              "core",
+              "none"
+            ]
+          },
+          "ignore_default_excludes": {
+            "type": "boolean"
+          },
+          "exclude": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "include_only": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "set": {
+            "type": "object",
+            "propertyNames": {
+              "minLength": 1,
+              "pattern": "^[^=\\u0000]+$",
+              "not": {
+                "enum": [
+                  "FREEHAND_HOME",
+                  "FREEHAND_SESSION"
+                ]
+              }
+            },
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[^\\u0000]*$"
+            }
+          }
+        }
       }
     }
   },

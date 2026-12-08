@@ -162,9 +162,13 @@ class FreehandRuntime:
             "api_key_env": model.api_key_env,
             **native_model,
             "workdir": str(workspace),
-            "shell_environment_policy": {"set": {"FREEHAND_HOME": str(home)}},
         }
         native_config.update(settings)
+        shell_policy = settings.get("shell_environment_policy") or {}
+        native_config["shell_environment_policy"] = {
+            **shell_policy,
+            "set": {**shell_policy.get("set", {}), "FREEHAND_HOME": str(home)},
+        }
         if config.runtime and config.runtime.max_turns is not None:
             native_config["max_turns"] = config.runtime.max_turns
         sampling = {
