@@ -14,11 +14,15 @@
     "accepts": [
       "models",
       "models.base_url",
+      "models.temperature",
       "models.max_tokens",
       "instructions.system",
       "runtime.max_turns"
     ],
-    "system_instruction_modes": ["replace", "append"]
+    "system_instruction_modes": [
+      "replace",
+      "append"
+    ]
   },
   "model_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -51,6 +55,11 @@
       "settings": {
         "type": "object",
         "additionalProperties": false
+      },
+      "temperature": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 2
       }
     },
     "required": [
@@ -75,6 +84,25 @@
           "required": [
             "base_url"
           ]
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "provider": {
+              "const": "openai-chat"
+            }
+          },
+          "required": [
+            "provider"
+          ]
+        },
+        "else": {
+          "not": {
+            "required": [
+              "temperature"
+            ]
+          }
         }
       }
     ]

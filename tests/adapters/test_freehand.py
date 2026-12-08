@@ -115,6 +115,7 @@ def test_descriptor_claims_lifecycle_and_system_instructions():
     assert descriptor["config"]["accepts"] == [
         "models",
         "models.base_url",
+        "models.temperature",
         "models.max_tokens",
         "instructions.system",
         "runtime.max_turns",
@@ -537,7 +538,7 @@ async def test_provider_selection(payload, provider):
         ),
         (
             lambda c: setattr(c.models["default"], "temperature", 0.5),
-            "freehand_unsupported_model_config",
+            "freehand_invalid_sampling_config",
         ),
         (
             lambda c: setattr(

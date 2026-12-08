@@ -190,6 +190,25 @@ async def test_real_shell_tool_and_two_sdk_invocations(freehand_config, api_serv
     assert "What did you just do?" in json.dumps(captured[-1])
 
 
+@pytest.mark.parametrize("temperature", [0.0, 0.7, 2.0])
+async def test_temperature_reaches_chat_provider(
+    freehand_config, api_server, temperature
+):
+    freehand_config.models["default"].temperature = temperature
+    result = await Fabric().run(freehand_config, input="Review the file.")
+    assert result.status == "succeeded", result.to_mapping()
+    captured = requests.get(f"{api_server}/_requests", timeout=5).json()
+    assert captured[0]["temperature"] == temperature
+
+
+@pytest.mark.parametrize("provider", ["openai-responses", "anthropic"])
+def test_temperature_without_native_mapping_is_rejected(freehand_config, provider):
+    freehand_config.models["default"].provider = provider
+    freehand_config.models["default"].temperature = 0.2
+    with pytest.raises(FabricConfigError):
+        Fabric().plan(freehand_config)
+
+
 def test_metadata_only_rejects_unsupported_fields(freehand_config, monkeypatch):
     from nemo_fabric_adapter_catalog import get_adapter_descriptor
 
@@ -197,11 +216,12 @@ def test_metadata_only_rejects_unsupported_fields(freehand_config, monkeypatch):
     descriptor = get_adapter_descriptor("nvidia.fabric.freehand")
     profile = inspect_adapter(freehand_config, descriptor).capability_profile
     assert not profile.skills and not profile.mcp and not profile.atif
+    freehand_config.models["default"].provider = "anthropic"
     freehand_config.models["default"].temperature = 0.5
     inspection = inspect_adapter(freehand_config, descriptor)
     assert inspection.capability_profile is None
     assert any(
-        issue.field == "models.default.temperature" for issue in inspection.issues
+        issue.field.startswith("models.default") for issue in inspection.issues
     )
     with pytest.raises(FabricConfigError):
         Fabric().plan(freehand_config)

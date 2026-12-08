@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import shutil
 from contextlib import suppress
@@ -70,14 +71,19 @@ class FreehandRuntime:
                 "freehand_missing_credential",
                 "Set the model's api_key_env to an available environment variable",
             )
-        if (
-            model.settings
-            or model.extensions
-            or any(value is not None for value in (model.temperature, model.top_p))
-        ):
+        if model.settings or model.extensions or model.top_p is not None:
             raise lifecycle.LifecycleError(
                 "freehand_unsupported_model_config",
                 "Freehand does not yet support extra model settings",
+            )
+        if model.temperature is not None and (
+            model.provider != "openai-chat"
+            or not math.isfinite(model.temperature)
+            or not 0 <= model.temperature <= 2
+        ):
+            raise lifecycle.LifecycleError(
+                "freehand_invalid_sampling_config",
+                "temperature requires openai-chat and a finite value between 0 and 2",
             )
         instruction = common_instructions.system_instruction(
             config, adapter="Freehand", supported_modes={"replace", "append"}
@@ -138,6 +144,8 @@ class FreehandRuntime:
         }
         if config.runtime and config.runtime.max_turns is not None:
             native_config["max_turns"] = config.runtime.max_turns
+        if model.temperature is not None:
+            native_config["request_extra"] = {"temperature": model.temperature}
         if model.max_tokens is not None:
             native_config["max_output_tokens"] = model.max_tokens
         (root / "config.json").write_text(json.dumps(native_config), encoding="utf-8")

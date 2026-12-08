@@ -818,6 +818,7 @@
           "accepts": [
             "models",
             "models.base_url",
+            "models.temperature",
             "models.max_tokens",
             "instructions.system",
             "runtime.max_turns"
@@ -862,6 +863,25 @@
                   "base_url"
                 ]
               }
+            },
+            {
+              "else": {
+                "not": {
+                  "required": [
+                    "temperature"
+                  ]
+                }
+              },
+              "if": {
+                "properties": {
+                  "provider": {
+                    "const": "openai-chat"
+                  }
+                },
+                "required": [
+                  "provider"
+                ]
+              }
             }
           ],
           "properties": {
@@ -892,6 +912,11 @@
             "settings": {
               "additionalProperties": false,
               "type": "object"
+            },
+            "temperature": {
+              "maximum": 2,
+              "minimum": 0,
+              "type": "number"
             }
           },
           "required": [
@@ -923,7 +948,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "fcddd25378669ccbd245b012e1e45586141847c1f4357211855899b7fa9d9578",
+      "sha256": "618e57174c7d2769f56bf9e9494d5c4f8d4cf9ce7ac2d50e3b93c3487c084ea0",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {
