@@ -1180,6 +1180,18 @@ pub(crate) fn adapter_request(
     let budget = Duration::try_from_secs_f64(timeout)
         .map_err(|_| std::io::Error::other("invalid deadline"))?;
     let remaining = || budget.saturating_sub(started.elapsed());
+    // Local adapter processes share Fabric's existing epoch-millisecond deadline convention.
+    let control_budget = payload
+        .get("timeout_seconds")
+        .and_then(serde_json::Value::as_f64)
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .unwrap_or(budget)
+        .min(budget);
+    let expires = SystemTime::now()
+        .checked_add(control_budget)
+        .and_then(|deadline| deadline.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .ok_or_else(|| std::io::Error::other("invalid control deadline"))?;
     let path = crate::runtime::local_host_directory(runtime_id)
         .map_err(|_| std::io::Error::other("default host storage unavailable"))?
         .join("health.endpoint.json");
@@ -1214,16 +1226,36 @@ pub(crate) fn adapter_request(
     getrandom::fill(&mut challenge)
         .map_err(|_| std::io::Error::other("health challenge unavailable"))?;
     let nonce = hex(&challenge);
-    let payload = serde_json::to_string(payload)?;
-    if payload.len() > 12 * 1024 {
-        return Err(std::io::Error::other("oversized adapter request"));
+    let mut payload = payload.clone();
+    if matches!(
+        payload.get("operation").and_then(serde_json::Value::as_str),
+        Some("cancel" | "steer")
+    ) {
+        payload["deadline_millis"] = serde_json::json!(expires);
+        payload["timeout_seconds"] = serde_json::json!(
+            control_budget
+                .saturating_sub(started.elapsed())
+                .as_secs_f64()
+        );
+        if payload["timeout_seconds"].as_f64().unwrap_or(0.0) <= 0.0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "control deadline",
+            ));
+        }
     }
+    let payload = serde_json::to_string(&payload)?;
     let proof = hex(&health_mac(&endpoint.token, "request", &nonce, &payload)
         .finalize()
         .into_bytes());
     let encoded = serde_json::to_vec(
         &serde_json::json!({"nonce": nonce, "payload": payload, "proof": proof}),
     )?;
+    // Match the adapter receiver; count both JSON layers and the line terminator.
+    // This covers the public character limits, including JSON-escaped text.
+    if encoded.len() + 1 > 128 * 1024 {
+        return Err(std::io::Error::other("oversized adapter request"));
+    }
     stream.write_all(&encoded)?;
     stream.write_all(b"\n")?;
     let mut line = Vec::new();
@@ -1263,12 +1295,95 @@ pub(crate) fn adapter_request(
         return Err(std::io::Error::other("unauthenticated health response"));
     }
 
-    serde_json::from_str(&response.payload).map_err(std::io::Error::other)
+    crate::strict_json::validate(response.payload.as_bytes()).map_err(std::io::Error::other)?;
+    let value = serde_json::from_str(&response.payload).map_err(std::io::Error::other)?;
+    if remaining().is_zero() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "health deadline",
+        ));
+    }
+    Ok(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adapter_request_rejects_oversized_frame_before_writing() {
+        let runtime = runtime();
+        let listener = endpoint(&runtime);
+        let payload = serde_json::json!({"message": "x".repeat(128 * 1024)});
+        let error = adapter_request(&runtime.runtime_id, &payload, 2.0).unwrap_err();
+        assert_eq!(error.to_string(), "oversized adapter request");
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let mut bytes = Vec::new();
+        socket.read_to_end(&mut bytes).unwrap();
+        assert!(bytes.is_empty());
+        cleanup(&runtime);
+    }
+
+    #[test]
+    fn adapter_request_transports_maximum_steering_text() {
+        for character in ["😀", "\u{0001}"] {
+            let runtime = runtime();
+            let listener = endpoint(&runtime);
+            let payload = serde_json::json!({
+                "operation": "steer", "runtime_id": runtime.runtime_id,
+                "request_id": character.repeat(1024), "invocation_id": character.repeat(1024),
+                "message": character.repeat(2048), "timeout_seconds": 1.0
+            });
+            let expected = payload.clone();
+            let worker = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut line = String::new();
+                BufReader::new(socket.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let envelope: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let nonce = envelope["nonce"].as_str().unwrap();
+                let body = envelope["payload"].as_str().unwrap();
+                assert!(verify_health_mac(
+                    &"1".repeat(64),
+                    "request",
+                    nonce,
+                    body,
+                    envelope["proof"].as_str().unwrap()
+                ));
+                let mut received: serde_json::Value = serde_json::from_str(body).unwrap();
+                assert!(received["deadline_millis"].as_u64().unwrap() > 0);
+                assert!(
+                    0.0 < received["timeout_seconds"].as_f64().unwrap()
+                        && received["timeout_seconds"].as_f64().unwrap() <= 1.0
+                );
+                received.as_object_mut().unwrap().remove("deadline_millis");
+                received["timeout_seconds"] = expected["timeout_seconds"].clone();
+                assert_eq!(received, expected);
+                let response = r#"{"outcome":"accepted","reason_code":null}"#;
+                let proof = hex(&health_mac(&"1".repeat(64), "response", nonce, response)
+                    .finalize()
+                    .into_bytes());
+                writeln!(
+                    socket,
+                    "{}",
+                    serde_json::json!({"payload":response, "proof":proof})
+                )
+                .unwrap();
+            });
+            let response = adapter_request(&runtime.runtime_id, &payload, 2.0);
+            let joined = worker.join();
+            assert_eq!(response.unwrap()["outcome"], "accepted");
+            joined.unwrap();
+            cleanup(&runtime);
+        }
+    }
 
     #[test]
     fn completion_does_not_precede_submillisecond_evidence() {
@@ -1699,6 +1814,30 @@ mod tests {
         assert_eq!(report.reason_code, Some(CheckReason::ProbeError));
         peer.join().unwrap();
         cleanup(&runtime);
+    }
+
+    #[test]
+    fn signed_responses_reject_duplicate_fields() {
+        let runtime = runtime();
+        register(&runtime, vec![CheckLevel::Live]);
+        let peer = peer_messages(&runtime, 1, |_, level, nonce| {
+            let payload = passed(level)
+                .to_string()
+                .replacen("{", "{\"outcome\":\"failed\",", 1);
+            let proof = hex(&health_mac(&"1".repeat(64), "response", nonce, &payload)
+                .finalize()
+                .into_bytes());
+            serde_json::json!({"payload": payload, "proof": proof})
+        });
+        let report = check_environment(
+            &runtime.environment,
+            &request(&runtime, CheckLevel::Live, 3.0),
+        )
+        .unwrap();
+        peer.join().unwrap();
+        cleanup(&runtime);
+        assert_eq!(report.outcome, CheckOutcome::Unknown);
+        assert_eq!(report.reason_code, Some(CheckReason::ProbeError));
     }
 
     #[test]

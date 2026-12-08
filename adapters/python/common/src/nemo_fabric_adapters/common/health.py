@@ -13,6 +13,7 @@ import math
 import os
 import re
 import secrets
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
@@ -20,7 +21,9 @@ from typing import Any
 
 from nemo_fabric_adapter_contract.models import AdapterCheckRequest, AdapterCheckResult
 
-_LIMIT = 16 * 1024
+# Covers three 1,024-character IDs and 2,048 characters of guidance,
+# including ASCII-escaped Unicode in both JSON layers and envelope overhead.
+_LIMIT = 128 * 1024
 
 
 def unobserved_health(reason: str) -> dict[str, Any]:
@@ -145,7 +148,7 @@ async def serve_health(
                     }
                     timeout = decoded.get("timeout_seconds")
                     if (
-                        set(decoded) != required
+                        set(decoded) - {"deadline_millis"} != required
                         or decoded.get("runtime_id") != runtime_id
                         or any(
                             not isinstance(decoded.get(key), str)
@@ -157,6 +160,13 @@ async def serve_health(
                         or type(timeout) not in (int, float)
                         or not math.isfinite(timeout)
                         or not 0 < timeout <= 300
+                        or (
+                            "deadline_millis" in decoded
+                            and (
+                                type(decoded["deadline_millis"]) is not int
+                                or not 0 < decoded["deadline_millis"] < (1 << 64)
+                            )
+                        )
                         or nonce in control_nonces
                         or not isinstance(decoded.get("message"), str)
                         or not decoded["message"].strip()
@@ -166,7 +176,13 @@ async def serve_health(
                     if len(control_nonces) >= 1024:
                         control_nonces.pop(next(iter(control_nonces)))
                     control_nonces[nonce] = None
-                    async with asyncio.timeout(timeout):
+                    deadline = decoded.get("deadline_millis")
+                    control_timeout = (
+                        min(timeout, max(0.0, deadline / 1000 - time.time()))
+                        if deadline is not None
+                        else timeout
+                    )
+                    async with asyncio.timeout(control_timeout):
                         result = await control(decoded)
                     payload = json.dumps(result, separators=(",", ":"), allow_nan=False)
                     writer.write(

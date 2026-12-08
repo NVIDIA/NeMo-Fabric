@@ -7768,6 +7768,130 @@ else:
     }
 
     #[test]
+    fn control_snapshot_keeps_the_original_attempt_when_a_request_is_retried() {
+        let (root, plan) = local_host_plan("success");
+        let runtime = start_runtime(&plan).unwrap();
+        let artifacts = root.join("artifacts");
+        let mut request = RunRequest::text("hello");
+        request.request_id = "retry-control".into();
+        let first = InvocationHandle {
+            invocation_id: new_id("invocation"),
+            runtime_id: runtime.runtime_id.clone(),
+            request_id: request.request_id.clone(),
+        };
+        let pending =
+            results::reserve(&artifacts, &runtime, &request, &first, false, None).unwrap();
+        let captured = results::invocation_target(
+            &artifacts,
+            &runtime.agent_name,
+            &runtime.runtime_id,
+            &request.request_id,
+        )
+        .unwrap()
+        .unwrap();
+        drop(pending);
+        let retry = invoke_runtime(&plan, &runtime, request.clone()).unwrap();
+        assert_eq!(captured.handle.invocation_id, first.invocation_id);
+        assert!(captured.result.is_none());
+        let current = results::invocation_target(
+            &artifacts,
+            &runtime.agent_name,
+            &runtime.runtime_id,
+            &request.request_id,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(current.handle.invocation_id, retry.invocation_id);
+        assert_eq!(current.result.unwrap().invocation_id, retry.invocation_id);
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_reservations_never_replace_the_winner() {
+        let (root, plan) = local_host_plan("success");
+        let runtime = start_runtime(&plan).unwrap();
+        let artifacts = root.join("artifacts");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let barrier = barrier.clone();
+                let runtime = runtime.clone();
+                let artifacts = artifacts.clone();
+                std::thread::spawn(move || {
+                    let mut request = RunRequest::text("hello");
+                    request.request_id = "concurrent-control".into();
+                    let handle = InvocationHandle {
+                        invocation_id: new_id("invocation"),
+                        runtime_id: runtime.runtime_id.clone(),
+                        request_id: request.request_id.clone(),
+                    };
+                    barrier.wait();
+                    results::reserve(&artifacts, &runtime, &request, &handle, false, None)
+                })
+            })
+            .collect();
+        let reservations: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
+        assert_eq!(
+            reservations.iter().filter(|result| result.is_ok()).count(),
+            1
+        );
+        drop(reservations);
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_control_reads_only_complete_reservations() {
+        let (root, plan) = local_host_plan("success");
+        let runtime = start_runtime(&plan).unwrap();
+        let artifacts = root.join("artifacts");
+        let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let reading = running.clone();
+        let requests = artifacts
+            .join(".fabric")
+            .join(&runtime.runtime_id)
+            .join("requests");
+        let reader = std::thread::spawn(move || {
+            while reading.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Ok(entries) = fs::read_dir(&requests) {
+                    for entry in entries {
+                        let path = entry.unwrap().path();
+                        if path.extension().is_some_and(|v| v == "json") {
+                            if let Ok(bytes) = fs::read(path) {
+                                assert!(
+                                    serde_json::from_slice::<Value>(&bytes).is_ok(),
+                                    "published partial reservation"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        for index in 0..16 {
+            let mut request = RunRequest::text("hello");
+            request.request_id = format!("{}-{index}", "q".repeat(1024 * 1024));
+            let handle = InvocationHandle {
+                invocation_id: new_id("invocation"),
+                runtime_id: runtime.runtime_id.clone(),
+                request_id: request.request_id.clone(),
+            };
+            let pending =
+                results::reserve(&artifacts, &runtime, &request, &handle, false, None).unwrap();
+            drop(pending);
+        }
+        running.store(false, std::sync::atomic::Ordering::SeqCst);
+        let read = reader.join();
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        read.unwrap();
+    }
+
+    #[test]
     fn result_lookup_and_duplicate_request_preserve_one_invocation() {
         let (root, plan) = local_host_plan("success");
         let runtime = start_runtime(&plan).expect("start");
@@ -9194,6 +9318,35 @@ else:
         assert_eq!(second.output["invocation_count"], 2);
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn steer_rejects_mismatched_runtime_binding_before_routing() {
+        let (root, plan) = local_host_plan("success");
+        let runtime = start_runtime(&plan).unwrap();
+        for provider in ["local", "openshell"] {
+            let mut invalid = runtime.clone();
+            invalid.environment.provider = provider.into();
+            invalid.runtime_binding = "wrong-binding".into();
+            let result = crate::steer_runtime(
+                &plan,
+                &invalid,
+                &crate::SteerRequest {
+                    request_id: "original".into(),
+                    timeout_seconds: 1.0,
+                    message: "Tuesday".into(),
+                },
+            );
+            assert!(matches!(
+                result,
+                Err(FabricError::RuntimeHandleMismatch {
+                    field: "runtime_binding",
+                    ..
+                })
+            ));
+        }
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

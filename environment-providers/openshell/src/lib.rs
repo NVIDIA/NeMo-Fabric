@@ -690,6 +690,7 @@ fn valid_diagnostic_code(code: &str) -> bool {
             | "invocation_timeout"
             | "stop_failed"
             | "invoke_failed"
+            | "steer_failed"
             | "timeout"
             | "host_stopping"
             | "runtime_unavailable"
@@ -1723,14 +1724,14 @@ impl TaskCommand {
                 }
                 arguments.extend([
                     "steer".into(),
+                    "--timeout-seconds".into(),
+                    timeout_seconds.to_string(),
                     "--agent".into(),
                     agent,
                     "--runtime-id".into(),
                     runtime_id,
                     "--request-id".into(),
                     request_id,
-                    "--timeout-seconds".into(),
-                    timeout_seconds.to_string(),
                 ]);
                 arguments.extend(["--request".into(), "-".into()]);
                 return Ok(("steer", arguments, Some(json!({"message": message}))));
@@ -3926,6 +3927,47 @@ mod tests {
                     "fabric-agent-ctl invoke --agent echo --runtime-id runtime-task --request -"
                 ))
         );
+    }
+
+    #[tokio::test]
+    async fn steer_timeout_rewrite_preserves_flag_shaped_request_id() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let factory = MockFactory { calls: Arc::clone(&calls), ready_id: "sandbox-id-1", deletion:None,
+            execution:Some((1, serde_json::to_vec(&json!({"operation":"steer","status":"failed","changed":false,"result":null,"error":{"code":"invalid_request","stage":"request","effects":"none","message":"invalid"}})).unwrap(), Vec::new())) };
+        runtime_command(
+            environment_handle_fixture(),
+            TaskCommand::Steer {
+                agent: "echo".into(),
+                runtime_id: "runtime-task".into(),
+                request_id: "--timeout-seconds".into(),
+                timeout_seconds: 3.0,
+                message: "Tuesday".into(),
+            },
+            3,
+            &factory,
+        )
+        .await
+        .unwrap();
+        let calls = calls.lock().unwrap();
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.contains("--request-id --timeout-seconds --request -:")),
+            "{calls:?}"
+        );
+    }
+
+    #[test]
+    fn steer_failure_is_an_allowed_diagnostic() {
+        for code in ["steer_failed", "unrecognized_private"] {
+            let encoded = serde_json::to_vec(&json!({"operation":"steer","status":"failed","changed":null,"result":null,"error":{"code":code,"stage":"steer","effects":"unknown","message":"private"}})).unwrap();
+            let result = decode_sdk_command_response("steer", 1, &encoded);
+            if code == "steer_failed" {
+                assert_eq!(result.unwrap()["status"], "rejected");
+            } else {
+                assert!(result.is_err());
+            }
+        }
     }
 
     #[tokio::test]

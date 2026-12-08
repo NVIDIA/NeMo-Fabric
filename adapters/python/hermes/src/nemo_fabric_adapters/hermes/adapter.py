@@ -19,6 +19,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager, redirect_stdout
 from dataclasses import dataclass
@@ -989,12 +990,18 @@ class HermesRuntime:
     async def steer(self, context: RuntimeContext, message: str) -> bool:
         """Signal Hermes while the lifecycle host holds the original invocation identity."""
 
+        deadline = (
+            time.monotonic() + max(0.0, context.deadline_millis / 1000 - time.time())
+            if context.deadline_millis is not None
+            else float("inf")
+        )
         abandoned = threading.Event()
 
         def dispatch() -> bool:
             with self._turn_control_lock:
                 if (
                     abandoned.is_set()
+                    or time.monotonic() >= deadline
                     or self._agent is None
                     or self._runtime_id != context.runtime_id
                     or self._control_invocation_id != context.invocation_id

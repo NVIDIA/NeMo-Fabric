@@ -221,3 +221,32 @@ def test_steer_command_accepts_private_stdin_payload(monkeypatch):
     )
     assert command["message"] == "private correction"
     protocol.validate_request(command)
+
+
+@pytest.mark.parametrize(
+    "request_id, valid",
+    [
+        (" ", False),
+        ("\x00", False),
+        ("a\x00b", False),
+        ("界", True),
+        ("界" * 1024, True),
+        ("界" * 1025, False),
+    ],
+)
+def test_steer_request_schema_matches_identifier_validation(request_id, valid):
+    import jsonschema
+    from pathlib import Path
+
+    schema = json.loads(
+        (
+            Path(__file__).resolve().parents[2]
+            / "schemas/sdk/steer-request.schema.json"
+        ).read_text()
+    )
+    request = {"request_id": request_id, "timeout_seconds": 3.0, "message": "Tuesday"}
+    if valid:
+        jsonschema.validate(request, schema)
+    else:
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(request, schema)

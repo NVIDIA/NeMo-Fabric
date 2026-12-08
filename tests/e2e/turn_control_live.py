@@ -78,6 +78,7 @@ def live_config(tmp_path: Path, *, relay: bool):
         output_schema="message",
         artifacts=tmp_path / "artifacts",
         max_turns=8,
+        timeout_seconds=120,
     )
     config.add_mcp_server(
         "regression",

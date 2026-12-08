@@ -383,17 +383,24 @@ pub(super) fn reserve(
     if bytes.len() as u64 > MAX_RESULT_BYTES {
         return Err(failure(&runtime.runtime_id, "result_storage_failed"));
     }
-    match options().write(true).create_new(true).open(&path) {
-        Ok(mut file) => {
-            let pending = PendingReservation {
-                path,
-                dispatched: false,
-            };
-            file.write_all(&bytes)
-                .and_then(|_| file.sync_all())
-                .map_err(|_| failure(&runtime.runtime_id, "result_storage_failed"))?;
-            Ok(RequestReservation::Pending(pending))
-        }
+    let temporary = path.with_extension(format!("{}.tmp", super::new_id("reservation")));
+    let mut file = options()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|_| failure(&runtime.runtime_id, "result_storage_failed"))?;
+    // Publish complete JSON without replacing another attempt's reservation.
+    let published = file
+        .write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .and_then(|_| fs::hard_link(&temporary, &path));
+    drop(file);
+    let _ = fs::remove_file(&temporary);
+    match published {
+        Ok(()) => Ok(RequestReservation::Pending(PendingReservation {
+            path,
+            dispatched: false,
+        })),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             let previous: Reservation = read(&path, &runtime.runtime_id)?
                 .ok_or_else(|| failure(&runtime.runtime_id, "result_storage_failed"))?;
@@ -536,12 +543,17 @@ fn lookup(
     }
 }
 
-pub(super) fn invocation_handle(
+pub(super) struct InvocationTarget {
+    pub(super) handle: InvocationHandle,
+    pub(super) result: Option<RunResult>,
+}
+
+pub(super) fn invocation_target(
     root: &Path,
     agent: &str,
     runtime_id: &str,
     request_id: &str,
-) -> Result<Option<InvocationHandle>> {
+) -> Result<Option<InvocationTarget>> {
     if [request_id, agent]
         .iter()
         .any(|value| value.trim().is_empty() || value.contains('\0'))
@@ -580,9 +592,13 @@ pub(super) fn invocation_handle(
         return Err(failure(runtime_id, "invalid_result_target"));
     }
 
-    Ok(Some(InvocationHandle {
-        invocation_id: record.invocation_id,
-        runtime_id: record.runtime_id,
-        request_id: record.request_id,
+    let result = completed_result(&runtime, &record)?;
+    Ok(Some(InvocationTarget {
+        result,
+        handle: InvocationHandle {
+            invocation_id: record.invocation_id,
+            runtime_id: record.runtime_id,
+            request_id: record.request_id,
+        },
     }))
 }

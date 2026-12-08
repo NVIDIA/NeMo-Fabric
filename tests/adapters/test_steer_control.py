@@ -30,7 +30,9 @@ def turn_payload_fixture():
     }
 
 
-async def test_steer_targets_active_invocation_and_preserves_result(turn_payload):
+async def test_steer_targets_active_invocation_and_preserves_result(
+    turn_payload, wait_for_turn_start
+):
     started, release = asyncio.Event(), asyncio.Event()
     runtime = MagicMock(spec=["invoke", "steer"])
 
@@ -50,7 +52,7 @@ async def test_steer_targets_active_invocation_and_preserves_result(turn_payload
     runtime.steer = AsyncMock(side_effect=signal)
     state = lifecycle._HostState(runtime=runtime, runtime_id="r")
     task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
-    await started.wait()
+    await wait_for_turn_start(started, task)
     try:
         bad = await lifecycle._control_invocation(
             state,
@@ -99,20 +101,32 @@ async def test_steer_targets_active_invocation_and_preserves_result(turn_payload
 
 
 @pytest.mark.parametrize(
-    "case", ["wrong_runtime", "extra_field", "invalid_deadline", "replay"]
+    "case",
+    [
+        "wrong_runtime",
+        "extra_field",
+        "invalid_deadline",
+        "replay",
+        "max_unicode",
+        "max_escaped",
+        "oversized_frame",
+    ],
 )
-async def test_steer_channel_rejects_invalid_or_replayed_requests(tmp_path, case):
+async def test_steer_channel_validates_authenticated_requests(tmp_path, case):
     import hashlib
     import hmac
     import json
     from nemo_fabric_adapters.common import health
 
     control = AsyncMock(return_value={"outcome": "accepted", "reason_code": None})
-    server = await health.serve_health("r", tmp_path, AsyncMock(), control=control)
+    runtime_id = "😀" * 1024 if case == "max_unicode" else "r"
+    server = await health.serve_health(
+        runtime_id, tmp_path, AsyncMock(), control=control
+    )
     endpoint = json.loads((tmp_path / "health.endpoint.json").read_text())
     payload = dict(
         operation="steer",
-        runtime_id="r",
+        runtime_id=runtime_id,
         request_id="q",
         invocation_id="i",
         timeout_seconds=1,
@@ -124,6 +138,13 @@ async def test_steer_channel_rejects_invalid_or_replayed_requests(tmp_path, case
         payload["unexpected"] = "private"
     elif case == "invalid_deadline":
         payload["timeout_seconds"] = True
+    elif case in ("max_unicode", "max_escaped"):
+        char = "😀" if case == "max_unicode" else "\x01"
+        payload["request_id"] = char * 1024
+        payload["invocation_id"] = char * 1024
+        payload["message"] = char * 2048
+    elif case == "oversized_frame":
+        payload["message"] = "x" * (128 * 1024)
     nonce = "1" * 64
     body = json.dumps(payload)
     signature = hmac.new(
@@ -144,7 +165,10 @@ async def test_steer_channel_rejects_invalid_or_replayed_requests(tmp_path, case
             await writer.wait_closed()
 
     try:
-        if case == "replay":
+        if case in ("max_unicode", "max_escaped"):
+            assert await send()
+            control.assert_awaited_once_with(payload)
+        elif case == "replay":
             assert await send()
             assert not await send()
             control.assert_awaited_once()

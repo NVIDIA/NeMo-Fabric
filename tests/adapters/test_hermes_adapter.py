@@ -4208,3 +4208,27 @@ async def test_steer_expired_gate_wait_cannot_dispatch_later(
         while not finished.is_set():
             await asyncio.sleep(0.001)
     runtime._agent.redirect.assert_not_called()
+
+
+async def test_steer_worker_rejects_expired_deadline_before_native_dispatch(
+    started_hermes_runtime,
+):
+    import time
+    from dataclasses import replace
+
+    runtime, _ = started_hermes_runtime
+    context = replace(
+        _runtime_context(runtime_id=runtime._runtime_id),
+        deadline_millis=int(time.time() * 1000) + 100,
+    )
+    runtime._control_invocation_id = context.invocation_id
+    runtime._turn_control_lock.acquire()
+    task = asyncio.create_task(runtime.steer(context, "Tuesday"))
+    try:
+        await asyncio.sleep(0)
+        # Keep the event loop from processing timeout cancellation while the deadline passes.
+        time.sleep(0.15)
+    finally:
+        runtime._turn_control_lock.release()
+    assert await task is False
+    runtime._agent.redirect.assert_not_called()

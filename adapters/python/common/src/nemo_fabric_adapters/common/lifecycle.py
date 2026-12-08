@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from contextlib import redirect_stdout
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from typing import Protocol
 from typing import TextIO
@@ -685,6 +685,15 @@ async def _control_invocation(state, operation, request):
             "outcome": "unsupported",
             "reason_code": "unsupported_adapter",
         }
+    # Give the control worker its own deadline without changing the active turn context.
+    budget = request["timeout_seconds"]
+    expires = min(
+        int((time.time() + budget) * 1000),
+        request.get("deadline_millis", (1 << 64) - 1),
+    )
+    if expires <= time.time() * 1000:
+        return result
+    context = replace(context, deadline_millis=expires)
     try:
         accepted = await callback(context, request["message"])
         if not accepted:
