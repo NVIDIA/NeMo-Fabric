@@ -125,7 +125,29 @@
   "settings_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
-    "additionalProperties": false
+    "additionalProperties": false,
+    "properties": {
+      "bash_timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 86400
+      },
+      "tool_output_max_chars": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000000
+      },
+      "request_max_retries": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100
+      },
+      "retry_budget_s": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 86400
+      }
+    }
   },
   "capabilities": {
     "service": false,
@@ -150,5 +172,25 @@
     "required": [
       "models"
     ]
+  },
+  "extension_schemas": {
+    "run_error": {
+      "type": "object",
+      "properties": {
+        "native_status": {
+          "type": "string"
+        },
+        "owner": {
+          "const": "fabric_runtime"
+        },
+        "deadline_millis": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
   }
 }

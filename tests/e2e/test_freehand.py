@@ -316,3 +316,24 @@ def test_top_p_without_native_mapping_is_rejected(freehand_config, provider):
     freehand_config.models["default"].top_p = 0.8
     with pytest.raises(FabricConfigError):
         Fabric().plan(freehand_config)
+
+
+async def test_zero_request_retries_is_enforced(freehand_config, api_server):
+    freehand_config.harness.settings = {"request_max_retries": 0, "retry_budget_s": 0}
+    requests.post(
+        f"{api_server}/_scenario", json={"status_code": 503}, timeout=5
+    ).raise_for_status()
+    result = await Fabric().run(freehand_config, input="Review the file.")
+    assert result.status == "failed"
+    assert len(requests.get(f"{api_server}/_requests", timeout=5).json()) == 1
+
+
+async def test_invocation_deadline_survives_public_sdk(freehand_config, api_server):
+    requests.post(
+        f"{api_server}/_scenario", json={"delay_seconds": 2}, timeout=5
+    ).raise_for_status()
+    freehand_config.runtime.timeout_seconds = 0.2
+    result = await Fabric().run(freehand_config, input="Review the file.")
+    assert result.status == "failed"
+    assert result.error.code == "timeout"
+    assert result.error.metadata["owner"] == "fabric_runtime"

@@ -168,6 +168,28 @@ async def test_start_maps_config_without_inference(runtime, payload, mock_send):
     mock_send.assert_not_called()
 
 
+async def test_harness_settings_control_native_output(payload):
+    settings = {
+        "bash_timeout_s": 5,
+        "tool_output_max_chars": 80,
+        "request_max_retries": 0,
+        "retry_budget_s": 0.5,
+    }
+    payload["config"].harness = contract.AgentHarnessConfig(settings=settings)
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        for key, value in settings.items():
+            assert runtime._agent.cfg[key] == value
+        shown = runtime._agent.tool_bash({"command": "printf '%0300d' 0"}, 1)
+        saved = runtime._agent.out_path(1).read_text()
+        assert "0" * 300 in saved
+        assert "0" * 300 not in shown
+        assert runtime._agent.cfg["unbounded_connection_retries"] is False
+    finally:
+        await runtime.stop()
+
+
 @pytest.mark.parametrize("mode", [None, "replace", "append"])
 async def test_system_instructions_are_literal_and_stable_across_warm_turns(
     payload, context, mock_send, model_reply, mode
@@ -545,7 +567,7 @@ async def test_provider_selection(payload, provider):
             lambda c: setattr(
                 c, "harness", contract.AgentHarnessConfig(settings={"unused": True})
             ),
-            "freehand_unsupported_config",
+            "freehand_unsupported_harness_setting",
         ),
         (
             lambda c: setattr(c, "skills", contract.AgentSkillConfig()),

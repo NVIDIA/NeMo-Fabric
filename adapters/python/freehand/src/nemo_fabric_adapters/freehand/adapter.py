@@ -20,6 +20,7 @@ from nemo_fabric_adapter_contract import models as contract
 from nemo_fabric_adapters.common import instructions as common_instructions
 from nemo_fabric_adapters.common import lifecycle
 from nemo_fabric_adapters.common.utils import normalize_user_input
+from nemo_fabric_adapters.freehand.configuration import harness_settings
 
 
 PROVENANCE_PACKAGES = (
@@ -89,15 +90,13 @@ class FreehandRuntime:
             raise lifecycle.LifecycleError(
                 "freehand_invalid_sampling_config", "top_p requires openai-chat"
             )
+        settings = harness_settings(config)
         instruction = common_instructions.system_instruction(
             config, adapter="Freehand", supported_modes={"replace", "append"}
         )
         if (
             config.extensions
-            or (
-                config.harness
-                and (config.harness.settings or config.harness.extensions)
-            )
+            or (config.harness and config.harness.extensions)
             or (config.instructions and config.instructions.extensions)
             or (instruction and instruction.extensions)
             or config.skills
@@ -146,6 +145,7 @@ class FreehandRuntime:
             "stream": False,
             "unbounded_connection_retries": False,
         }
+        native_config.update(settings)
         if config.runtime and config.runtime.max_turns is not None:
             native_config["max_turns"] = config.runtime.max_turns
         sampling = {

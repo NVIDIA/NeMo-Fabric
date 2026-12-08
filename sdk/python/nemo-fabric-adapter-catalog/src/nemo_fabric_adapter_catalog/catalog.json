@@ -844,6 +844,26 @@
           "type": "object"
         },
         "contract_version": "fabric.adapter/v1alpha2",
+        "extension_schemas": {
+          "run_error": {
+            "additionalProperties": false,
+            "properties": {
+              "deadline_millis": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "native_status": {
+                "type": "string"
+              },
+              "owner": {
+                "const": "fabric_runtime"
+              }
+            },
+            "type": "object"
+          }
+        },
         "model_schema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
@@ -952,6 +972,28 @@
         "settings_schema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
+          "properties": {
+            "bash_timeout_s": {
+              "maximum": 86400,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "request_max_retries": {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "retry_budget_s": {
+              "maximum": 86400,
+              "minimum": 0,
+              "type": "number"
+            },
+            "tool_output_max_chars": {
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
           "type": "object"
         },
         "telemetry": {
@@ -963,7 +1005,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "1020a23c1b5560bdf674a292dd88f4723a5ad2551774a26e19d52d53590b9e19",
+      "sha256": "96ab048de881c5120211fb8d49ac4ed905ecd099fd78b30408ffc38b6381d64e",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {
