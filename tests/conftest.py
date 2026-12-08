@@ -17,34 +17,13 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 import requests
+from _utils.fail_on_skip import pytest_addoption  # noqa: F401
+from _utils.fail_on_skip import pytest_runtest_makereport  # noqa: F401
 
 CUR_DIR = Path(__file__).parent.resolve()
 REPO_ROOT = CUR_DIR.parent.resolve()
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
-
-
-def pytest_addoption(parser: pytest.Parser) -> None:
-    parser.addoption(
-        "--fail-on-skip",
-        action="store_true",
-        help="Report a skipped test as an error, for runs whose prerequisites "
-        "CI installs, such as a pinned native harness.",
-    )
-
-
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):
-    outcome = yield
-    report = outcome.get_result()
-    if (
-        report.skipped
-        and not hasattr(report, "wasxfail")
-        and item.config.getoption("--fail-on-skip")
-    ):
-        reason = report.longrepr[2] if isinstance(report.longrepr, tuple) else ""
-        report.outcome = "failed"
-        report.longrepr = f"Skipped under --fail-on-skip: {reason}"
 
 
 @pytest.fixture(name="deadline_millis")
