@@ -7,8 +7,8 @@ These tests use the pinned Hermes checkout's built dashboard (``web_dist``) and
 terminal renderer (``ui-tui``) rather than placeholders: browser chat connects
 to the real ``/api/pty``, which runs the renderer in a pseudo-terminal, and the
 terminal test runs the attachment launcher in one. Build the assets with
-``just build-hermes-frontends``. The tests skip without them unless
-FABRIC_HERMES_REQUIRE_FRONTENDS is set, as CI sets it.
+``just build-hermes-frontends``. The tests skip without Hermes or the assets
+unless FABRIC_HERMES_REQUIRE_FRONTENDS is set, as CI sets it.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from nemo_fabric_adapter_contract.models import AgentConfig
 from nemo_fabric_adapter_contract.models import RuntimeContext
 
 pytestmark = [
-    pytest.mark.usefixtures("requires_hermes_agent", "hermes_frontends"),
+    pytest.mark.usefixtures("hermes_frontends"),
     pytest.mark.skipif(os.name != "posix", reason="Hermes's chat PTY needs POSIX"),
 ]
 
@@ -52,7 +52,19 @@ BEFORE_ENTER_SECONDS = 1.0
 
 @pytest.fixture(name="hermes_frontends")
 def hermes_frontends_fixture() -> None:
-    """Use the pinned checkout's built assets, or skip when they are missing."""
+    """Use the pinned checkout with its built assets, or skip when either is missing.
+
+    With FABRIC_HERMES_REQUIRE_FRONTENDS set, a missing Hermes or missing assets
+    fail the test instead.
+    """
+    required = bool(os.environ.get("FABRIC_HERMES_REQUIRE_FRONTENDS"))
+    try:
+        import run_agent  # noqa: F401
+    except ModuleNotFoundError as error:
+        if required:
+            pytest.fail(f"Hermes Agent is required: {error}")
+        pytest.skip("Hermes Agent is not installed")
+
     from nemo_fabric_adapters.hermes import interfaces
     from nemo_fabric_adapters.hermes import terminal
 
@@ -62,7 +74,7 @@ def hermes_frontends_fixture() -> None:
         interfaces._web_dist()
         terminal.frontend_command()
     except (interfaces.lifecycle.LifecycleError, ValueError) as error:
-        if os.environ.get("FABRIC_HERMES_REQUIRE_FRONTENDS"):
+        if required:
             pytest.fail(f"Hermes frontends are required: {error}")
         pytest.skip(f"Build the Hermes frontends first: {error}")
 
