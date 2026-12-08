@@ -1,0 +1,27 @@
+---
+title: "Module cancel"
+sidebar-title: "cancel"
+description: "Control an exact invocation through the adapter's authenticated side channel."
+position: 1
+---
+{/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 */}
+
+Generated from `cargo doc --no-deps -p nemo-fabric-core`.
+
+Control an exact invocation through the adapter's authenticated side channel.
+
+## Structs
+
+- [CancelReport](struct-cancelreport.mdx): Evidence for the selected invocation, independent of its original RunResult.
+- [CancelRequest](struct-cancelrequest.mdx): Select the original request. Fabric resolves the invocation before dispatch.
+
+## Enums
+
+- [CancelOutcome](enum-canceloutcome.mdx): Evidence obtained from a cancellation attempt.
+- [SessionReadiness](enum-sessionreadiness.mdx): Readiness of the native session after the control attempt.
+- [ToolEffects](enum-tooleffects.mdx): Evidence about external tool effects after cancellation.
+
+## Functions
+
+- [cancel_runtime](fn-cancel-runtime.mdx): Cancel one selected invocation while preserving its runtime and native session.

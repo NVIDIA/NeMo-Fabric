@@ -51,6 +51,8 @@ Native interfaces: harness-native API, dashboard, or TUI access enabled through 
 
 ✅ Supported · — Not supported. Support may come through normalized configuration, native harness behavior, or a specific target. Refer to each adapter guide or the [complete compatibility matrix](adapters/README.md#configuration-compatibility) for details and limitations.
 
+Hermes supports `cancel` for a selected active turn through the SDK and OpenShell command bridge; see [the Python SDK guide](docs/sdk/python.mdx).
+
 ## Ecosystem
 
 NeMo Fabric connects supported agent harnesses to benchmarking, training, and deployment workflows.

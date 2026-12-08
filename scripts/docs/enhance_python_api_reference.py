@@ -19,6 +19,7 @@ MODULE_NAMES = (
     "nemo_fabric.client",
     "nemo_fabric.capabilities",
     "nemo_fabric.check",
+    "nemo_fabric.cancel",
     "nemo_fabric.runtime",
     "nemo_fabric.service",
     "nemo_fabric.streaming",

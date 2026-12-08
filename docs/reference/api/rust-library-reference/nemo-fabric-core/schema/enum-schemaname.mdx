@@ -13,6 +13,8 @@ Generated from `cargo doc --no-deps -p nemo-fabric-core`.
 pub enum SchemaName {
     SessionRef,
     ExecutionEvidence,
+    CancelRequest,
+    CancelReport,
     CheckRequest,
     CheckReport,
     AdapterCheckRequest,
@@ -59,6 +61,18 @@ Portable durable native session reference.
 <pre className="rust-signature"><code dangerouslySetInnerHTML={{"__html": "ExecutionEvidence"}} /></pre>
 
 Typed selected software report used by SDK and lifecycle transports.
+
+### `CancelRequest`
+
+<pre className="rust-signature"><code dangerouslySetInnerHTML={{"__html": "CancelRequest"}} /></pre>
+
+Request to cancel an active invocation.
+
+### `CancelReport`
+
+<pre className="rust-signature"><code dangerouslySetInnerHTML={{"__html": "CancelReport"}} /></pre>
+
+Report for one cancel operation.
 
 ### `CheckRequest`
 
@@ -236,7 +250,7 @@ Runtime resource snapshot schema.
 
 #### `ALL`
 
-<pre className="rust-signature"><code dangerouslySetInnerHTML={{"__html": "pub const ALL: [Self; <a href=\"https://doc.rust-lang.org/1.94.0/std/primitive.array.html\">30</a>]"}} /></pre>
+<pre className="rust-signature"><code dangerouslySetInnerHTML={{"__html": "pub const ALL: [Self; <a href=\"https://doc.rust-lang.org/1.94.0/std/primitive.array.html\">32</a>]"}} /></pre>
 
 All public schemas in stable output order.
 

@@ -25,6 +25,7 @@ PYTHONPATH="sdk/python/nemo-fabric-runtime/src" lazydocs \
   "nemo_fabric.client" \
   "nemo_fabric.capabilities" \
   "nemo_fabric.check" \
+  "nemo_fabric.cancel" \
   "nemo_fabric.runtime" \
   "nemo_fabric.service" \
   "nemo_fabric.streaming" \
@@ -94,6 +95,11 @@ add_frontmatter \
   "Runtime Health" \
   "Observe bounded server and agent health without changing runtime state." \
   "/reference/api/python-library-reference/check"
+add_frontmatter \
+  "$out/nemo_fabric.cancel.md" \
+  "Cancel an Active Turn" \
+  "Cancel an unfinished Hermes invocation while preserving the runtime and session." \
+  "/reference/api/python-library-reference/cancel"
 add_frontmatter \
   "$out/nemo_fabric.runtime.md" \
   "Runtime" \

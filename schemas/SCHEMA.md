@@ -218,3 +218,5 @@ and the `ResponseLimits` definition. The four positive integer fields are
 SDK-owned budgets, so they do not change `AgentRuntimeConfig` or the southbound
 adapter contract. See the [SDK guide](../docs/sdk/python.mdx#response-and-artifact-limits)
 for counting rules, defaults, and failure behavior.
+
+`sdk/cancel-request` (stored under `sdk/`) and `sdk/cancel-report` describe `Runtime.cancel()`. The report always includes nullable `invocation_id` and `reason_code`; successful target resolution is required for confirmed outcomes. Regenerate these snapshots from the Rust source with `just schemas`.

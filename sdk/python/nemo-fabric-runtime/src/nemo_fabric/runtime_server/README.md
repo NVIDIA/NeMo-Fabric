@@ -140,3 +140,11 @@ For OpenShell, pass `environment=environment` instead of `artifacts` to query th
 The Unix default result root is `~/.cache/nemo-fabric-<effective user ID>` when the user-owned home directory and resolved cache path pass the ownership and ancestry checks. Local host directories use the same protected root, including when an artifact root is configured explicitly. If the home or cache path fails validation, NeMo Fabric resolves temporary-directory symlinks before validating the ancestry and uses `<temp_dir>/nemo-fabric-<effective user ID>-private`, validated for ownership, mode 0700, and symlink safety. Local one-shot lookup remains unavailable until the shutdown outcome is saved; interrupted or failed finalization does not expose an earlier success. Stored results use a 4 MiB default limit; an explicit larger `runtime.response_limits.max_response_bytes` is retained in the private request record and used for saved-result writes and lookup.
 
 Dispatched invocations that end in a host crash, host timeout, or invalid adapter response save a terminal failed result. The original call still raises its error. The saved result uses fixed diagnostic text, records unknown effects, and disables retry. A missing result never authorizes replay.
+
+## Cancel a Selected Invocation
+
+```bash
+fabric-agent-ctl cancel --agent researcher --runtime-id RUNTIME_ID --request-id ORIGINAL_REQUEST_ID --timeout-seconds 3
+```
+
+The bridge calls `Runtime.cancel()` inside the sandbox while the original invoke continues. The response places `CancelReport` in `result`; inspect `result.outcome` for the control outcome. The original invocation keeps its identity and result. A timeout or lost response leaves the outcome uncertain.
