@@ -519,6 +519,7 @@
       ]
     },
     "session_resume": true,
-    "steering": true
+    "steering": true,
+    "cancellation": true
   }
 }

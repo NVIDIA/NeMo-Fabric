@@ -808,6 +808,7 @@
         "adapter_id": "nvidia.fabric.hermes",
         "adapter_kind": "python",
         "capabilities": {
+          "cancellation": true,
           "metadata": {
             "health_checks": [
               "live",
@@ -1333,7 +1334,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "312e9d361f1dc3fdd369d231923b254e160267eb02c7288c0e90ea99df2805f7",
+      "sha256": "406425ab5b19ae9ef31c518ca7ab927037e837f45d521b24a1da45e4249ec46a",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {

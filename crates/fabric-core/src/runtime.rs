@@ -38,6 +38,7 @@ use crate::session::{SESSION_REF_SCHEMA_VERSION, SessionRef, session_error};
 use crate::system_stats::ResourceObservation;
 use crate::system_stats::{CgroupStats, InvocationSystemStats, StatsSession, SystemReader};
 
+pub mod cancel;
 mod openshell;
 mod response_limits;
 mod results;
@@ -10033,6 +10034,53 @@ else:
         }
         stop_runtime(&plan, &runtime).unwrap();
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cancel_targets_the_original_completed_request() {
+        for request_id in [
+            "request-ascii".to_owned(),
+            "界".repeat(400),
+            "界".repeat(1024),
+        ] {
+            let (root, mut plan) = local_host_plan("success");
+            plan.capabilities.cancellation = true;
+            let runtime = start_runtime(&plan).unwrap();
+            let mut request = RunRequest::text("first");
+            request.request_id = request_id;
+            let result = invoke_runtime(&plan, &runtime, request.clone()).unwrap();
+            let report = crate::cancel_runtime(
+                &plan,
+                &runtime,
+                &crate::CancelRequest {
+                    request_id: request.request_id.clone(),
+                    timeout_seconds: 1.0,
+                },
+            )
+            .unwrap();
+            assert_eq!(report.invocation_id, Some(result.invocation_id.clone()));
+            assert_eq!(
+                report.outcome,
+                crate::runtime::cancel::CancelOutcome::AlreadyCompleted
+            );
+            let later = invoke_runtime(&plan, &runtime, RunRequest::text("later")).unwrap();
+            assert_eq!(later.status, RunStatus::Succeeded);
+            assert_ne!(later.invocation_id, result.invocation_id);
+            assert_eq!(
+                invocation_result(
+                    result.artifacts.root.as_ref().unwrap(),
+                    &runtime.agent_name,
+                    &runtime.runtime_id,
+                    &request.request_id
+                )
+                .unwrap()
+                .unwrap()
+                .invocation_id,
+                result.invocation_id
+            );
+            stop_runtime(&plan, &runtime).unwrap();
+            let _ = fs::remove_dir_all(root);
+        }
     }
 
     #[test]

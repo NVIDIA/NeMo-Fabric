@@ -301,6 +301,16 @@ class Runtime:
                         self._absorb(RunResult.from_mapping(native_result))
                     except Exception:
                         pass
+                if (
+                    native_result is not None
+                    and self._runtime.adapter_id == "nvidia.fabric.hermes"
+                    and self._plan.capabilities.cancellation
+                    and self._current_stream is None
+                    and openai_stream_transport is None
+                ):
+                    # The owner has retained the completed result; cancelling a waiter
+                    # does not release a Hermes runtime that supports turn control.
+                    raise
                 stopped = False
 
                 def stop_after_cancel() -> Any:
@@ -917,6 +927,70 @@ class Runtime:
                 stage="steer",
                 code="steer_failed",
             ) from None
+
+    async def cancel(
+        self, *, request_id: str, timeout_seconds: float = 3.0
+    ) -> CancelReport:
+        """Control one invocation while preserving the runtime and session.
+
+        The request ID identifies the original invoke. One deadline covers routing
+        and acknowledgement. A lost reply leaves the control outcome uncertain.
+        """
+        from nemo_fabric.cancel import CancelRequest, CancelReport
+
+        try:
+            request = CancelRequest(
+                request_id=request_id, timeout_seconds=timeout_seconds
+            )
+        except ValueError:
+            raise FabricConfigError("The cancel request is invalid.") from None
+        native = self._client._require_native_module("cancel")
+        try:
+            deadline = time.monotonic() + request.timeout_seconds
+
+            def dispatch() -> str:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return json.dumps(
+                        dict(
+                            agent_name=self._runtime.agent_name,
+                            runtime_id=self.runtime_id,
+                            request_id=request_id,
+                            invocation_id=None,
+                            outcome="unknown",
+                            session_readiness="unknown",
+                            tool_effects="unknown",
+                            reason_code="control_timeout",
+                        )
+                    )
+                bounded = request.model_copy(update={"timeout_seconds": remaining})
+                return native.cancel_runtime(
+                    json.dumps(self._plan.to_mapping()),
+                    json.dumps(self._runtime.to_mapping()),
+                    bounded.model_dump_json(),
+                )
+
+            with ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="fabric-cancel"
+            ) as executor:
+                raw = await _call_blocking(dispatch, executor=executor)
+            report = CancelReport.from_mapping(json.loads(raw))
+            if (report.agent_name, report.runtime_id, report.request_id) != (
+                self._runtime.agent_name,
+                self.runtime_id,
+                request_id,
+            ):
+                raise ValueError("mismatched target")
+            return report
+        except FabricError:
+            raise
+        except Exception:
+            raise FabricRuntimeError(
+                "The cancel operation did not return a valid report.",
+                stage="cancel",
+                code="cancel_failed",
+            ) from None
+
 
     async def stop(self) -> None:
         """Stop the runtime, interrupting an active buffered invocation if needed.

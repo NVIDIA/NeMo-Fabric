@@ -556,10 +556,11 @@ where
     let is_control = matches!(
         &operation,
         ProviderOperation::RuntimeCommand {
-            command: TaskCommand::Steer { .. },
+            command: TaskCommand::Steer { .. } | TaskCommand::Cancel { .. },
             ..
         }
     );
+    let control_stage = if matches!(&operation, ProviderOperation::RuntimeCommand {command:TaskCommand::Cancel {..},..}) {"cancel"} else {"steer"};
     let response_limit = if is_check {
         operation.response_limit_bytes().min(16 * 1024)
     } else {
@@ -732,7 +733,7 @@ where
     let result = if is_control && write_attempted && result.is_err() {
         serde_json::from_value(serde_json::json!({
             "status": "rejected", "error": {
-                "code": "control_unconfirmed", "stage": "steer", "effects": "unknown"
+                "code": "control_unconfirmed", "stage": control_stage, "effects": "unknown"
             }
         }))
         .map_err(|_| {
@@ -766,7 +767,7 @@ where
     };
     if let TaskCommand::Check {
         timeout_seconds, ..
-    } = task_command
+    } | TaskCommand::Cancel { timeout_seconds, .. } = task_command
     {
         let budget = *timeout_seconds;
         return request_check_provider_process(command, operation, budget);
@@ -779,7 +780,7 @@ where
     }
     if let TaskCommand::Steer {
         timeout_seconds, ..
-    } = task_command
+    } | TaskCommand::Cancel { timeout_seconds, .. } = task_command
     {
         return request_check_provider_process(command, operation, *timeout_seconds);
     }
@@ -790,7 +791,7 @@ where
         TaskCommand::Check { .. } | TaskCommand::Status { .. } | TaskCommand::Result { .. } => {
             unreachable!("reads use a separate provider process")
         }
-        TaskCommand::Steer { .. } => unreachable!("controls use a separate provider process"),
+        TaskCommand::Steer { .. } | TaskCommand::Cancel { .. } => unreachable!("controls use a separate provider process"),
         TaskCommand::Start { .. } => (request_id.clone(), true, false),
         TaskCommand::Invoke { runtime_id, .. } => (runtime_id.clone(), false, false),
         TaskCommand::Stop { runtime_id, .. } => (runtime_id.clone(), false, true),

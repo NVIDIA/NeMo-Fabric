@@ -140,7 +140,7 @@ async def serve_health(
                 decoded = json.loads(payload, object_pairs_hook=_unique)
                 if (
                     isinstance(decoded, dict)
-                    and decoded.get("operation") == "steer"
+                    and decoded.get("operation") in {"steer", "cancel"}
                     and control is not None
                 ):
                     required = {
@@ -149,8 +149,11 @@ async def serve_health(
                         "invocation_id",
                         "timeout_seconds",
                         "deadline_millis",
-                        "message",
                     }
+                    if decoded["operation"] == "cancel":
+                        required.add("request_id")
+                    if decoded["operation"] == "steer":
+                        required.add("message")
                     timeout = decoded.get("timeout_seconds")
                     expiry = decoded.get("deadline_millis")
                     now = int(time.time() * 1000)
@@ -162,7 +165,7 @@ async def serve_health(
                             or not decoded[key].strip()
                             or len(decoded[key]) > 1024
                             or "\0" in decoded[key]
-                            for key in ("runtime_id", "invocation_id")
+                            for key in (("runtime_id", "invocation_id", "request_id") if decoded["operation"] == "cancel" else ("runtime_id", "invocation_id"))
                         )
                         or type(timeout) not in (int, float)
                         or not math.isfinite(timeout)
@@ -170,9 +173,11 @@ async def serve_health(
                         or type(expiry) is not int
                         or not now < expiry <= now + 300_000
                         or nonce in control_nonces
-                        or not isinstance(decoded.get("message"), str)
-                        or not decoded["message"].strip()
-                        or len(decoded["message"]) > 2048
+                        or decoded["operation"] == "steer" and (
+                            not isinstance(decoded.get("message"), str)
+                            or not decoded["message"].strip()
+                            or len(decoded["message"]) > 2048
+                        )
                     ):
                         return
                     for previous, expires in tuple(control_nonces.items()):
@@ -189,6 +194,8 @@ async def serve_health(
                     )
                     if active_controls >= _MAX_CONTROL_REQUESTS:
                         result = {"outcome": "rejected", "reason_code": "control_busy"}
+                        if decoded["operation"] == "cancel":
+                            result.update(session_readiness="unknown", tool_effects="unknown")
                     else:
                         active_controls += 1
                         try:

@@ -1,0 +1,71 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Typed request and report for controlling one original invocation."""
+
+from typing import Literal, Self
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+class CancelRequest(BaseModel):
+    """Select the original request and bound the control operation's wait."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, strict=True, allow_inf_nan=False
+    )
+    request_id: str = Field(min_length=1, max_length=1024)
+    timeout_seconds: float = Field(default=3.0, gt=0, le=300)
+
+    @field_validator("request_id")
+    @classmethod
+    def _valid_id(cls, value):
+        if not value.strip() or "\0" in value:
+            raise ValueError("invalid request identifier")
+        return value
+
+    @field_validator("timeout_seconds", mode="before")
+    @classmethod
+    def _valid_timeout(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("invalid timeout")
+        return value
+
+
+class CancelReport(BaseModel):
+    """Cancellation evidence for the selected invocation and its session."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    agent_name: str = Field(min_length=1)
+    runtime_id: str = Field(min_length=1)
+    request_id: str = Field(min_length=1)
+    invocation_id: str | None = Field(min_length=1)
+    outcome: Literal[
+        "cancelled",
+        "pending",
+        "already_completed",
+        "rejected",
+        "unsupported",
+        "failed",
+        "unknown",
+    ]
+    reason_code: str | None = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    session_readiness: Literal["ready", "blocked", "unknown"]
+    tool_effects: Literal["none_outstanding", "ongoing", "unknown"]
+
+    @model_validator(mode="after")
+    def _resolved_target(self) -> Self:
+        if (
+            self.outcome in ("cancelled", "pending", "already_completed")
+            and self.invocation_id is None
+        ):
+            raise ValueError("the reported outcome requires an invocation identifier")
+        return self
+
+    @classmethod
+    def from_mapping(cls, value):
+        """Validate a report returned by the owning runtime."""
+        return cls.model_validate(value)
+
+    def to_mapping(self):
+        """Return a detached JSON-compatible report."""
+        return self.model_dump(mode="json")

@@ -32,6 +32,10 @@ pub enum SchemaName {
     SteerRequest,
     /// Report for one steer operation.
     SteerReport,
+    /// Request to cancel an active invocation.
+    CancelRequest,
+    /// Report for one cancel operation.
+    CancelReport,
     /// Public health request.
     CheckRequest,
     /// Public health report.
@@ -92,9 +96,11 @@ pub enum SchemaName {
 
 impl SchemaName {
     /// All public schemas in stable output order.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 34] = [
         Self::SteerRequest,
         Self::SteerReport,
+        Self::CancelRequest,
+        Self::CancelReport,
         Self::SessionRef,
         Self::ExecutionEvidence,
         Self::CheckRequest,
@@ -132,6 +138,8 @@ impl SchemaName {
         match self {
             Self::SteerRequest => "steer-request",
             Self::SteerReport => "steer-report",
+            Self::CancelRequest => "cancel-request",
+            Self::CancelReport => "cancel-report",
             Self::SessionRef => "session-ref",
             Self::ExecutionEvidence => "execution-evidence",
             Self::CheckRequest => "check-request",
@@ -199,6 +207,8 @@ impl SchemaName {
             "check-report" | "check_report" => Ok(Self::CheckReport),
             "steer-request" => Ok(Self::SteerRequest),
             "steer-report" => Ok(Self::SteerReport),
+            "cancel-request" => Ok(Self::CancelRequest),
+            "cancel-report" => Ok(Self::CancelReport),
             "adapter-check-request" | "adapter_check_request" => Ok(Self::AdapterCheckRequest),
             "adapter-check-result" | "adapter_check_result" => Ok(Self::AdapterCheckResult),
             "agent" => Ok(Self::Agent),
@@ -247,6 +257,17 @@ pub fn generate_schema(schema: SchemaName) -> Result<Value> {
     match schema {
         SchemaName::SteerRequest => to_value(schema_for!(crate::SteerRequest)),
         SchemaName::SteerReport => to_value(schema_for!(crate::SteerReport)),
+        SchemaName::CancelRequest => to_value(schema_for!(crate::CancelRequest)),
+        SchemaName::CancelReport => {
+            let mut schema = to_value(schema_for!(crate::CancelReport))?;
+            let required = schema["required"]
+                .as_array_mut()
+                .expect("required report fields");
+            required.push(serde_json::json!("invocation_id"));
+            required.push(serde_json::json!("reason_code"));
+            schema["allOf"] = serde_json::json!([{"if":{"properties":{"outcome":{"enum":["cancelled", "pending", "already_completed"]}}},"then":{"properties":{"invocation_id":{"type":"string","minLength":1}}}}]);
+            Ok(schema)
+        }
         SchemaName::SessionRef => to_value(schema_for!(crate::SessionRef)),
         SchemaName::ExecutionEvidence => {
             to_value(schema_for!(crate::provenance::ExecutionEvidence))

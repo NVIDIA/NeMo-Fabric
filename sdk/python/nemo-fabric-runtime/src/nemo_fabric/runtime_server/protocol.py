@@ -19,7 +19,7 @@ CONTROL_REQUEST_LIMIT = REQUEST_LIMIT + 16 * 1024
 
 
 def request_transport_limit(operation: str | None) -> int:
-    return CONTROL_REQUEST_LIMIT if operation == "steer" else REQUEST_LIMIT
+    return CONTROL_REQUEST_LIMIT if operation in {"steer", "cancel"} else REQUEST_LIMIT
 
 
 RESPONSE_LIMIT = 4 * 1024 * 1024
@@ -34,7 +34,7 @@ CALL_SECONDS = 320.0
 READ_SECONDS = 10.0
 SHUTDOWN_SECONDS = 4.0
 SOCKET_PATH = "/sandbox/fabric.sock"
-OPERATIONS = ("start", "invoke", "stop", "serve", "check", "status", "result", "steer")
+OPERATIONS = ("start", "invoke", "stop", "serve", "check", "status", "result", "steer", "cancel")
 # A cause is an SDK or adapter error code, never its message or other values.
 CAUSE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 CAUSE_SUFFIX = re.compile(rf" Cause: ({CAUSE.pattern})\.\Z")
@@ -63,6 +63,7 @@ MESSAGES = {
     "start_uncertain": "A previous runtime start has an uncertain outcome; replace the sandbox before starting another.",
     "runtime_id_conflict": "Fabric returned a runtime ID that is already in use.",
     "runtime_limit_reached": "The client runtime limit has been reached; stop an owned runtime before starting another.",
+    "cancel_failed": "Fabric could not establish the cancel outcome.",
     "steer_failed": "Fabric could not establish the steer outcome.",
     "status_failed": "Fabric could not read the recorded runtime status.",
     "stop_failed": "Fabric could not complete the stop operation.",
@@ -185,9 +186,9 @@ def validate_request(request: Any) -> str:
     ):
         raise ProtocolError("interface_unsupported", unsupported=True)
     required = {"interface_version", "operation"}
-    if operation in ("start", "invoke", "stop", "status", "result", "steer"):
+    if operation in ("start", "invoke", "stop", "status", "result", "steer", "cancel"):
         required.add("agent")
-    if operation in ("invoke", "stop", "status", "result", "steer"):
+    if operation in ("invoke", "stop", "status", "result", "steer", "cancel"):
         required.add("runtime_id")
     if operation == "start":
         required.add("config")
@@ -196,11 +197,26 @@ def validate_request(request: Any) -> str:
         if len(payload_fields) != 1:
             raise ProtocolError()
         required.update(payload_fields)
-    if operation in ("result", "steer"):
+    if operation in ("result", "steer", "cancel"):
         required.add("request_id")
     allowed = required.copy()
     if operation == "start":
         allowed.add("session_ref")
+    if operation == "cancel":
+        allowed.add("timeout_seconds")
+
+        from nemo_fabric.cancel import CancelRequest
+
+        try:
+            CancelRequest.model_validate(
+                {
+                    key: request[key]
+                    for key in ("request_id", "timeout_seconds")
+                    if key in request
+                }
+            )
+        except ValueError:
+            raise ProtocolError() from None
     if operation == "steer":
         allowed.add("timeout_seconds")
         allowed.add("deadline_monotonic")
@@ -364,6 +380,7 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
                 "status",
                 "result",
                 "steer",
+                "cancel",
                 "transport",
             )
             or error["effects"] not in ("none", "applied", "unknown")
@@ -403,6 +420,10 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
     try:
         if operation == "check":
             validate_check_response(response)
+        elif operation == "cancel":
+            from nemo_fabric.cancel import CancelReport
+
+            response["result"] = CancelReport.from_mapping(result).to_mapping()
         elif operation == "steer":
             from nemo_fabric.steer import SteerReport
 

@@ -487,6 +487,7 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
                     | "check"
                     | "status"
                     | "steer"
+                    | "cancel"
                     | "transport"
             )
             || !valid_diagnostic_code(&error.code)
@@ -548,7 +549,7 @@ fn decode_sdk_command_response(
             "task command output was not one SDK response envelope",
         ));
     }
-    if matches!(operation, "status" | "result" | "steer") {
+    if matches!(operation, "status" | "result" | "steer" | "cancel") {
         strict_json::validate(stdout).map_err(|_| {
             ProviderError::contract("invalid_response", "status command returned invalid JSON")
         })?;
@@ -687,6 +688,7 @@ fn decode_sdk_command_response(
                 | "status"
                 | "result"
                 | "steer"
+                | "cancel"
                 | "transport"
         )
         || !matches!(effects, "none" | "applied" | "unknown")
@@ -1717,6 +1719,12 @@ enum TaskCommand {
         runtime_id: String,
         request: Value,
     },
+    Cancel {
+        agent: String,
+        runtime_id: String,
+        request_id: String,
+        timeout_seconds: f64,
+    },
     Steer {
         agent: String,
         runtime_id: String,
@@ -1743,7 +1751,7 @@ impl TaskCommand {
         match self {
             Self::Steer {
                 timeout_seconds, ..
-            } => Some(*timeout_seconds),
+            } | Self::Cancel { timeout_seconds, .. } => Some(*timeout_seconds),
             Self::Check {
                 timeout_seconds, ..
             } => Some(*timeout_seconds),
@@ -1755,6 +1763,37 @@ impl TaskCommand {
         let mut arguments = vec!["fabric-agent-ctl".to_string()];
         let mut bundled_start = false;
         let (operation, agent, runtime_id, payload) = match self {
+            Self::Cancel {
+                agent,
+                runtime_id,
+                request_id,
+                timeout_seconds,
+            } => {
+                if [agent.as_str(), runtime_id.as_str(), request_id.as_str()]
+                    .iter()
+                    .any(|v| v.trim().is_empty() || v.contains('\0'))
+                    || !timeout_seconds.is_finite()
+                    || !(0.0 < timeout_seconds && timeout_seconds <= 300.0)
+                {
+                    return Err(ProviderError::contract(
+                        "invalid_runtime_command",
+                        "invalid invocation control",
+                    ));
+                }
+                arguments.extend([
+                    "cancel".into(),
+                    "--agent".into(),
+                    agent,
+                    "--runtime-id".into(),
+                    runtime_id,
+                    "--request-id".into(),
+                    request_id,
+                    "--timeout-seconds".into(),
+                    timeout_seconds.to_string(),
+                ]);
+
+                return Ok(("cancel", arguments, None));
+            }
             Self::Steer {
                 agent,
                 runtime_id,
@@ -4693,6 +4732,25 @@ mod steer_command_tests {
         );
         let report = json!({"outcome":"accepted"});
         let wire = json!({"operation":"steer","status":"succeeded","changed":null,"result":report,"error":null});
+        assert_eq!(
+            decode_sdk_command_response(operation, 0, wire.to_string().as_bytes()).unwrap()["value"],
+            report
+        );
+    }
+}
+
+#[cfg(test)]
+mod cancel_command_tests {
+    use super::*;
+    #[test]
+    fn forwards_exact_invocation_control() {
+        let command: TaskCommand=serde_json::from_value(json!({"operation":"cancel", "agent":"demo", "runtime_id":"r", "request_id":"q", "timeout_seconds":1.0})).unwrap();
+        let (operation, args, payload) = command.arguments().unwrap();
+        assert_eq!(operation, "cancel");
+        assert!(args.windows(2).any(|pair| pair == ["--request-id", "q"]));
+        assert!(payload.is_none());
+        let report = json!({"outcome":"cancelled"});
+        let wire = json!({"operation":"cancel","status":"succeeded","changed":null,"result":report,"error":null});
         assert_eq!(
             decode_sdk_command_response(operation, 0, wire.to_string().as_bytes()).unwrap()["value"],
             report

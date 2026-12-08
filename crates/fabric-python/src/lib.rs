@@ -281,6 +281,26 @@ fn release_environment(py: Python<'_>, environment_json: String) -> PyResult<()>
         .map_err(to_py_error)
 }
 
+/// Control one selected invocation.
+#[pyfunction]
+fn cancel_runtime(
+    py: Python<'_>,
+    plan_json: String,
+    runtime_json: String,
+    request_json: String,
+) -> PyResult<String> {
+    let plan: nemo_fabric_core::RunPlan = serde_json::from_str(&plan_json)
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("Invalid plan"))?;
+    let runtime: nemo_fabric_core::RuntimeHandle = serde_json::from_str(&runtime_json)
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("Invalid runtime"))?;
+    let request: nemo_fabric_core::CancelRequest = serde_json::from_str(&request_json)
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("Invalid control request"))?;
+    to_json(
+        &py.detach(|| nemo_fabric_core::cancel_runtime(&plan, &runtime, &request))
+            .map_err(to_py_error)?,
+    )
+}
+
 /// Control one invocation over the adapter side channel.
 #[pyfunction]
 #[pyo3(signature = (plan_json, runtime_json, request_json, deadline_millis=None))]
@@ -592,6 +612,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(attach_service, m)?)?;
     m.add_function(wrap_pyfunction!(start_runtime_with_service, m)?)?;
     m.add_function(wrap_pyfunction!(release_service, m)?)?;
+    m.add_function(wrap_pyfunction!(cancel_runtime, m)?)?;
     m.add_function(wrap_pyfunction!(steer_runtime, m)?)?;
     m.add_function(wrap_pyfunction!(invoke_runtime, m)?)?;
     m.add_function(wrap_pyfunction!(invoke_openai_stream, m)?)?;

@@ -4489,3 +4489,104 @@ async def test_unused_steering_snapshot_expires_without_confirmation(
     async with asyncio.timeout(3):
         while observation.previous_uids is not None:
             await asyncio.sleep(0.01)
+
+
+async def test_cancel_closes_native_admission_before_result_finalization(
+    started_hermes_runtime, monkeypatch
+):
+    runtime, turn = started_hermes_runtime
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+    entered, release = threading.Event(), threading.Event()
+
+    def finalize(_session_id):
+        entered.set()
+        assert release.wait(5)
+
+    runtime._relay_plugin_config = {"enabled": True}
+    monkeypatch.setattr(adapter.telemetry, "finalize_hermes_relay_session", finalize)
+    runtime._agent.hard_interrupt = MagicMock(return_value=True)
+    turn.return_value = ({"completed": True, "messages": []}, "")
+    invocation = asyncio.create_task(
+        runtime.invoke(AgentRunRequest(input="Monday"), context)
+    )
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert await runtime.cancel(context) is False
+        runtime._agent.hard_interrupt.assert_not_called()
+    finally:
+        release.set()
+        await invocation
+    runtime._agent.clear_interrupt.assert_called_once_with(hard_cancel=True)
+
+
+
+async def test_cancel_native_interrupt_keeps_host_loop_responsive(
+    started_hermes_runtime,
+):
+    runtime, turn = started_hermes_runtime
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+    entered, release, invoking, finish = [threading.Event() for _ in range(4)]
+
+    def native_turn(**kwargs):
+        invoking.set()
+        assert finish.wait(5)
+        return {"interrupted": True, "completed": False}, ""
+
+    def interrupt():
+        entered.set()
+        assert release.wait(0.5)
+
+    turn.side_effect = native_turn
+    runtime._agent.hard_interrupt = MagicMock(side_effect=interrupt)
+    task = asyncio.create_task(runtime.invoke(AgentRunRequest(input="Monday"), context))
+    control = None
+    try:
+        assert await asyncio.to_thread(invoking.wait, 2)
+        control = asyncio.create_task(runtime.cancel(context))
+        while not entered.is_set():
+            await asyncio.sleep(0.001)
+        assert not control.done(), "native interruption must run outside the event loop"
+    finally:
+        release.set()
+        if control is not None:
+            await control
+        finish.set()
+        await task
+
+
+
+async def test_cancel_expired_gate_wait_cannot_dispatch_later(
+    started_hermes_runtime, monkeypatch
+):
+    runtime, turn = started_hermes_runtime
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+    runtime._control_invocation_id = context.invocation_id
+    entered, finished = threading.Event(), threading.Event()
+    original = asyncio.to_thread
+
+    async def tracked_dispatch(func):
+        def tracked():
+            entered.set()
+            try:
+                return func()
+            finally:
+                finished.set()
+
+        return await original(tracked)
+
+    monkeypatch.setattr(adapter.asyncio, "to_thread", tracked_dispatch)
+    runtime._turn_control_lock.acquire()
+    task = asyncio.create_task(runtime.cancel(context))
+    try:
+        async with asyncio.timeout(2):
+            while not entered.is_set():
+                await asyncio.sleep(0.001)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        runtime._turn_control_lock.release()
+    async with asyncio.timeout(2):
+        while not finished.is_set():
+            await asyncio.sleep(0.001)
+    runtime._agent.hard_interrupt.assert_not_called()

@@ -1,0 +1,167 @@
+{
+  "$defs": {
+    "CancelOutcome": {
+      "description": "Evidence obtained from a cancellation attempt.",
+      "oneOf": [
+        {
+          "const": "cancelled",
+          "description": "The original native turn returned interrupted and incomplete.",
+          "type": "string"
+        },
+        {
+          "const": "pending",
+          "description": "Hermes accepted cancellation; the original result is still pending.",
+          "type": "string"
+        },
+        {
+          "const": "already_completed",
+          "description": "The original invocation completed before cancellation.",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "The target is inactive or the request cannot be admitted.",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "The selected adapter does not expose turn cancellation.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The owning runtime confirmed that cancellation failed.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "The available evidence cannot confirm the outcome.",
+          "type": "string"
+        }
+      ]
+    },
+    "SessionReadiness": {
+      "description": "Readiness of the native session after the control attempt.",
+      "oneOf": [
+        {
+          "const": "ready",
+          "description": "The adapter observed that the session can accept a follow-up.",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "The session must finish work or recover before a follow-up.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "Session readiness has not been established.",
+          "type": "string"
+        }
+      ]
+    },
+    "ToolEffects": {
+      "description": "Evidence about external tool effects after cancellation.",
+      "oneOf": [
+        {
+          "const": "none_outstanding",
+          "description": "The adapter confirmed that no tool effects remain outstanding.",
+          "type": "string"
+        },
+        {
+          "const": "ongoing",
+          "description": "Tool work is known to remain in progress.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "The adapter cannot establish whether tool effects remain.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "cancelled",
+              "pending",
+              "already_completed"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "invocation_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "description": "Evidence for the selected invocation, independent of its original RunResult.",
+  "properties": {
+    "agent_name": {
+      "description": "Exact owning agent name.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "invocation_id": {
+      "description": "Resolved invocation identifier, or null for an unresolved target.",
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "outcome": {
+      "$ref": "#/$defs/CancelOutcome",
+      "description": "Evidence obtained from this control attempt."
+    },
+    "reason_code": {
+      "description": "Bounded diagnostic identifier without native error text.",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "request_id": {
+      "description": "Original consumer request identifier within this runtime.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "runtime_id": {
+      "description": "Selected runtime lifecycle identifier.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "session_readiness": {
+      "$ref": "#/$defs/SessionReadiness",
+      "description": "Whether the interrupted session can accept a follow-up."
+    },
+    "tool_effects": {
+      "$ref": "#/$defs/ToolEffects",
+      "description": "Whether unfinished external tool work is known to remain."
+    }
+  },
+  "required": [
+    "agent_name",
+    "runtime_id",
+    "request_id",
+    "outcome",
+    "session_readiness",
+    "tool_effects",
+    "invocation_id",
+    "reason_code"
+  ],
+  "title": "CancelReport",
+  "type": "object"
+}

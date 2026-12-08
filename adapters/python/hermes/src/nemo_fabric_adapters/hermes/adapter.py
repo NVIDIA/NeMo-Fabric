@@ -658,6 +658,9 @@ class HermesRuntime:
             self._conversation_history = messages
         unavailable_mcp_servers = await self._refresh_unavailable_mcp_servers()
         reported_error = result.get("error")
+        cancelled = bool(result.get("interrupted")) and not bool(
+            result.get("completed")
+        )
         failed = (
             bool(result.get("failed"))
             or bool(result.get("partial"))
@@ -679,6 +682,7 @@ class HermesRuntime:
             "base_url": model_config.base_url,
             "response": result.get("response") or result.get("final_response"),
             "completed": bool(result.get("completed")),
+            "interrupted": bool(result.get("interrupted")),
             "api_calls": result.get("api_calls"),
             "messages": messages,
             "message_count": len(messages),
@@ -705,7 +709,7 @@ class HermesRuntime:
             output["mcp"] = mcp
         output.update(self._skills_output())
         error = None
-        if failed:
+        if failed and not cancelled:
             if isinstance(reported_error, dict):
                 metadata = reported_error.get("metadata")
                 provider = (
@@ -731,7 +735,11 @@ class HermesRuntime:
             session_id=self._native_session.session_id
             if self._native_session
             else None,
-            status=AgentRunStatus.FAILED if failed else AgentRunStatus.SUCCEEDED,
+            status=AgentRunStatus.CANCELLED
+            if cancelled
+            else AgentRunStatus.FAILED
+            if failed
+            else AgentRunStatus.SUCCEEDED,
             output=output,
             error=error,
         )
@@ -1108,6 +1116,41 @@ class HermesRuntime:
             if selected is not None:
                 # Observers hold an immutable local copy while reading the snapshot.
                 selected.previous_uids = None
+
+    async def cancel_readiness(self) -> str:
+        """Observe whether the interrupted native session can accept a follow-up."""
+        if self._native_session and self._native_session.recovery_required:
+            return "blocked"
+        observation = await self.check("ready")
+        return {"passed": "ready", "failed": "blocked"}.get(
+            observation["outcome"], "unknown"
+        )
+
+
+    async def cancel(self, context: RuntimeContext) -> bool:
+        """Signal Hermes while the lifecycle host holds the original invocation identity."""
+
+        abandoned = threading.Event()
+
+        def dispatch() -> bool:
+            with self._turn_control_lock:
+                if (
+                    abandoned.is_set()
+                    or self._agent is None
+                    or self._runtime_id != context.runtime_id
+                    or self._control_invocation_id != context.invocation_id
+                ):
+                    return False
+                self._agent.hard_interrupt()
+                return True
+
+        try:
+            return await asyncio.to_thread(dispatch)
+        except asyncio.CancelledError:
+            # A timed-out coroutine cannot remove a thread already waiting at the gate.
+            abandoned.set()
+            raise
+
 
     async def check(self, level: str) -> dict[str, Any]:
         """Observe SDK health when enabled, otherwise the native backends."""
