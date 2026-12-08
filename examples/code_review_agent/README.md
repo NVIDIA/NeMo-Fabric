@@ -473,8 +473,7 @@ egress to its DNS hostname, and provide its credential through
 `OPENAI_API_KEY`. OpenShell 0.1.2 rejects IP-literal endpoints for
 policy-controlled TCP; for a private service, use a hostname that resolves to
 the service from the sandbox and scope the profile's `allowed_ips` to its
-address (for example, `10.0.0.10/32`). A local inference URL that uses an IP
-literal cannot be used directly through this OpenShell policy path.
+address (for example, `10.0.0.10/32`). The Freehand unauthenticated example below uses a REST policy, which also supports an explicit IP endpoint.
 
 The [custom LangGraph example](../langgraph_custom_agent/README.md#run-the-custom-agent-in-openshell) uses the same SDK and launcher with an application-owned agent and dedicated adapter.
 
@@ -494,7 +493,7 @@ Install `nemo-fabric[freehand]`, export `NVIDIA_API_KEY`, and run the buffered v
 python -m examples.code_review_agent --variant freehand
 ```
 
-This variant appends review instructions, loads the explicit code-review skill, allows native bash, and sets temperature, top-p, output-token and retry limits. Use `--model`, `--base-url`, and `--api-key-env` for a self-hosted endpoint. MCP can be composed through the Python configuration; native interfaces, Relay, and streaming remain deferred. Refer to the [Freehand adapter guide](../../adapters/python/freehand/README.md) for lifecycle limits.
+This variant appends review instructions, loads the explicit code-review skill, allows native bash, and sets temperature, top-p, output-token and retry limits. Use `--model`, `--base-url`, and `--api-key-env` for an authenticated self-hosted endpoint, or `--model-auth none` for an unauthenticated service without a dummy key. MCP can be composed through the Python configuration; native interfaces, Relay, and streaming remain deferred. Refer to the [Freehand adapter guide](../../adapters/python/freehand/README.md) for lifecycle limits.
 
 ### Run Freehand in OpenShell
 
@@ -513,3 +512,13 @@ The model address must be reachable from the sandbox. Unauthenticated mode needs
 For authenticated access, set `OPENSHELL_CODE_REVIEW_AUTH=api_key` and use the provider profile setup described above. The default profile uses `NVIDIA_API_KEY`; a custom `OPENSHELL_MODEL_PROVIDER_PROFILE` uses `OPENAI_API_KEY`. Credentials are supplied through OpenShell's provider mechanism rather than copied from the host's Freehand home.
 
 Both ownership modes run two review turns through `fabric-agent-ctl`, preserving the native session between calls. `OPENSHELL_EXAMPLE_MODE` selects one mode or both. Reports and declared native evidence are saved under `.tmp/code-review-freehand/`; the task uses native command/retry defaults and an explicit 900-second invocation deadline. Fabric-owned release deletes its sandbox; caller-owned release detaches, and the launcher subsequently cleans up the sandbox it created. Freehand Relay and Fabric event streaming remain deferred.
+
+
+After building the Freehand example image, the opt-in native qualification checks MCP transports, policy enforcement, warm context, separate runtimes, busy-stop behavior and total deadlines:
+
+```bash
+OPENSHELL_EXAMPLE_MODE=fabric_owned \
+  bash examples/openshell/run-demo.sh tests/e2e/openshell-freehand-workload.sh
+```
+
+Use the same model environment variables and a host environment with pytest installed. This fixture uses only nonsecret MCP header markers. It saves native evidence and a qualification report; the ordinary code-review example remains separate from these diagnostics.

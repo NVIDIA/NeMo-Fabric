@@ -86,6 +86,11 @@ async def main() -> None:
     )
     parser.add_argument("--base-url", help="Override the default model endpoint URL.")
     parser.add_argument(
+        "--model-auth",
+        choices=("api_key", "none"),
+        help="Select explicit Freehand model authentication.",
+    )
+    parser.add_argument(
         "--stats",
         choices=("off", "before-after", "sampled"),
         help="Disable invocation stats, collect readings before and after the invocation, or enable periodic sampling. Defaults to the variant's configuration.",
@@ -185,6 +190,10 @@ async def main() -> None:
     )
     parser.add_argument("--input", default="Review the workspace changes.")
     args = parser.parse_args()
+    if args.model_auth is not None and args.variant != "freehand":
+        parser.error("--model-auth requires --variant freehand")
+    if args.model_auth == "none" and args.api_key_env is not None:
+        parser.error("--model-auth none cannot be combined with --api-key-env")
     if args.stream and not args.relay:
         parser.error("--stream requires --relay")
     if args.stream and args.plan:
@@ -296,6 +305,10 @@ async def main() -> None:
         config.models["default"].base_url = args.base_url
     if args.api_key_env is not None:
         config.models["default"].api_key_env = args.api_key_env
+    if args.model_auth is not None:
+        config.models["default"].settings["auth"] = args.model_auth
+        if args.model_auth == "none":
+            config.models["default"].api_key_env = None
     if args.allow_insecure_http_model_endpoint:
         config.harness.settings["allow_insecure_http_model_endpoint"] = True
     if args.skill_path is not None:

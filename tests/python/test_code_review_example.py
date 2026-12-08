@@ -1128,3 +1128,58 @@ def test_strands_variant_projects_read_only_harness_tools():
     assert agent_config["instructions"]["system"]["mode"] == "append"
     assert agent_config.get("tools") is None
     assert agent_config.get("skills") is None
+
+
+def test_freehand_cli_no_auth_is_explicit_in_execution_plan():
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "examples.code_review_agent",
+            "--variant",
+            "freehand",
+            "--model",
+            "fixture-model",
+            "--base-url",
+            "http://model.example:8000/v1",
+            "--model-auth",
+            "none",
+            "--plan",
+        ],
+        cwd=BASE_DIR.parents[1],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr
+    model = json.loads(completed.stdout)["agent_config"]["models"]["default"]
+    assert model["settings"] == {"auth": "none"}
+    assert model.get("api_key_env") is None
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--variant", "hermes", "--model-auth", "none"],
+        [
+            "--variant",
+            "freehand",
+            "--model-auth",
+            "none",
+            "--api-key-env",
+            "MODEL_API_KEY",
+        ],
+    ],
+)
+def test_model_auth_cli_rejects_unrelated_harnesses_and_conflicting_credentials(
+    options,
+):
+    completed = subprocess.run(
+        [sys.executable, "-m", "examples.code_review_agent", *options, "--plan"],
+        cwd=BASE_DIR.parents[1],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 2
+    assert "error:" in completed.stderr
