@@ -262,7 +262,20 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8
 
+      - name: Set up Node.js for Hermes's frontends
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6
+        with:
+          node-version-file: external/hermes-agent/.nvmrc
+          cache: npm
+          cache-dependency-path: external/hermes-agent/package-lock.json
+
+      - name: Build Hermes's terminal renderer and dashboard
+        run: just --set hermes_commit '${{ matrix.hermes.commit }}' build-hermes-frontends
+
       - name: Test ordinary Hermes adapter behavior
+        env:
+          # Fail, rather than skip, the real browser chat and terminal tests.
+          FABRIC_HERMES_REQUIRE_FRONTENDS: '1'
         run: just --set hermes_commit '${{ matrix.hermes.commit }}' test-hermes
 
   opencode-e2e:
