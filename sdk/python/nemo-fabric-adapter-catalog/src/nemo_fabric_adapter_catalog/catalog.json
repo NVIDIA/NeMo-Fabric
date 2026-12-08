@@ -1249,6 +1249,9 @@
                     "string",
                     "null"
                   ]
+                },
+                "stream": {
+                  "type": "boolean"
                 }
               },
               "type": "object"
@@ -1328,7 +1331,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "7ecaca8ab066e16fb5dd7ee9e3bab22b35886d621d702c8a65c1026477077a18",
+      "sha256": "5743888fc421811f28589b017b77c32620aade58cb0016518c70bfb2b946d047",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {

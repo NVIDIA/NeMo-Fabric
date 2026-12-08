@@ -30,6 +30,7 @@ def model_settings(model):
         "service_tier",
         "context_window",
         "request_extra",
+        "stream",
     }:
         raise LifecycleError(
             "freehand_unsupported_model_config", "Unsupported Freehand model setting"
@@ -69,6 +70,10 @@ def model_settings(model):
         raise LifecycleError(
             "freehand_invalid_model_setting",
             "context_window must be a positive integer or null",
+        )
+    if "stream" in settings and type(settings["stream"]) is not bool:
+        raise LifecycleError(
+            "freehand_invalid_model_setting", "stream must be a boolean"
         )
     extra = settings.get("request_extra")
     if "request_extra" in settings:

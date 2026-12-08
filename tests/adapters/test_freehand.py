@@ -273,6 +273,22 @@ async def test_context_window_is_native_metadata_without_enabling_compaction(pay
         await runtime.stop()
 
 
+@pytest.mark.parametrize("stream", [None, True, False])
+async def test_native_provider_streaming_is_separate_from_fabric_streaming(
+    payload, stream
+):
+    if stream is not None:
+        payload["config"].models["default"].settings = {"stream": stream}
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        assert runtime._agent.provider.body(runtime._agent, False)["stream"] is (
+            True if stream is None else stream
+        )
+    finally:
+        await runtime.stop()
+
+
 @pytest.mark.parametrize(
     "extra", [None, {"chat_template_kwargs": {"enable_thinking": False}}]
 )

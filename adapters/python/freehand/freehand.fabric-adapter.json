@@ -115,6 +115,9 @@
               ],
               "type": "object"
             }
+          },
+          "stream": {
+            "type": "boolean"
           }
         }
       },
