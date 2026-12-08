@@ -133,7 +133,26 @@ jobs:
           npm run build --prefix adapters/typescript --workspace nemo-fabric-adapters-pi
           npm run build --prefix adapters/typescript --workspace nemo-fabric-adapters-kiro
 
+      - name: Select Python API reference source
+        id: api-docs-source
+        run: |
+          set -euo pipefail
+          commit=$(uv run --no-sync python scripts/docs/python_api_source.py --commit)
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pending API documentation dependency
+        if: steps.api-docs-source.outputs.commit != ''
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          repository: NVIDIA/NeMo-Fabric
+          ref: ${{ steps.api-docs-source.outputs.commit }}
+          persist-credentials: false
+          path: .ci-docs-sdk
+          sparse-checkout: sdk/python/nemo-fabric-runtime/src
+
       - name: Run pytest
+        env:
+          NEMO_FABRIC_DOCS_SOURCE_ROOT: ${{ github.workspace }}/.ci-docs-sdk
         run: |
           set -euo pipefail
           just --set no_uv true test-python
@@ -227,7 +246,26 @@ jobs:
       - name: Install Relay CLI ${{ env.RELAY_CLI_VERSION }}
         run: uv pip install --python .venv/bin/python "nemo-relay-cli-bin==${RELAY_CLI_VERSION}"
 
+      - name: Select Python API reference source
+        id: api-docs-source
+        run: |
+          set -euo pipefail
+          commit=$(uv run --no-sync python scripts/docs/python_api_source.py --commit)
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pending API documentation dependency
+        if: steps.api-docs-source.outputs.commit != ''
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          repository: NVIDIA/NeMo-Fabric
+          ref: ${{ steps.api-docs-source.outputs.commit }}
+          persist-credentials: false
+          path: .ci-docs-sdk
+          sparse-checkout: sdk/python/nemo-fabric-runtime/src
+
       - name: Run pytest
+        env:
+          NEMO_FABRIC_DOCS_SOURCE_ROOT: ${{ github.workspace }}/.ci-docs-sdk
         run: |
           set -euo pipefail
           just --set no_uv true test-python
