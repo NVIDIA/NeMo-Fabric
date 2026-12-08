@@ -53,6 +53,9 @@ include = ["nemo_fabric_adapters.hermes*"]
 [tool.setuptools.data-files]
 "share/nemo-fabric/adapters/hermes" = ["hermes.fabric-adapter.json"]
 
+[tool.setuptools.package-data]
+"nemo_fabric_adapters.hermes.runtime_support" = ["plugin.yaml"]
+
 [tool.uv.sources]
 nemo-fabric-adapter-contract = { path = "../../../adapter-contract/python", editable = true }
 nemo-fabric-adapters-common = { path = "../common", editable = true }

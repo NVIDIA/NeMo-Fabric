@@ -1,0 +1,321 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Prepare Fabric's packages before Hermes boot; observe committed plugin changes."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import importlib.metadata
+import importlib.resources
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+from typing import Any
+
+from nemo_fabric_adapters.common.lifecycle import LifecycleError
+from nemo_fabric_adapters.hermes import plugins
+
+
+def _environment_api() -> Any:
+    from pm.environments import committed_venv, site_packages
+    from pm.paths import repo_root
+    import pm
+
+    root = repo_root()
+    return SimpleNamespace(
+        root=root,
+        committed_venv=lambda: committed_venv(root),
+        site_packages=site_packages,
+        sync_venv=lambda: _sync_environment(root),
+    )
+
+
+def _sync_environment(root: Path) -> None:
+    """Keep native worker and build output outside lifecycle diagnostics."""
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from pathlib import Path; import pm,sys; pm.sync_venv(explicit=True, project_root=Path(sys.argv[1]))",
+            str(root),
+        ],
+        check=True,
+        timeout=600,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def _support_error() -> LifecycleError:
+    return LifecycleError(
+        "hermes_support_environment_failed",
+        "Hermes environment preparation or Fabric package verification failed; check the configured package sources and adapter version",
+    )
+
+
+def prepare(home: Path, *, relay_enabled: bool) -> None:
+    """Retain exact Fabric packages using Hermes's native dependency resolver."""
+    try:
+        api = _environment_api()
+        selected = api.committed_venv()
+        if selected is None:
+            return
+        version = importlib.metadata.version("nemo-fabric-adapters-hermes")
+        requirement = f"nemo-fabric-adapters-hermes{'[relay]' if relay_enabled else ''}=={version}"
+        definition = importlib.resources.files(
+            "nemo_fabric_adapters.hermes.runtime_support"
+        )
+        target = home / "plugins" / plugins.SUPPORT_PLUGIN
+        if target.is_symlink() or (
+            target.exists() and not (target / ".fabric-owned").is_file()
+        ):
+            raise _support_error()
+        target.mkdir(parents=True, exist_ok=True)
+        changed = False
+        for name, text in {
+            "plugin.yaml": definition.joinpath("plugin.yaml")
+            .read_text(encoding="utf-8")
+            .replace("ADAPTER_REQUIREMENT", requirement),
+            "__init__.py": definition.joinpath("__init__.py").read_text(
+                encoding="utf-8"
+            ),
+            ".fabric-owned": "nvidia.fabric.hermes\n",
+        }.items():
+            path = target / name
+            if path.is_symlink():
+                raise _support_error()
+            if not path.exists() or path.read_text(encoding="utf-8") != text:
+                path.write_text(text, encoding="utf-8")
+                changed = True
+        section = plugins.read_native_section(home)
+        if plugins.SUPPORT_PLUGIN not in section.get(
+            "enabled", []
+        ) or plugins.SUPPORT_PLUGIN in section.get("disabled", []):
+            try:
+                import yaml
+            except ImportError:
+                import hermes_yaml as yaml
+
+            config_path = home / "config.yaml"
+            config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+            section["enabled"] = list(
+                dict.fromkeys([*section.get("enabled", []), plugins.SUPPORT_PLUGIN])
+            )
+            section["disabled"] = [
+                name
+                for name in section.get("disabled", [])
+                if name != plugins.SUPPORT_PLUGIN
+            ]
+            config["plugins"] = section
+            config_path.write_text(
+                yaml.safe_dump(config, sort_keys=False), encoding="utf-8"
+            )
+            changed = True
+
+        expected = {
+            "nemo-fabric-adapters-hermes": version,
+            "nemo-fabric-adapters-common": version,
+            "nemo-fabric-adapter-contract": version,
+            "nemo-fabric-evidence": version,
+        }
+        site = str(api.site_packages(selected))
+        installed = {
+            name: next(
+                (
+                    distribution.version
+                    for distribution in importlib.metadata.distributions(
+                        name=name, path=[site]
+                    )
+                ),
+                None,
+            )
+            for name in expected
+        }
+        if changed or installed != expected:
+            api.sync_venv()
+            selected = api.committed_venv()
+        code = (
+            "import importlib,importlib.metadata,json,sys;"
+            "expected=json.loads(sys.argv[1]);"
+            "assert all(importlib.metadata.version(k)==v for k,v in expected.items());"
+            "importlib.import_module('nemo_fabric_adapters.hermes.adapter');"
+            + (
+                "importlib.import_module('nemo_relay');importlib.import_module('tomli_w');"
+                if relay_enabled
+                else ""
+            )
+        )
+        subprocess.run(
+            [str(selected / "bin" / "python"), "-I", "-c", code, json.dumps(expected)],
+            check=True,
+            timeout=30,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except LifecycleError:
+        raise
+    except Exception:
+        raise _support_error() from None
+
+
+class _RelaunchBlocked(BaseException):
+    pass
+
+
+class PluginPause(BaseException):
+    """Leave the native loop only at its completed tool-batch boundary."""
+
+    def __init__(self, observation: dict[str, Any]) -> None:
+        self.observation = observation
+
+
+def bootstrap() -> None:
+    """A source update may not exec over Fabric's lifecycle protocol process."""
+    original = os.execv
+    lazy_installs = os.environ.get("HERMES_DISABLE_LAZY_INSTALLS")
+
+    def refuse(*args: Any) -> None:
+        raise _RelaunchBlocked()
+
+    try:
+        # Hermes documents this gate in prepare_launch; Fabric prepares the
+        # selected environment itself and never completes a source update here.
+        os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
+        os.execv = refuse
+        importlib.import_module("hermes_bootstrap")
+    except _RelaunchBlocked:
+        raise _support_error() from None
+    finally:
+        os.execv = original
+        if lazy_installs is None:
+            os.environ.pop("HERMES_DISABLE_LAZY_INSTALLS", None)
+        else:
+            os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = lazy_installs
+
+
+def inspect_state(home: Path) -> dict[str, Any]:
+    """Read native declarations and registry observations; never load or repair."""
+    from hermes_cli.plugins import collect_directory_manifests, get_plugin_manager
+    from hermes_cli.plugins_loader import (
+        missing_python_dependencies,
+        installed_in_selected_environment,
+    )
+    from hermes_cli.plugins_manifest import manifest_key
+
+    section = plugins.read_native_section(home)
+    enabled = [
+        name
+        for name in section.get("enabled", [])
+        if name not in section.get("disabled", [])
+    ]
+    manager = get_plugin_manager()
+    listed = manager.list_plugins()
+    observed = plugins.observed_plugins(enabled, listed)
+    manifests = collect_directory_manifests()
+    restart = False
+    for name in enabled:
+        matches = [
+            item
+            for item in manifests
+            if manifest_key(item) == name or item.name == name
+        ]
+        if not matches:
+            continue
+        manifest = matches[-1]
+        matches = plugins._matches(name, listed)
+        loaded = [row for row in matches if row.get("enabled") and not row.get("error")]
+        registered = getattr(manager, "_plugins", {})
+        previous = (
+            registered.get(manifest_key(manifest))
+            if isinstance(registered, dict)
+            else None
+        )
+        if loaded and (
+            any(row.get("version", "") != manifest.version for row in loaded)
+            or (previous is not None and previous.manifest != manifest)
+        ):
+            # The native update command runs in another process. Its successful
+            # load does not replace this host's old tools or hook registrations.
+            restart = True
+        missing = missing_python_dependencies(manifest)
+        if missing:
+            restart |= installed_in_selected_environment(missing)
+        elif not plugins._matches(name, listed) or all(
+            not row.get("enabled") for row in plugins._matches(name, listed)
+        ):
+            # A newly enabled plugin isn't registered in this process. A plugin
+            # that already attempted to load and failed needs its error fixed.
+            restart = True
+    return {"plugins": observed, "restart_required": restart}
+
+
+class PluginMonitor:
+    """Cache verification until native environment or plugin inputs change."""
+
+    def __init__(self, home: Path, *, enabled: bool) -> None:
+        self.home = home
+        self.enabled = enabled
+        self._verified: tuple[Any, ...] | None = None
+        self.latest: dict[str, Any] | None = None
+
+    def _signature(self) -> tuple[Any, ...]:
+        paths = [
+            self.home / "config.yaml",
+            self.home / "plugins",
+            self.home / "plugins/.install-metadata.json",
+            self.home / "installs",
+        ]
+        paths.extend(self.home.glob("installs/*/facts.json"))
+        paths.extend(self.home.glob("installs/*/publication.json"))
+        for directory in self.home.glob("plugins/*"):
+            paths.extend(
+                directory / name
+                for name in (
+                    "plugin.yaml",
+                    "plugin.yml",
+                    "pyproject.toml",
+                    "__init__.py",
+                )
+            )
+        result = []
+        for path in sorted(set(paths)):
+            try:
+                value = path.stat()
+                result.append(
+                    (
+                        str(path),
+                        value.st_ino,
+                        value.st_size,
+                        value.st_mtime_ns,
+                        value.st_ctime_ns,
+                    )
+                )
+            except FileNotFoundError:
+                result.append((str(path), None))
+        return tuple(result)
+
+    def check(self) -> dict[str, Any] | None:
+        if not self.enabled:
+            return None
+        if any(self.home.glob("installs/*/publication.json")):
+            return None
+        before = self._signature()
+        if before == self._verified:
+            return self.latest
+        result = inspect_state(self.home)
+        if before != self._signature() or any(
+            self.home.glob("installs/*/publication.json")
+        ):
+            return None
+        self._verified = before
+        self.latest = {
+            **result,
+            "fingerprint": hashlib.sha256(repr(before).encode()).hexdigest(),
+        }
+        return self.latest

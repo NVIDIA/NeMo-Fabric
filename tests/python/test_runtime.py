@@ -161,6 +161,74 @@ def _runtime_wrapper(
     )
 
 
+@pytest.mark.parametrize("failed_start", [False, True])
+async def test_plugin_cold_resume_updates_the_handle_and_client_registry(
+    native_client, mock_native, failed_start
+):
+    reference = {
+        "schema_version": "fabric.session_ref/v1alpha1",
+        "adapter_id": "nvidia.fabric.hermes",
+        "session_id": "native-1",
+    }
+    plan = _plan()
+    plan["config"]["runtime"] = {"keep_state": True, "artifacts": "/artifacts"}
+    plan["capabilities"]["session_resume"] = True
+    plan["adapter_descriptor"]["descriptor"]["adapter_id"] = "nvidia.fabric.hermes"
+    handle = {
+        **_runtime(),
+        "adapter_id": "nvidia.fabric.hermes",
+        "session_ref": reference,
+    }
+    replacement = {**handle, "runtime_id": "runtime-2"}
+    original = mock_native.invoke_runtime.side_effect
+
+    def invoke(*args):
+        result = json.loads(original(*args))
+        result.update(adapter_id="nvidia.fabric.hermes", session_ref=reference)
+        if result["runtime_id"] == "runtime-1":
+            result.update(
+                status="failed",
+                error={
+                    "stage": "invoke",
+                    "code": "hermes_plugin_restart_required",
+                    "message": "restart",
+                },
+                output={
+                    "plugin_restart": {
+                        "fingerprint": "a" * 64,
+                        "before_invocation": False,
+                    }
+                },
+            )
+        return json.dumps(result)
+
+    mock_native.invoke_runtime.side_effect = invoke
+    mock_native.start_runtime.return_value = json.dumps(replacement)
+    runtime = Runtime(client=native_client, plan=plan, runtime=handle)
+    native_client._runtimes["runtime-1"] = runtime
+    if failed_start:
+        error = RuntimeError("cleanup unconfirmed")
+        error.code = "cleanup_unconfirmed"
+        error._fabric_cleanup_runtime_handle = replacement
+        mock_native.start_runtime.side_effect = error
+        with pytest.raises(FabricRuntimeError) as caught:
+            await runtime.invoke(input="original task")
+        assert caught.value.cleanup_runtime.runtime_id == "runtime-2"
+        assert runtime._plan.session_ref.session_id == "native-1"
+    else:
+        result = await runtime.invoke(input="original task")
+        assert result.status == "succeeded"
+        assert runtime.runtime_id == result.runtime_id == "runtime-2"
+    assert runtime.session_ref.session_id == "native-1"
+    assert native_client._runtimes == {"runtime-2": runtime}
+    assert "runtime-1" in native_client._stopped_status
+    await runtime.stop()
+    assert (
+        json.loads(mock_native.stop_runtime.call_args.args[1])["runtime_id"]
+        == "runtime-2"
+    )
+
+
 @pytest.mark.parametrize("cancel_invocation", [False, True])
 async def test_stop_settles_an_invocation_when_the_default_executor_is_full(
     mock_native, cancel_invocation
@@ -2082,3 +2150,21 @@ async def test_failed_result_finalization_retains_runtime_evidence(mock_native):
     assert caught.value.stage == "result"
     assert caught.value.details["runtime_evidence"]["runtime_id"] == "runtime-1"
     assert caught.value.details["runtime_evidence"]["request_id"] == "failed-request"
+
+
+def test_cleanup_runtime_retains_the_replacement_binding_plan(native_client):
+    plan = _plan()
+    reference = {
+        "schema_version": "fabric.session_ref/v1alpha1",
+        "adapter_id": "test.fabric.shim",
+        "session_id": "restored",
+    }
+    resumed = {**plan, "session_ref": reference}
+    failure = FabricRuntimeError("cleanup unconfirmed", code="cleanup_unconfirmed")
+    failure._fabric_cleanup_runtime_handle = _runtime("runtime-2")
+    failure._fabric_cleanup_runtime_plan = resumed
+    native_client._attach_cleanup_runtime(
+        failure, runtime_mod.RunPlan.from_mapping(plan)
+    )
+    assert failure.cleanup_runtime._plan.session_ref.session_id == "restored"
+    assert not hasattr(failure, "_fabric_cleanup_runtime_plan")

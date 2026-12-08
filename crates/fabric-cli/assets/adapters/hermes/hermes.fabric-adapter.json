@@ -44,11 +44,16 @@
           "minLength": 1
         },
         "default": [],
-        "description": "Hermes plugin keys or names to turn on; prefer plugins.bundled or plugins.external. Start fails when an identifier is absent or did not load."
+        "description": "Hermes plugin keys or names to turn on; prefer plugins.bundled or plugins.external. Requires runtime.keep_state, retained artifact storage, and SDK cold resume. Start fails when an identifier is absent or did not load."
       },
       "plugins": {
         "type": "object",
         "properties": {
+          "auto_inspect": {
+            "type": "boolean",
+            "default": true,
+            "description": "Inspect committed plugin changes after completed tool batches and before SDK invocations. Cold resume only for a verified activation or dependency gap. false disables automatic inspection and plugin-triggered cold resume; startup validation and readiness checks still apply."
+          },
           "bundled": {
             "type": "object",
             "properties": {
@@ -144,7 +149,7 @@
           }
         },
         "additionalProperties": false,
-        "description": "Hermes plugins, translated to Hermes's native plugins section in config.yaml. A plugin id may appear in only one section. The other fields are Hermes's own plugin controls and are written as they are. Plugins the agent installs itself are not supported."
+        "description": "Hermes plugins. Enablement, including plugins installed by the agent, requires runtime.keep_state, retained artifact storage, and the SDK cold-resume path. Fabric preserves agent-owned enable/disable choices. A plugin id may appear in only one section. auto_inspect is Fabric-owned; the other controls are translated to Hermes config.yaml. fabric-runtime-support is reserved for Fabric."
       },
       "save_trajectories": {
         "type": "boolean",
@@ -491,7 +496,7 @@
       "provisions_dependencies": false
     },
     "agent_installed": {
-      "supported": false
+      "supported": true
     },
     "duplicates": {
       "supported_policies": [

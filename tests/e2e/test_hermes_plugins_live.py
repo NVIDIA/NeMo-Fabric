@@ -45,7 +45,7 @@ def _config(
     *,
     tools: list[str] | None,
     instruction: str,
-    keep_state: bool = False,
+    keep_state: bool = True,
 ):
     """A Hermes config for the live model, with ``settings`` as harness settings."""
     if not BASE_URL or not MODEL:
@@ -186,7 +186,7 @@ async def test_agent_calls_a_mounted_plugin_tool(tmp_path: Path):
     assert (mount / "plugin.yaml").is_file()
 
 
-# --- Agent-installed plugins (not supported) ------------------------------
+# --- Agent-installed plugins ------------------------------
 
 
 def _git_source(tmp_path: Path, name: str) -> str:
@@ -206,11 +206,8 @@ def _git_source(tmp_path: Path, name: str) -> str:
     return repo.as_uri()
 
 
-async def test_agent_plugin_install_fails_the_next_kept_start_clearly(tmp_path: Path):
-    import shutil
-
+async def test_agent_plugin_install_survives_cold_resume(tmp_path: Path):
     from nemo_fabric import Fabric
-    from nemo_fabric.errors import FabricRuntimeError
 
     source = _git_source(tmp_path, "hermes-installed")
     install = _config(
@@ -236,14 +233,16 @@ async def test_agent_plugin_install_fails_the_next_kept_start_clearly(tmp_path: 
     home = Path(first["output"]["hermes_home"])
     assert (home / "installs").is_dir(), first.to_mapping()
 
-    with pytest.raises(FabricRuntimeError) as caught:
-        async with await Fabric().start_runtime(install, base_dir=tmp_path):
-            pass
-    assert caught.value.code == "hermes_plugin_agent_installed_unsupported"
-    assert str(home / "installs") in str(caught.value)
-
-    # Removing the plugin environment, as the error says, lets the home start.
-    shutil.rmtree(home / "installs")
-    shutil.rmtree(home / "plugins" / "hermes-installed")
-    async with await Fabric().start_runtime(install, base_dir=tmp_path) as runtime:
-        assert runtime is not None
+    install.tools.enabled = ["terminal", "hermes_installed"]
+    async with await Fabric().start_runtime(
+        install, base_dir=tmp_path, session_ref=runtime.session_ref
+    ) as resumed:
+        assert resumed.session_ref == runtime.session_ref
+        assert (home / "plugins" / "hermes-installed" / "plugin.yaml").is_file()
+        observed = await resumed.invoke(
+            input="Call hermes_installed with word 'retained' and report the tool result."
+        )
+        assert observed.status == "succeeded", observed.to_mapping()
+        assert any(
+            "HERMES-INSTALLED-OK:retained" in text for text in _tool_results(observed)
+        )

@@ -45,6 +45,7 @@ from nemo_fabric_adapters.common import mcp_availability
 from nemo_fabric_adapters.hermes import configuration
 from nemo_fabric_adapters.hermes import interfaces
 from nemo_fabric_adapters.hermes import plugins
+from nemo_fabric_adapters.hermes import plugin_environment
 from nemo_fabric_adapters.hermes import skills
 from nemo_fabric_adapters.hermes import telemetry
 
@@ -204,6 +205,10 @@ class HermesRuntime:
         self._active_invoke_task: asyncio.Task[tuple[dict[str, Any], str]] | None = None
         self._interfaces = interfaces.InterfaceChildren()
         self._mounted_plugin_links: list[Path] = []
+        self._runtime_context: RuntimeContext | None = None
+        self._plugin_monitor: plugin_environment.PluginMonitor | None = None
+        self._restore_plugin_guard: Any = None
+        self._plugin_validation_error: lifecycle.LifecycleError | None = None
 
     async def start(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         """Apply shared configuration and start the selected SDK/native backends.
@@ -255,6 +260,7 @@ class HermesRuntime:
                         "hermes_relay_atif_options_unsupported", str(error)
                     ) from error
             self._agent_config = agent_config
+            self._runtime_context = runtime_context
             self._settings = configuration._settings(agent_config)
             interface_ports = interfaces.interface_ports(self._settings)
             self._sdk_enabled = self._settings.get("sdk", {}).get("enabled", True)
@@ -275,9 +281,15 @@ class HermesRuntime:
                 runtime_context, common_utils.base_dir(payload)
             )
             self._hermes_home.mkdir(parents=True, exist_ok=True)
-            # Agent-installed plugins aren't supported: their environment
-            # would take over this process at the Hermes import.
-            plugins.check_no_agent_installs(self._hermes_home)
+            retained = plugins.read_native_section(self._hermes_home)
+            plugins.validate_persistence(
+                agent_config,
+                runtime_context,
+                [
+                    *(name for _, name in plugins.enabled_ids(self._settings)),
+                    *retained.get("enabled", []),
+                ],
+            )
             # An abruptly ended runtime can leave credentials and attachment
             # records in a kept Hermes home.
             token_path = self._hermes_home / "interfaces" / "api.token"
@@ -375,6 +387,16 @@ class HermesRuntime:
                 interfaces=interface_ports,
                 skill_plan=skill_plan,
             )
+            # Resolve host dependencies before Hermes boot can select an environment.
+            await asyncio.to_thread(
+                plugin_environment.prepare,
+                self._hermes_home,
+                relay_enabled=relay_enabled,
+            )
+            plugin_environment.bootstrap()
+            self._hermes_config["plugins"] = plugins.read_native_section(
+                self._hermes_home
+            )
             if skill_plan.structured:
                 # Before the agent or any interface reads its skills. The
                 # interfaces inherit HERMES_BUNDLED_SKILLS through the
@@ -407,6 +429,21 @@ class HermesRuntime:
                     discover_plugins(force=True)
                     # Before MCP discovery, which can take minutes.
                     plugins.check_loaded_plugins(self._settings)
+                    from hermes_cli.plugins import get_plugin_manager
+
+                    manager = get_plugin_manager()
+                    effective = plugins.read_native_section(self._hermes_home)
+                    plugins.check_enabled(
+                        [
+                            ("Hermes retained plugins", name)
+                            for name in effective.get("enabled", [])
+                        ],
+                        manager.list_plugins(),
+                        effective.get("disabled", []),
+                    )
+                    self._restore_plugin_guard = plugins.install_tool_guard(
+                        manager, lambda name, args: self._guard_plugin_tool(name, args)
+                    )
                     loaded_hermes_config = load_config()
                     # Hermes 0.12+ no longer discovers MCP tools as an import side effect
                     # (#16856). Fabric is a Hermes host: discover after config.yaml exists
@@ -461,6 +498,7 @@ class HermesRuntime:
                             if self._native_session
                             else self._runtime_id,
                             session_db=self._session_db,
+                            step_callback=self._inspect_tool_batch,
                         )
                     )
             elif plugins.configured(self._settings):
@@ -519,6 +557,10 @@ class HermesRuntime:
                     else False,
                 )
             self._agent_config = agent_config
+            self._plugin_monitor = plugin_environment.PluginMonitor(
+                self._hermes_home,
+                enabled=self._settings.get("plugins", {}).get("auto_inspect", True),
+            )
             self._started = True
             return self._native_session.start_output() if self._native_session else None
         except BaseException:
@@ -576,6 +618,10 @@ class HermesRuntime:
                 )
             self._native_session.recovery_required = False
 
+        pause = self._plugin_restart(before_invocation=True)
+        if pause is not None:
+            return pause
+
         user_message = common_utils.normalize_user_input(request.input)
         instructions = agent_config.instructions
         system_prompt = (
@@ -599,19 +645,33 @@ class HermesRuntime:
                         runtime_context.invocation_id
                     )
                 try:
-                    result = _invoke_hermes_turn(
-                        agent=self._agent,
-                        system_prompt=system_prompt,
-                        user_message=user_message,
-                        conversation_history=self._conversation_history,
-                        task_id=runtime_context.request_id,
+                    try:
+                        result = _invoke_hermes_turn(
+                            agent=self._agent,
+                            system_prompt=system_prompt,
+                            user_message=user_message,
+                            conversation_history=self._conversation_history,
+                            task_id=runtime_context.request_id,
+                        )
+                    finally:
+                        # Close admission in the native worker before result/Relay finalization.
+                        # Native cleanup drops guidance that the completed turn did not consume.
+                        with self._turn_control_lock:
+                            self._control_invocation_id = None
+                            self._agent.clear_interrupt(hard_cancel=True)
+                except plugin_environment.PluginPause as pause:
+                    messages, _ = self._session_db.get_resume_conversations(
+                        str(self._agent.session_id)
                     )
-                finally:
-                    # Close admission in the native worker before result/Relay finalization.
-                    # Native cleanup drops guidance that the completed turn did not consume.
-                    with self._turn_control_lock:
-                        self._control_invocation_id = None
-                        self._agent.clear_interrupt(hard_cancel=True)
+                    result = (
+                        {
+                            "messages": messages,
+                            "partial": True,
+                            "completed": False,
+                            "_fabric_plugin_pause": pause.observation,
+                        },
+                        "",
+                    )
                 if native_session:
                     completed = native_session.finish_turn(
                         str(self._agent.session_id), result[0]
@@ -656,6 +716,10 @@ class HermesRuntime:
         messages = result.get("messages") or []
         if isinstance(messages, list):
             self._conversation_history = messages
+        if pause := result.get("_fabric_plugin_pause"):
+            return self._plugin_pause_result(
+                pause, before_invocation=False, messages=messages
+            )
         unavailable_mcp_servers = await self._refresh_unavailable_mcp_servers()
         reported_error = result.get("error")
         failed = (
@@ -704,6 +768,14 @@ class HermesRuntime:
         if mcp := mcp_availability.output_block(unavailable_mcp_servers):
             output["mcp"] = mcp
         output.update(self._skills_output())
+        try:
+            output["plugins"] = self._observed_plugins()
+        except Exception:
+            output["plugins"] = []
+            output["plugin_error"] = {
+                "code": "hermes_plugin_state_unavailable",
+                "message": "Hermes plugin state could not be inspected",
+            }
         error = None
         if failed:
             if isinstance(reported_error, dict):
@@ -734,6 +806,115 @@ class HermesRuntime:
             status=AgentRunStatus.FAILED if failed else AgentRunStatus.SUCCEEDED,
             output=output,
             error=error,
+        )
+
+    def _guard_plugin_tool(
+        self,
+        tool_name: str = "",
+        tool_args: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> dict[str, str] | None:
+        if self._agent_config is None or self._runtime_context is None:
+            return None
+        return plugins.validate_enabling_tool(
+            self._agent_config,
+            self._runtime_context,
+            tool_name,
+            tool_args or kwargs.get("args") or {},
+        )
+
+    def _observed_plugins(self) -> list[dict[str, Any]]:
+        if self._hermes_home is None:
+            return []
+        if (
+            self._hermes_config_path is not None
+            and not self._hermes_config_path.is_file()
+        ):
+            raise lifecycle.LifecycleError(
+                "hermes_plugin_state_unavailable",
+                "Hermes plugin configuration is unavailable",
+            )
+        from hermes_cli.plugins import get_plugin_manager
+
+        section = plugins.read_native_section(self._hermes_home)
+        observed = plugins.observed_plugins(
+            section.get("enabled", []), get_plugin_manager().list_plugins()
+        )
+        if self._plugin_validation_error is not None:
+            for row in observed:
+                row["error"] = {
+                    "code": self._plugin_validation_error.code,
+                    "message": self._plugin_validation_error.message,
+                }
+        return observed
+
+    def _plugin_observation(self) -> dict[str, Any] | None:
+        if (
+            self._plugin_monitor is None
+            or self._agent_config is None
+            or self._runtime_context is None
+        ):
+            return None
+        try:
+            observed = self._plugin_monitor.check()
+            if not observed or not observed["restart_required"]:
+                return None
+            plugins.validate_persistence(
+                self._agent_config,
+                self._runtime_context,
+                [row["name"] for row in observed["plugins"]],
+            )
+            return observed
+        except lifecycle.LifecycleError as error:
+            # A missing prerequisite never interrupts the running native agent.
+            self._plugin_validation_error = error
+            return None
+        except (OSError, ValueError):
+            return None
+
+    def _inspect_tool_batch(
+        self, api_call_count: int, tool_round: list[dict[str, Any]]
+    ) -> None:
+        if tool_round and all(row.get("result") is not None for row in tool_round):
+            if getattr(self._agent, "_incremental_persistence_failed", False):
+                return
+            if observation := self._plugin_observation():
+                raise plugin_environment.PluginPause(observation)
+
+    def _plugin_pause_result(
+        self,
+        observation: dict[str, Any],
+        *,
+        before_invocation: bool,
+        messages: list[Any],
+    ) -> AgentRunResult:
+        return AgentRunResult(
+            status=AgentRunStatus.FAILED,
+            session_id=self._native_session.session_id
+            if self._native_session
+            else None,
+            output={
+                "plugins": observation["plugins"],
+                "messages": messages,
+                "plugin_restart": {
+                    "fingerprint": observation["fingerprint"],
+                    "before_invocation": before_invocation,
+                },
+            },
+            error=AgentRunError(
+                code="hermes_plugin_restart_required",
+                message="A committed plugin change requires cold resume",
+            ),
+        )
+
+    def _plugin_restart(self, *, before_invocation: bool) -> AgentRunResult | None:
+        observation = self._plugin_observation()
+        if observation is None:
+            return None
+        return self._plugin_pause_result(
+            observation,
+            before_invocation=before_invocation,
+            messages=self._conversation_history or [],
         )
 
     async def _stage_bundled_skills(self, plan: skills.SkillPlan) -> None:
@@ -1212,6 +1393,12 @@ class HermesRuntime:
             return observed("failed", "session_closed")
         if level != "live" and not callable(agent.run_conversation):
             return observed("failed", "endpoint_unavailable")
+        if level == "ready":
+            try:
+                if any(not row["loaded"] for row in self._observed_plugins()):
+                    return observed("failed", "health_failed")
+            except Exception:
+                return result
         try:
             async with self._health_lock:
                 pending = self._health_task
@@ -1293,6 +1480,11 @@ class HermesRuntime:
         self._skills_report = None
         self._conversation_history = None
         self._native_session = None
+        self._runtime_context = None
+        self._plugin_monitor = None
+        if self._restore_plugin_guard is not None:
+            self._restore_plugin_guard()
+            self._restore_plugin_guard = None
         self._relay_plugin_config = None
         self._relay_plugin_config_path = None
         self._started = False

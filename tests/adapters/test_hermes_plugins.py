@@ -56,8 +56,9 @@ def _payload(
         },
         "artifacts": {"root": str(tmp_path / "artifacts")},
     }
-    if state_dir is not None:
-        context["state_dir"] = str(state_dir)
+    context["state_dir"] = str(
+        state_dir if state_dir is not None else tmp_path / "state"
+    )
     return {
         "base_dir": str(tmp_path),
         "config": _config(settings),
@@ -308,12 +309,12 @@ def test_check_enabled_rejects_a_plugin_that_is_also_disabled():
     [
         pytest.param(
             {"enabled": True, "error": "ImportError: boom"},
-            "ImportError: boom",
+            "native plugin load failed",
             id="load-error",
         ),
         pytest.param(
             {"enabled": False, "error": "disabled via config"},
-            "disabled via config",
+            "native plugin load failed",
             id="disabled",
         ),
         pytest.param({"enabled": False, "error": None}, "not enabled", id="no-error"),
@@ -375,6 +376,17 @@ async def test_runtime_start_fails_for_an_unknown_enabled_plugin(tmp_path: Path)
     assert error.value.code == "hermes_plugin_not_found"
     assert error.value.metadata["field"] == "harness.settings.plugins_enabled[1]"
     assert runtime._started is False
+
+
+@pytest.mark.usefixtures("mock_hermes_agent")
+async def test_runtime_refuses_enabled_plugins_without_retention(tmp_path):
+    payload = _payload(tmp_path, {"plugins_enabled": ["security-guidance"]})
+    payload["runtime_context"].pop("state_dir")
+    runtime = adapter.HermesRuntime()
+    with pytest.raises(LifecycleError) as caught:
+        await runtime.start(payload)
+    assert caught.value.code == "hermes_plugin_persistence_required"
+    assert not runtime._started
 
 
 @pytest.mark.usefixtures("mock_hermes_agent")
@@ -659,67 +671,22 @@ def test_plan_mounted_rejects_an_external_entry_no_folder_provides(tmp_path: Pat
     }
 
 
-# --- Agent-installed plugins (not supported) ------------------------------
-
-
-def test_check_no_agent_installs_passes_without_an_installs_folder(tmp_path: Path):
-    (tmp_path / "plugins").mkdir()
-
-    hermes_plugins.check_no_agent_installs(tmp_path)
-
-
-def test_check_no_agent_installs_ignores_hermes_bootstrap_records(tmp_path: Path):
-    # Hermes's launcher writes these whenever it starts a native interface.
-    bootstrap = tmp_path / "installs" / "0123456789abcdef" / "bootstrap"
-    bootstrap.mkdir(parents=True)
-    (bootstrap / "default.json").write_text("{}", encoding="utf-8")
-
-    hermes_plugins.check_no_agent_installs(tmp_path)
-
-
-def test_check_no_agent_installs_rejects_a_plugin_environment(tmp_path: Path):
-    installs = tmp_path / "installs"
-    environment = installs / "0123456789abcdef" / "environments" / "abc" / "venv"
-    environment.mkdir(parents=True)
-
-    with pytest.raises(LifecycleError) as error:
-        hermes_plugins.check_no_agent_installs(tmp_path)
-
-    assert error.value.code == "hermes_plugin_agent_installed_unsupported"
-    assert error.value.metadata == {
-        "path": str(installs),
-        "hermes_home": str(tmp_path),
-        "environments": [str(environment.parent)],
-    }
-    assert "plugins.external" in error.value.message
-    assert installs.is_dir()
+# --- Agent-installed plugins ---------------------------------------------
 
 
 @pytest.mark.usefixtures("mock_hermes_agent")
-async def test_runtime_start_fails_on_an_agent_plugin_install_in_a_kept_home(
-    tmp_path: Path,
-):
+async def test_runtime_ignores_unselected_environment_generations(tmp_path):
     state_dir = tmp_path / "state"
-    (state_dir / "installs" / "0123456789abcdef" / "environments" / "abc").mkdir(
-        parents=True
-    )
-    runtime = adapter.HermesRuntime()
-
-    with pytest.raises(LifecycleError) as error:
-        await runtime.start(_payload(tmp_path, {}, state_dir=state_dir))
-
-    assert error.value.code == "hermes_plugin_agent_installed_unsupported"
-    assert error.value.metadata["path"] == str(state_dir / "installs")
-    assert runtime._started is False
-    assert (state_dir / "installs").is_dir()
-
-    # Once the user removes the folder, the same kept home starts.
-    import shutil
-
-    shutil.rmtree(state_dir / "installs")
+    generation = state_dir / "installs" / "unused-install" / "environments" / "old"
+    generation.mkdir(parents=True)
     runtime = adapter.HermesRuntime()
     await runtime.start(_payload(tmp_path, {}, state_dir=state_dir))
-    await runtime.stop()
+    try:
+        assert runtime._started
+        assert generation.is_dir()
+        assert not (state_dir / "plugins" / "fabric-runtime-support").exists()
+    finally:
+        await runtime.stop()
 
 
 def test_remove_mounted_keeps_the_record_when_a_link_cannot_be_removed(

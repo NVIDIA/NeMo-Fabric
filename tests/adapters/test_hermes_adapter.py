@@ -453,6 +453,8 @@ def test_write_hermes_relay_plugin_config_rejects_v2(
 def test_finalize_hermes_relay_session_uses_legacy_plugin_hook(monkeypatch):
     hermes_cli = ModuleType("hermes_cli")
     hermes_plugins = ModuleType("hermes_cli.plugins")
+    hermes_plugins.get_plugin_manager = MagicMock(return_value=MagicMock(_hooks={}))
+    hermes_plugins.collect_directory_manifests = lambda: []
     mock_invoke_hook = MagicMock()
     hermes_plugins.invoke_hook = mock_invoke_hook  # type: ignore[attr-defined]
 
@@ -944,6 +946,8 @@ async def test_runtime_start_discovers_mcp_tools_when_configured(
     hermes_config = ModuleType("hermes_cli.config")
     hermes_config.load_config = lambda: {}  # type: ignore[attr-defined]
     hermes_plugins = ModuleType("hermes_cli.plugins")
+    hermes_plugins.get_plugin_manager = MagicMock(return_value=MagicMock(_hooks={}))
+    hermes_plugins.collect_directory_manifests = lambda: []
     hermes_plugins.discover_plugins = lambda force=False: None  # type: ignore[attr-defined]
     hermes_plugins.invoke_hook = lambda *args, **kwargs: None  # type: ignore[attr-defined]
     hermes_state = ModuleType("hermes_state")
@@ -1505,6 +1509,8 @@ async def test_runtime_starts_when_mcp_servers_are_unavailable(
     hermes_config = ModuleType("hermes_cli.config")
     hermes_config.load_config = lambda: {}  # type: ignore[attr-defined]
     hermes_plugins = ModuleType("hermes_cli.plugins")
+    hermes_plugins.get_plugin_manager = MagicMock(return_value=MagicMock(_hooks={}))
+    hermes_plugins.collect_directory_manifests = lambda: []
     hermes_plugins.discover_plugins = lambda force=False: None  # type: ignore[attr-defined]
     hermes_state = ModuleType("hermes_state")
     hermes_state.SessionDB = MagicMock(spec=SessionDB)  # type: ignore[attr-defined]
@@ -1994,6 +2000,8 @@ async def test_persistent_runtime_reuses_hermes_agent_session_and_history(
     hermes_config = ModuleType("hermes_cli.config")
     hermes_config.load_config = lambda: {}  # type: ignore[attr-defined]
     hermes_plugins = ModuleType("hermes_cli.plugins")
+    hermes_plugins.get_plugin_manager = MagicMock(return_value=MagicMock(_hooks={}))
+    hermes_plugins.collect_directory_manifests = lambda: []
     hermes_plugins.discover_plugins = lambda force=False: None  # type: ignore[attr-defined]
     hermes_plugins.invoke_hook = lambda *args, **kwargs: None  # type: ignore[attr-defined]
     hermes_state = ModuleType("hermes_state")
@@ -2093,6 +2101,7 @@ async def test_persistent_runtime_reuses_hermes_agent_session_and_history(
         platform="fabric",
         session_id="runtime-fabric-123",
         session_db=mock_session_db,
+        step_callback=runtime._inspect_tool_batch,
     )
     assert mock_ai_agent.run_conversation.call_count == 2
     first_call, second_call = mock_ai_agent.run_conversation.call_args_list

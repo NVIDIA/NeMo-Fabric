@@ -22,7 +22,7 @@ from functools import wraps
 
 from nemo_fabric_adapter_contract.models import AgentConfig
 from nemo_fabric_adapters.hermes import configuration
-from nemo_fabric_adapters.hermes import telemetry
+from nemo_fabric_adapters.hermes import telemetry, plugins, plugin_environment
 
 LOGGER = logging.getLogger(__name__)
 
@@ -98,12 +98,27 @@ def configure_browser_attachment() -> None:
     web_server_chat._resolve_chat_argv = managed_chat
 
 
+def configure_plugin_guard(config: AgentConfig, *, manager: Any = None) -> None:
+    """Native interfaces do not participate in SDK session continuation."""
+    if manager is None:
+        from hermes_cli.plugins import get_plugin_manager
+
+        manager = get_plugin_manager()
+    plugins.install_tool_guard(
+        manager,
+        lambda name, args: plugins.validate_enabling_tool(config, None, name, args),
+    )
+
+
 def main() -> None:
     """Apply runtime-owned agent settings before entering the native CLI."""
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--fabric-config", type=Path, required=True)
     options, arguments = parser.parse_known_args()
     config = AgentConfig.from_mapping(json.loads(options.fabric_config.read_text()))
+
+    plugin_environment.bootstrap()
+    configure_plugin_guard(config)
 
     import run_agent
     from hermes_cli.config import load_config

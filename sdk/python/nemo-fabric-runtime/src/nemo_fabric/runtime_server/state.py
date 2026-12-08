@@ -257,6 +257,9 @@ class RuntimeServer:
                         # one of two runtime objects; keep the start outcome
                         # uncertain and retain sandbox ownership.
                         raise ProtocolError("runtime_id_conflict", "start")
+                    # The caller owns replacement lifecycle IDs. Return the
+                    # ordinary adapter pause result over the existing transport.
+                    runtime._automatic_plugin_resume = False
                     owned = OwnedRuntime(runtime, request["agent"], "unknown")
                     if config.runtime.response_limits is not None:
                         owned.response_limit_bytes = response_transport_limit(

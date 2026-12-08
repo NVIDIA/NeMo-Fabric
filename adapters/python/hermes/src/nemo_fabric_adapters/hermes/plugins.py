@@ -28,11 +28,14 @@ import copy
 import json
 import logging
 import os
+import re
 from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from nemo_fabric_adapter_contract.models import AgentConfig, RuntimeContext
 
 import nemo_fabric_adapters.common.plugins as common_plugins
 import nemo_fabric_adapters.common.utils as common_utils
@@ -57,6 +60,8 @@ CONTROLS = (
     "host",
 )
 BUNDLED_SOURCE = "bundled"
+SUPPORT_PLUGIN = "fabric-runtime-support"
+SETTINGS_RECORD = ".nemo-fabric-plugin-settings.json"
 
 
 @dataclass(frozen=True)
@@ -160,6 +165,13 @@ def native_section(settings: Mapping[str, Any]) -> dict[str, Any]:
     """
 
     authored = _authored(settings)
+    if SUPPORT_PLUGIN in {
+        *(plugin.plugin for plugin in plugin_entries(settings)),
+        *common_utils.normalize_list(settings.get("plugins_enabled")),
+    }:
+        raise LifecycleError(
+            "hermes_invalid_config", "fabric-runtime-support is reserved for Fabric"
+        )
     section: dict[str, Any] = {
         name: copy.deepcopy(authored[name]) for name in CONTROLS if name in authored
     }
@@ -181,6 +193,185 @@ def native_section(settings: Mapping[str, Any]) -> dict[str, Any]:
     if entries:
         section["entries"] = entries
     return section
+
+
+def read_native_section(home: Path) -> dict[str, Any]:
+    """Read retained choices without importing or activating Hermes."""
+    try:
+        source = (home / "config.yaml").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    try:
+        import yaml
+    except ImportError:
+        import hermes_yaml as yaml
+    try:
+        value = yaml.safe_load(source) or {}
+        section = value.get("plugins", {})
+        if not isinstance(section, dict):
+            raise ValueError("invalid plugins section")
+        return section
+    except (OSError, ValueError, AttributeError, yaml.YAMLError) as error:
+        raise LifecycleError(
+            "hermes_invalid_config", "Retained Hermes plugin settings are unreadable"
+        ) from error
+
+
+def merge_native_section(home: Path, settings: Mapping[str, Any]) -> dict[str, Any]:
+    """Replace Fabric-owned choices, retaining choices made through Hermes."""
+    authored = native_section(settings)
+    current = copy.deepcopy(read_native_section(home))
+    record_path = home / SETTINGS_RECORD
+    try:
+        previous = json.loads(record_path.read_text(encoding="utf-8"))
+        if not isinstance(previous, dict):
+            raise ValueError("invalid ownership record")
+    except FileNotFoundError:
+        previous = {}
+    except (OSError, ValueError) as error:
+        raise LifecycleError(
+            "hermes_invalid_config", "Fabric plugin ownership record is unreadable"
+        ) from error
+
+    def remove_owned(retained: dict[str, Any], owned: Mapping[str, Any]) -> None:
+        for key, old in owned.items():
+            if isinstance(old, dict) and isinstance(retained.get(key), dict):
+                remove_owned(retained[key], old)
+                if not retained[key]:
+                    retained.pop(key)
+            elif retained.get(key) == old:
+                retained.pop(key, None)
+
+    for key in ("enabled", "disabled"):
+        retained = common_utils.normalize_list(current.get(key))
+        current[key] = [name for name in retained if name not in previous.get(key, [])]
+    remove_owned(
+        current,
+        {
+            key: value
+            for key, value in previous.items()
+            if key not in {"enabled", "disabled"}
+        },
+    )
+
+    def overlay(retained: dict[str, Any], incoming: Mapping[str, Any]) -> None:
+        for key, value in incoming.items():
+            if isinstance(value, dict):
+                if not isinstance(retained.get(key), dict):
+                    retained[key] = {}
+                overlay(retained[key], value)
+            else:
+                retained[key] = copy.deepcopy(value)
+
+    choices = set(authored.get("enabled", [])) | set(authored.get("disabled", []))
+    for key in ("enabled", "disabled"):
+        values = [name for name in current.get(key, []) if name not in choices]
+        values.extend(authored.get(key, []))
+        current[key] = list(dict.fromkeys(values))
+    overlay(
+        current,
+        {
+            key: value
+            for key, value in authored.items()
+            if key not in {"enabled", "disabled"}
+        },
+    )
+    current = {key: value for key, value in current.items() if value not in ([], {})}
+    if authored:
+        temporary = record_path.with_suffix(".partial")
+        descriptor = os.open(
+            temporary,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+        with os.fdopen(descriptor, "w") as output:
+            json.dump(authored, output)
+        os.replace(temporary, record_path)
+    else:
+        record_path.unlink(missing_ok=True)
+    return current
+
+
+def validate_persistence(
+    config: AgentConfig, context: RuntimeContext | None, enabled: Iterable[str]
+) -> None:
+    """A state directory is core's existing confirmation of keep_state."""
+    if not list(enabled):
+        return
+    settings = config.harness.settings if config.harness else {}
+    if (
+        context is None
+        or not context.state_dir
+        or not context.artifacts.root
+        or not settings.get("sdk", {}).get("enabled", True)
+    ):
+        raise LifecycleError(
+            "hermes_plugin_persistence_required",
+            "Hermes plugins require runtime.keep_state: true, retained artifact storage, and the SDK cold-resume path",
+        )
+
+
+def validate_enabling_tool(
+    config: AgentConfig,
+    context: RuntimeContext | None,
+    tool_name: str,
+    arguments: Mapping[str, Any],
+) -> dict[str, str] | None:
+    """Refuse ordinary native enable/install commands through Hermes tool results."""
+    command = arguments.get("command", "")
+    enabling = (
+        tool_name in {"plugins_manage", "plugin_manage"}
+        and arguments.get("action") in {"enable", "install", "update"}
+    ) or (
+        tool_name == "terminal"
+        and isinstance(command, str)
+        and re.search(r"\bplugins\s+(?:enable|install|update)\b", command)
+    )
+    if enabling:
+        try:
+            validate_persistence(config, context, ["agent-installed"])
+        except LifecycleError as error:
+            return {"action": "block", "message": f"{error.code}: {error.message}"}
+    return None
+
+
+def install_tool_guard(manager: Any, guard: Any) -> Any:
+    """Keep Fabric admission outside the registry cleared by forced discovery."""
+    original = manager.invoke_hook
+
+    def invoke_hook(name: str, **kwargs: Any) -> list[Any]:
+        if name == "pre_tool_call":
+            refusal = guard(kwargs.get("tool_name", ""), kwargs.get("args") or {})
+            if refusal is not None:
+                return [refusal]
+        return original(name, **kwargs)
+
+    manager.invoke_hook = invoke_hook
+
+    def restore() -> None:
+        if manager.invoke_hook is invoke_hook:
+            manager.invoke_hook = original
+
+    return restore
+
+
+def observed_plugins(
+    enabled: Iterable[str], listed: Iterable[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """Report observations without copying arbitrary plugin exceptions into results."""
+    listed = list(listed)
+    result = []
+    for name in dict.fromkeys(enabled):
+        matches = _matches(name, listed)
+        loaded = any(row.get("enabled") and not row.get("error") for row in matches)
+        row: dict[str, Any] = {"name": name, "enabled": True, "loaded": loaded}
+        if not loaded:
+            row["error"] = {
+                "code": "hermes_plugin_load_failed",
+                "message": "Enabled plugin failed to load",
+            }
+        result.append(row)
+    return result
 
 
 def configured(settings: Mapping[str, Any]) -> bool:
@@ -229,9 +420,10 @@ def check_enabled(
             return None
         if any(entry.get("enabled") and not entry.get("error") for entry in matches):
             return ""
-        return next(
-            (str(entry["error"]) for entry in matches if entry.get("error")),
-            "not enabled",
+        return (
+            "native plugin load failed"
+            if any(entry.get("error") for entry in matches)
+            else "not enabled"
         )
 
     common_plugins.check_requested(enabled, lookup, harness=HARNESS, label=LABEL)
@@ -279,56 +471,6 @@ def check_loaded_plugins(settings: Mapping[str, Any]) -> None:
     listed = get_plugin_manager().list_plugins()
     check_bundled(entries, listed)
     check_enabled(enabled, listed, disabled_ids(settings))
-
-
-# --- Agent-installed plugins -----------------------------------------------
-
-AGENT_INSTALLS = "installs"
-
-
-def agent_environments(hermes_home: Path) -> list[Path]:
-    """Plugin environments Hermes built in the home, ``installs/<key>/environments/<id>``.
-
-    Hermes's own launcher also writes bootstrap records under ``installs``,
-    so only a built environment counts.
-    """
-
-    installs = hermes_home / AGENT_INSTALLS
-    if not installs.is_dir():
-        return []
-    return sorted(
-        environment
-        for environments in installs.glob("*/environments")
-        if environments.is_dir()
-        for environment in environments.iterdir()
-    )
-
-
-def check_no_agent_installs(hermes_home: Path) -> None:
-    """Fail when the Hermes home holds a plugin environment an agent created.
-
-    Importing Hermes switches the process to that environment, dropping NeMo
-    Fabric's packages, so start fails before the import. The folder is left
-    for the user to remove.
-    """
-
-    environments = agent_environments(hermes_home)
-    if not environments:
-        return
-    installs = hermes_home / AGENT_INSTALLS
-    raise LifecycleError(
-        "hermes_plugin_agent_installed_unsupported",
-        f"The Hermes home {str(hermes_home)!r} holds a plugin environment "
-        f"({AGENT_INSTALLS}/) created by an agent plugin install. NeMo Fabric "
-        "doesn't support agent-installed Hermes plugins. Delete "
-        f"{str(installs)!r} and the plugin's folder under plugins/, and provide "
-        "the plugin through plugins.external instead.",
-        metadata={
-            "path": str(installs),
-            "hermes_home": str(hermes_home),
-            "environments": [str(path) for path in environments],
-        },
-    )
 
 
 # --- External plugins -------------------------------------------------------

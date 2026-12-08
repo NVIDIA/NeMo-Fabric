@@ -695,7 +695,10 @@ class Fabric:
     def _attach_cleanup_runtime(self, error: BaseException, plan: RunPlan) -> None:
         cleanup = getattr(error, "_fabric_cleanup_runtime_handle", None)
         if cleanup is not None:
-            recovery = Runtime(client=self, plan=plan, runtime=cleanup)
+            cleanup_plan = getattr(error, "_fabric_cleanup_runtime_plan", None)
+            recovery = Runtime(client=self, plan=cleanup_plan or plan, runtime=cleanup)
+            if cleanup_plan is not None:
+                del error._fabric_cleanup_runtime_plan
             recovery._status = RuntimeStatus.FAILED
             if isinstance(error, FabricError):
                 error._cleanup_runtime = recovery

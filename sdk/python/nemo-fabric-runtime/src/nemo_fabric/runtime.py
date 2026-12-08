@@ -9,6 +9,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
@@ -123,6 +124,10 @@ class Runtime:
         self._stream_finalizers_finished: set[str] = set()
         self._stream_cleanup_failed: set[str] = set()
         self._closing = False
+        self._automatic_plugin_resume = True
+        self._plugin_resume_attempts: set[tuple[str, str]] = set()
+        self._plugin_resume_lock = threading.Lock()
+        self._plugin_logical_requests: dict = {}
 
     @property
     def status(self) -> RuntimeStatus:
@@ -269,10 +274,26 @@ class Runtime:
                     runtime_json = json.dumps(self._runtime.to_mapping())
                     request_json = json.dumps(payload)
                     if openai_stream_transport is None:
+                        if (
+                            self._automatic_plugin_resume
+                            and self._runtime.adapter_id == "nvidia.fabric.hermes"
+                        ):
+                            from nemo_fabric._plugin_resume import invoke_with_resume
+
+                            native_result = invoke_with_resume(
+                                native,
+                                self._plan.to_mapping(),
+                                self._runtime.to_mapping(),
+                                payload,
+                                on_replacement=self._adopt_plugin_runtime,
+                                attempted=self._plugin_resume_attempts,
+                                logical_requests=self._plugin_logical_requests,
+                                should_resume=lambda: not self._closing,
+                                replacement_lock=self._plugin_resume_lock,
+                            )
+                            return native_result
                         encoded = native.invoke_runtime(
-                            plan_json,
-                            runtime_json,
-                            request_json,
+                            plan_json, runtime_json, request_json
                         )
                     else:
                         encoded = native.invoke_openai_stream(
@@ -305,12 +326,13 @@ class Runtime:
 
                 def stop_after_cancel() -> Any:
                     nonlocal stopped
-                    result = json.loads(
-                        native.stop_runtime(
-                            json.dumps(self._plan.to_mapping()),
-                            json.dumps(self._runtime.to_mapping()),
+                    with self._plugin_resume_lock:
+                        result = json.loads(
+                            native.stop_runtime(
+                                json.dumps(self._plan.to_mapping()),
+                                json.dumps(self._runtime.to_mapping()),
+                            )
                         )
-                    )
                     stopped = True
                     return result
 
@@ -330,6 +352,7 @@ class Runtime:
                     self._status = RuntimeStatus.STOPPED
                 raise
             except FabricError as error:
+                self._client._attach_cleanup_runtime(error, self._plan)
                 if (
                     self._status is not RuntimeStatus.STOPPED
                     and error.code not in _INVOCATION_REJECTION_CODES
@@ -342,7 +365,9 @@ class Runtime:
                     and getattr(error, "code", None) not in _INVOCATION_REJECTION_CODES
                 ):
                     self._status = RuntimeStatus.FAILED
-                raise _runtime_error(error, stage="invoke") from error
+                failure = _runtime_error(error, stage="invoke")
+                self._client._attach_cleanup_runtime(failure, self._plan)
+                raise failure from error
             if absorb_result:
                 self._absorb(typed_result)
             return typed_result
@@ -952,12 +977,13 @@ class Runtime:
 
             def stop() -> Any:
                 nonlocal stopped
-                result = json.loads(
-                    native.stop_runtime(
-                        json.dumps(self._plan.to_mapping()),
-                        json.dumps(self._runtime.to_mapping()),
+                with self._plugin_resume_lock:
+                    result = json.loads(
+                        native.stop_runtime(
+                            json.dumps(self._plan.to_mapping()),
+                            json.dumps(self._runtime.to_mapping()),
+                        )
                     )
-                )
                 stopped = True
                 return result
 
@@ -1042,6 +1068,18 @@ class Runtime:
         messages = output.get("messages") if isinstance(output, Mapping) else None
         if isinstance(messages, Sequence) and not isinstance(messages, (str, bytes)):
             self._messages = deepcopy(list(messages))
+
+    def _adopt_plugin_runtime(
+        self, plan: dict[str, Any], runtime: dict[str, Any]
+    ) -> None:
+        """Keep the existing SDK owner attached to its replacement lifecycle."""
+        self._status = RuntimeStatus.STOPPED
+        self._client._record_stopped_runtime(self)
+        self._plan = RunPlan.from_mapping(plan)
+        self._runtime = RuntimeHandle.from_mapping(runtime)
+        self._status = RuntimeStatus.ACTIVE
+        with self._client._runtime_records_lock:
+            self._client._runtimes[self.runtime_id] = self
 
     async def __aenter__(self) -> "Runtime":
         return self
@@ -1146,9 +1184,10 @@ async def _run_native_lifecycle(
 ) -> dict[str, Any]:
     observations = {"request_id": request.get("request_id")}
     cleanup_runtime_handle: dict[str, Any] | None = None
+    cleanup_runtime_plan = dict(plan)
 
     def run() -> dict[str, Any]:
-        nonlocal cleanup_runtime_handle
+        nonlocal cleanup_runtime_handle, cleanup_runtime_plan
         plan_json = json.dumps(dict(plan))
         try:
             runtime = json.loads(native.start_runtime(plan_json))
@@ -1167,6 +1206,16 @@ async def _run_native_lifecycle(
             raise failure from error
         observations["runtime_id"] = runtime.get("runtime_id")
         runtime_json = json.dumps(runtime)
+
+        def adopt_plugin_runtime(next_plan: dict, next_runtime: dict) -> None:
+            nonlocal plan_json, runtime_json, cleanup_runtime_plan
+            cleanup_runtime_plan = deepcopy(next_plan)
+            plan_json = json.dumps(next_plan)
+            runtime.clear()
+            runtime.update(next_runtime)
+            runtime_json = json.dumps(runtime)
+            observations["runtime_id"] = runtime.get("runtime_id")
+
         result: dict[str, Any] | None = None
         invoke_error: FabricError | None = None
         try:
@@ -1175,11 +1224,22 @@ async def _run_native_lifecycle(
                     native._begin_run_result(
                         plan_json, runtime_json, json.dumps(dict(request))
                     )
-                result = json.loads(
-                    native.invoke_runtime(
-                        plan_json, runtime_json, json.dumps(dict(request))
+                if runtime.get("adapter_id") == "nvidia.fabric.hermes":
+                    from nemo_fabric._plugin_resume import invoke_with_resume
+
+                    result = invoke_with_resume(
+                        native,
+                        dict(plan),
+                        runtime,
+                        dict(request),
+                        on_replacement=adopt_plugin_runtime,
                     )
-                )
+                else:
+                    result = json.loads(
+                        native.invoke_runtime(
+                            plan_json, runtime_json, json.dumps(dict(request))
+                        )
+                    )
             except FabricError as error:
                 invoke_error = error
                 raise
@@ -1285,10 +1345,12 @@ async def _run_native_lifecycle(
         error._fabric_runtime_evidence = dict(observations)
         if cleanup_runtime_handle is not None:
             error._fabric_cleanup_runtime_handle = cleanup_runtime_handle
+            error._fabric_cleanup_runtime_plan = cleanup_runtime_plan
         raise
     except FabricError as error:
         if cleanup_runtime_handle is not None:
             error._fabric_cleanup_runtime_handle = cleanup_runtime_handle
+            error._fabric_cleanup_runtime_plan = cleanup_runtime_plan
         raise
     except Exception as error:
         raise _runtime_error(error, stage="run") from error

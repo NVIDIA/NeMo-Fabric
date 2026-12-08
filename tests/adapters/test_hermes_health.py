@@ -73,6 +73,18 @@ async def test_hermes_health_uses_fresh_native_diagnostics(hermes_health, level)
     assert runtime._conversation_history is None
 
 
+async def test_hermes_ready_cannot_pass_when_the_native_plugin_config_is_missing(
+    hermes_health, tmp_path
+):
+    runtime, agent = hermes_health
+    runtime._hermes_home = tmp_path
+    runtime._hermes_config_path = tmp_path / "config.yaml"
+    result = await runtime.check("ready")
+    assert result["outcome"] == "unknown"
+    assert result["reason_code"] == "probe_error"
+    agent.run_conversation.assert_not_called()
+
+
 @pytest.mark.parametrize("level", ["live", "active", "ready"])
 @pytest.mark.parametrize("busy", [False, True])
 async def test_mixed_runtime_health_uses_sdk_activity(hermes_health, level, busy):

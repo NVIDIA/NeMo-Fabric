@@ -1,0 +1,479 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Regression tests for durable Hermes plugins and passive inspection."""
+
+import json
+from pathlib import Path
+from unittest.mock import MagicMock
+import subprocess
+
+import pytest
+
+from nemo_fabric_adapter_contract.models import AgentConfig, RuntimeContext
+from nemo_fabric_adapters.common.lifecycle import LifecycleError
+from nemo_fabric_adapters.hermes import configuration, plugins
+
+
+@pytest.fixture(name="plugin_config")
+def plugin_config_fixture():
+    return AgentConfig.from_mapping(
+        {
+            "models": {"default": {"provider": "openai", "model": "test"}},
+            "runtime": {},
+            "harness": {"settings": {}},
+        }
+    )
+
+
+@pytest.fixture(name="plugin_context")
+def plugin_context_fixture(tmp_path):
+    return RuntimeContext.from_mapping(
+        {
+            "runtime_id": "runtime-plugins",
+            "invocation_id": "invoke-1",
+            "request_id": "request-1",
+            "state_dir": str(tmp_path / "state"),
+            "environment": {
+                "environment_id": "env-1",
+                "provider": "local",
+                "workspace": str(tmp_path),
+                "control_location": "external_control",
+                "ownership": "caller_owned",
+            },
+            "artifacts": {"root": str(tmp_path / "artifacts")},
+        }
+    )
+
+
+@pytest.fixture(name="managed_environment")
+def managed_environment_fixture(tmp_path, monkeypatch):
+    from nemo_fabric_adapters.hermes import plugin_environment
+    import importlib.metadata
+
+    home, selected, site = (
+        tmp_path / "home",
+        tmp_path / "environment",
+        tmp_path / "site",
+    )
+    home.mkdir()
+    site.mkdir()
+    (home / "config.yaml").write_text(
+        "plugins: {enabled: [agent-plugin], disabled: [agent-off]}\n"
+    )
+    version = importlib.metadata.version("nemo-fabric-adapters-hermes")
+    for name in (
+        "nemo-fabric-adapters-hermes",
+        "nemo-fabric-adapters-common",
+        "nemo-fabric-adapter-contract",
+        "nemo-fabric-evidence",
+    ):
+        metadata = site / (name.replace("-", "_") + "-" + version + ".dist-info")
+        metadata.mkdir()
+        (metadata / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+        )
+    api = MagicMock()
+    api.committed_venv.return_value = selected
+    api.site_packages.return_value = site
+    monkeypatch.setattr(plugin_environment, "_environment_api", lambda: api)
+    verify = MagicMock()
+    monkeypatch.setattr(plugin_environment.subprocess, "run", verify)
+    return home, api, verify
+
+
+def test_config_regeneration_preserves_agent_plugin_choices(tmp_path, plugin_config):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "plugins:\n  enabled: [agent-on]\n  disabled: [agent-off]\n  entries:\n    agent-on:\n      settings: {greeting: hello}\n"
+    )
+    _, result = configuration.write_hermes_config(
+        plugin_config, tmp_path, workspace=str(tmp_path)
+    )
+    assert result["plugins"]["enabled"] == ["agent-on"]
+    assert result["plugins"]["disabled"] == ["agent-off"]
+    assert result["plugins"]["entries"]["agent-on"]["settings"] == {"greeting": "hello"}
+
+
+def test_removed_fabric_setting_preserves_unrelated_agent_choice(
+    tmp_path, plugin_config
+):
+    plugin_config.harness.settings = {
+        "plugins": {"bundled": {"entries": {"owned": {"enabled": True}}}}
+    }
+    path, _ = configuration.write_hermes_config(
+        plugin_config, tmp_path, workspace=str(tmp_path)
+    )
+    path.write_text("plugins:\n  enabled: [owned, agent-on]\n  disabled: [agent-off]\n")
+    plugin_config.harness.settings = {}
+    _, result = configuration.write_hermes_config(
+        plugin_config, tmp_path, workspace=str(tmp_path)
+    )
+    assert result["plugins"]["enabled"] == ["agent-on"]
+    assert result["plugins"]["disabled"] == ["agent-off"]
+
+
+def test_explicit_fabric_setting_wins_without_erasing_other_choices(
+    tmp_path, plugin_config
+):
+    (tmp_path / "config.yaml").write_text("plugins:\n  enabled: [agent-on, owned]\n")
+    plugin_config.harness.settings = {
+        "plugins": {"bundled": {"entries": {"owned": {"enabled": False}}}}
+    }
+    _, result = configuration.write_hermes_config(
+        plugin_config, tmp_path, workspace=str(tmp_path)
+    )
+    assert result["plugins"]["enabled"] == ["agent-on"]
+    assert result["plugins"]["disabled"] == ["owned"]
+
+
+@pytest.mark.parametrize("missing", ["state_dir", "artifacts", "sdk"])
+def test_plugin_enablement_requires_durable_cold_resume(
+    plugin_config, plugin_context, missing
+):
+    if missing == "state_dir":
+        plugin_context.state_dir = None
+    elif missing == "artifacts":
+        plugin_context.artifacts.root = None
+    else:
+        plugin_config.harness.settings = {"sdk": {"enabled": False}}
+    with pytest.raises(LifecycleError) as caught:
+        plugins.validate_persistence(plugin_config, plugin_context, ["agent-on"])
+    assert caught.value.code == "hermes_plugin_persistence_required"
+    assert "keep_state" in str(caught.value)
+
+
+def test_empty_plugin_selection_does_not_require_persistence(
+    plugin_config, plugin_context
+):
+    plugin_context.state_dir = None
+    plugins.validate_persistence(plugin_config, plugin_context, [])
+
+
+def test_runtime_support_name_is_reserved():
+    with pytest.raises(LifecycleError, match="reserved"):
+        plugins.native_section({"plugins_enabled": ["fabric-runtime-support"]})
+
+
+def test_inspection_option_is_not_written_as_a_native_hermes_control():
+    assert plugins.native_section({"plugins": {"auto_inspect": False}}) == {}
+
+
+def test_no_selected_environment_never_creates_support_state(tmp_path, monkeypatch):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    api = MagicMock()
+    api.committed_venv.return_value = None
+    monkeypatch.setattr(plugin_environment, "_environment_api", lambda: api)
+    plugin_environment.prepare(tmp_path, relay_enabled=False)
+    api.sync_venv.assert_not_called()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_support_preparation_preserves_agent_choices_and_reuses_the_environment(
+    managed_environment,
+):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    home, api, verify = managed_environment
+    plugin_environment.prepare(home, relay_enabled=True)
+    assert plugins.read_native_section(home)["enabled"] == [
+        "agent-plugin",
+        "fabric-runtime-support",
+    ]
+    assert plugins.read_native_section(home)["disabled"] == ["agent-off"]
+    assert (
+        "[relay]==" in (home / "plugins/fabric-runtime-support/plugin.yaml").read_text()
+    )
+    api.sync_venv.assert_called_once()
+    api.sync_venv.reset_mock()
+    plugin_environment.prepare(home, relay_enabled=True)
+    api.sync_venv.assert_not_called()
+    assert verify.call_count == 2
+
+
+def test_disabled_support_is_repaired_without_disabling_the_agent_plugin(
+    managed_environment,
+):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    home, api, _ = managed_environment
+    plugin_environment.prepare(home, relay_enabled=False)
+    (home / "config.yaml").write_text(
+        "plugins: {enabled: [agent-plugin], disabled: [fabric-runtime-support, agent-off]}\n"
+    )
+    plugin_environment.prepare(home, relay_enabled=False)
+    assert plugins.read_native_section(home)["enabled"] == [
+        "agent-plugin",
+        "fabric-runtime-support",
+    ]
+    assert plugins.read_native_section(home)["disabled"] == ["agent-off"]
+
+
+@pytest.mark.parametrize("failure", ["resolver", "verification"])
+def test_support_failures_are_explicit_and_do_not_expose_package_source_secrets(
+    managed_environment, failure
+):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    home, api, verify = managed_environment
+    if failure == "resolver":
+        api.sync_venv.side_effect = RuntimeError(
+            "https://credential:secret@package-source.invalid"
+        )
+    else:
+        verify.side_effect = subprocess.CalledProcessError(1, ["python"])
+    with pytest.raises(LifecycleError) as caught:
+        plugin_environment.prepare(home, relay_enabled=False)
+    assert caught.value.code == "hermes_support_environment_failed"
+    assert "credential" not in caught.value.message
+    assert "secret" not in caught.value.message
+    import traceback
+
+    assert "credential" not in "".join(traceback.format_exception(caught.value))
+
+
+def test_unchanged_state_skips_deep_inspection(tmp_path, monkeypatch):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    inspect = MagicMock(return_value={"plugins": [], "restart_required": False})
+    monkeypatch.setattr(plugin_environment, "inspect_state", inspect)
+    monitor = plugin_environment.PluginMonitor(tmp_path, enabled=True)
+    assert monitor.check()["restart_required"] is False
+    assert monitor.check()["restart_required"] is False
+    inspect.assert_called_once()
+    (tmp_path / "config.yaml").write_text("plugins: {enabled: [new]}\n")
+    monitor.check()
+    assert inspect.call_count == 2
+
+
+def test_disabled_automatic_inspection_never_runs_deep_checks(tmp_path, monkeypatch):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    inspect = MagicMock()
+    monkeypatch.setattr(plugin_environment, "inspect_state", inspect)
+    monitor = plugin_environment.PluginMonitor(tmp_path, enabled=False)
+    assert monitor.check() is None
+    inspect.assert_not_called()
+
+
+def test_inspection_waits_for_publication_without_repairing(tmp_path, monkeypatch):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    state = tmp_path / "installs" / "install-key"
+    state.mkdir(parents=True)
+    (state / "publication.json").write_text(json.dumps({"committed": False}))
+    inspect = MagicMock()
+    monkeypatch.setattr(plugin_environment, "inspect_state", inspect)
+    monitor = plugin_environment.PluginMonitor(tmp_path, enabled=True)
+    assert monitor.check() is None
+    inspect.assert_not_called()
+
+
+def test_bootstrap_cannot_replace_the_adapter_process(monkeypatch):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    def import_bootstrap(name):
+        import os
+
+        os.execv("/should-not-run", ["/should-not-run"])
+
+    monkeypatch.setattr(plugin_environment.importlib, "import_module", import_bootstrap)
+    with pytest.raises(LifecycleError) as caught:
+        plugin_environment.bootstrap()
+    assert caught.value.code == "hermes_support_environment_failed"
+
+
+def test_bootstrap_disables_source_update_completion_only_during_import(monkeypatch):
+    import os
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "original"
+
+    def import_bootstrap(name):
+        assert os.environ["HERMES_DISABLE_LAZY_INSTALLS"] == "1"
+
+    monkeypatch.setattr(plugin_environment.importlib, "import_module", import_bootstrap)
+    plugin_environment.bootstrap()
+    assert os.environ["HERMES_DISABLE_LAZY_INSTALLS"] == "original"
+
+
+def test_plugin_result_does_not_expose_native_exception_text():
+    listed = [
+        {
+            "name": "broken",
+            "key": "broken",
+            "enabled": True,
+            "error": "credential=never-expose-this",
+            "source": "user",
+        }
+    ]
+    result = plugins.observed_plugins(["broken"], listed)
+    assert result == [
+        {
+            "name": "broken",
+            "enabled": True,
+            "loaded": False,
+            "error": {
+                "code": "hermes_plugin_load_failed",
+                "message": "Enabled plugin failed to load",
+            },
+        }
+    ]
+    assert "never-expose-this" not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "hermes plugins enable example",
+        "python -m hermes_cli.main plugins install example",
+        "cd /workspace && hermes plugins enable example",
+    ],
+)
+def test_late_plugin_enablement_returns_a_tool_refusal_without_retention(
+    plugin_config, plugin_context, command
+):
+    plugin_context.state_dir = None
+    refusal = plugins.validate_enabling_tool(
+        plugin_config, plugin_context, "terminal", {"command": command}
+    )
+    assert refusal["action"] == "block"
+    assert "runtime.keep_state" in refusal["message"]
+
+
+def test_late_plugin_enablement_is_allowed_with_retention(
+    plugin_config, plugin_context
+):
+    assert (
+        plugins.validate_enabling_tool(
+            plugin_config,
+            plugin_context,
+            "terminal",
+            {"command": "hermes plugins enable example"},
+        )
+        is None
+    )
+
+
+def test_an_enabled_plugin_load_error_does_not_trigger_restart(tmp_path, monkeypatch):
+    pytest.importorskip("run_agent")
+    from hermes_cli import plugins as native_plugins
+    from hermes_cli import plugins_loader
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    (tmp_path / "config.yaml").write_text("plugins: {enabled: [broken]}\n")
+    manifest = MagicMock(name="manifest")
+    manifest.name = "broken"
+    manager = MagicMock()
+    manager.list_plugins.return_value = [
+        {"name": "broken", "key": "broken", "enabled": True, "error": "bad code"}
+    ]
+    monkeypatch.setattr(native_plugins, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(
+        native_plugins, "collect_directory_manifests", lambda: [manifest]
+    )
+    monkeypatch.setattr(
+        plugins_loader, "missing_python_dependencies", lambda manifest: []
+    )
+    assert plugin_environment.inspect_state(tmp_path)["restart_required"] is False
+
+
+def test_resolver_child_output_does_not_reach_adapter_diagnostics(
+    monkeypatch, capfd, tmp_path
+):
+    import sys
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    run = subprocess.run
+
+    def resolver_child(argv, **kwargs):
+        return run(
+            [sys.executable, "-c", "import os; os.write(2, b'private-package-source')"],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(plugin_environment.subprocess, "run", resolver_child)
+    plugin_environment._sync_environment(tmp_path)
+    assert "private-package-source" not in capfd.readouterr().err
+
+
+def test_tool_refusal_survives_native_rediscovery(plugin_config, plugin_context):
+    plugin_context.state_dir = None
+    manager = MagicMock()
+    manager.invoke_hook.return_value = []
+    restore = plugins.install_tool_guard(
+        manager,
+        lambda name, args: plugins.validate_enabling_tool(
+            plugin_config, plugin_context, name, args
+        ),
+    )
+    manager._hooks.clear()
+    result = manager.invoke_hook(
+        "pre_tool_call",
+        tool_name="terminal",
+        args={"command": "hermes plugins enable example"},
+    )
+    assert result[0]["action"] == "block"
+    restore()
+    assert manager.invoke_hook("pre_tool_call", tool_name="terminal", args={}) == []
+
+
+def test_native_host_rejects_late_plugin_enablement_without_sdk_resume(plugin_config):
+    from nemo_fabric_adapters.hermes import native
+
+    manager = MagicMock()
+    manager.invoke_hook.return_value = []
+    native.configure_plugin_guard(plugin_config, manager=manager)
+    result = manager.invoke_hook(
+        "pre_tool_call",
+        tool_name="terminal",
+        args={"command": "hermes plugins enable example"},
+    )
+    assert result[0]["action"] == "block"
+    assert "cold-resume" in result[0]["message"]
+
+
+def test_updated_loaded_plugin_requires_activation(tmp_path, monkeypatch):
+    pytest.importorskip("run_agent")
+    from hermes_cli import plugins as native_plugins, plugins_loader
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    (tmp_path / "config.yaml").write_text("plugins: {enabled: [updated]}\n")
+    manifest = MagicMock()
+    manifest.name = "updated"
+    manifest.version = "2.0"
+    manager = MagicMock()
+    manager.list_plugins.return_value = [
+        {
+            "name": "updated",
+            "key": "updated",
+            "enabled": True,
+            "version": "1.0",
+            "error": None,
+        }
+    ]
+    monkeypatch.setattr(native_plugins, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(
+        native_plugins, "collect_directory_manifests", lambda: [manifest]
+    )
+    monkeypatch.setattr(
+        plugins_loader, "missing_python_dependencies", lambda manifest: []
+    )
+    assert plugin_environment.inspect_state(tmp_path)["restart_required"] is True
+
+
+def test_retained_plugin_start_failure_does_not_publish_native_secrets():
+    listed = [
+        {
+            "name": "retained",
+            "key": "retained",
+            "enabled": True,
+            "error": "cannot fetch https://credential:private-token@packages.invalid",
+        }
+    ]
+    with pytest.raises(LifecycleError) as caught:
+        plugins.check_enabled([("Hermes retained plugins", "retained")], listed)
+    assert caught.value.code == "hermes_plugin_unavailable"
+    assert "private-token" not in str(caught.value)
+    assert "private-token" not in json.dumps(caught.value.metadata)

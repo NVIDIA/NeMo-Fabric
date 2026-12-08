@@ -853,7 +853,7 @@
         },
         "plugins": {
           "agent_installed": {
-            "supported": false
+            "supported": true
           },
           "bundled": {
             "supports_disable": true,
@@ -1081,10 +1081,15 @@
             },
             "plugins": {
               "additionalProperties": false,
-              "description": "Hermes plugins, translated to Hermes's native plugins section in config.yaml. A plugin id may appear in only one section. The other fields are Hermes's own plugin controls and are written as they are. Plugins the agent installs itself are not supported.",
+              "description": "Hermes plugins. Enablement, including plugins installed by the agent, requires runtime.keep_state, retained artifact storage, and the SDK cold-resume path. Fabric preserves agent-owned enable/disable choices. A plugin id may appear in only one section. auto_inspect is Fabric-owned; the other controls are translated to Hermes config.yaml. fabric-runtime-support is reserved for Fabric.",
               "properties": {
                 "auto_apply": {
                   "description": "Whether the update check applies Git plugin updates unattended. Hermes's default is false.",
+                  "type": "boolean"
+                },
+                "auto_inspect": {
+                  "default": true,
+                  "description": "Inspect committed plugin changes after completed tool batches and before SDK invocations. Cold resume only for a verified activation or dependency gap. false disables automatic inspection and plugin-triggered cold resume; startup validation and readiness checks still apply.",
                   "type": "boolean"
                 },
                 "auto_update_check_hours": {
@@ -1181,7 +1186,7 @@
             },
             "plugins_enabled": {
               "default": [],
-              "description": "Hermes plugin keys or names to turn on; prefer plugins.bundled or plugins.external. Start fails when an identifier is absent or did not load.",
+              "description": "Hermes plugin keys or names to turn on; prefer plugins.bundled or plugins.external. Requires runtime.keep_state, retained artifact storage, and SDK cold resume. Start fails when an identifier is absent or did not load.",
               "items": {
                 "minLength": 1,
                 "type": "string"
@@ -1333,7 +1338,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "312e9d361f1dc3fdd369d231923b254e160267eb02c7288c0e90ea99df2805f7",
+      "sha256": "5d76ddcb4a3675e31c0447cfa191226fb0da2a34a94c9cd01cff70c758328738",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {
