@@ -20,7 +20,9 @@
       "instructions.system",
       "runtime.max_turns",
       "skills",
-      "mcp"
+      "mcp",
+      "tools.enabled",
+      "tools.blocked"
     ],
     "system_instruction_modes": [
       "replace",
@@ -186,6 +188,26 @@
                   ]
                 }
               }
+            }
+          }
+        }
+      },
+      "tools": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "const": "bash"
+            }
+          },
+          "blocked": {
+            "type": "array",
+            "items": {
+              "const": "bash"
             }
           }
         }

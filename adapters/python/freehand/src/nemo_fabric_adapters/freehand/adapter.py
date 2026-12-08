@@ -22,7 +22,7 @@ from nemo_fabric_adapter_contract import models as contract
 from nemo_fabric_adapters.common import instructions as common_instructions
 from nemo_fabric_adapters.common import lifecycle
 from nemo_fabric_adapters.common.utils import normalize_user_input
-from nemo_fabric_adapters.freehand.configuration import harness_settings
+from nemo_fabric_adapters.freehand.configuration import bash_enabled, harness_settings
 from nemo_fabric_adapters.freehand.skills import skill_context
 from nemo_fabric_adapters.freehand.mcp import native_servers
 
@@ -95,6 +95,7 @@ class FreehandRuntime:
             raise lifecycle.LifecycleError(
                 "freehand_invalid_sampling_config", "top_p requires openai-chat"
             )
+        allow_bash = bash_enabled(config)
         settings = harness_settings(config)
         instruction = common_instructions.system_instruction(
             config, adapter="Freehand", supported_modes={"replace", "append"}
@@ -104,7 +105,6 @@ class FreehandRuntime:
             or (config.harness and config.harness.extensions)
             or (config.instructions and config.instructions.extensions)
             or (instruction and instruction.extensions)
-            or config.tools
             or config.workflow
             or (config.runtime and config.runtime.extensions)
             or context.session_ref
@@ -112,7 +112,7 @@ class FreehandRuntime:
         ):
             raise lifecycle.LifecycleError(
                 "freehand_unsupported_config",
-                "Freehand supports models, system instructions, and runtime.max_turns only",
+                "Freehand does not support the supplied configuration block",
             )
         base_url = model.base_url or _PROVIDERS[model.provider]
         if not base_url:
@@ -185,6 +185,7 @@ class FreehandRuntime:
             encoding="utf-8",
         )
         self._agent = FabricAgent(root)
+        self._agent.bash_enabled = allow_bash
         self._agent.start()
         if instruction is not None:
             # Native startup expands its own {transcript_path}/{image_part}

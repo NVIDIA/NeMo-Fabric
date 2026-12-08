@@ -122,6 +122,8 @@ def test_descriptor_claims_lifecycle_and_system_instructions():
         "runtime.max_turns",
         "skills",
         "mcp",
+        "tools.enabled",
+        "tools.blocked",
     ]
     assert descriptor["config"]["system_instruction_modes"] == ["replace", "append"]
     assert descriptor["capabilities"] == dict.fromkeys(

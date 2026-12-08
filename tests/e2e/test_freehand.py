@@ -26,6 +26,7 @@ from nemo_fabric import (
     ModelConfig,
     RuntimeConfig,
     SkillConfig,
+    ToolsConfig,
     inspect_adapter,
 )
 
@@ -412,3 +413,28 @@ async def test_native_mcp_command_round_trip(
             f"{api_server}/_mcp_authorization_headers", timeout=5
         ).json()
         assert headers and all(value == "Bearer MCP_RESULT_MARKER" for value in headers)
+
+
+@pytest.mark.parametrize("policy", [{"enabled": []}, {"blocked": ["bash"]}])
+async def test_disabled_bash_cannot_be_forced(
+    freehand_config, api_server, tmp_path, policy
+):
+    marker = tmp_path / "must-not-exist"
+    freehand_config.tools = ToolsConfig(**policy)
+    requests.post(
+        f"{api_server}/_scenario",
+        json={
+            "tool_call": {
+                "name": "bash",
+                "arguments": {"command": f"touch {marker}"},
+                "force": True,
+            }
+        },
+        timeout=5,
+    ).raise_for_status()
+    result = await Fabric().run(freehand_config, input="Review the file without tools.")
+    assert result.status == "succeeded", result.to_mapping()
+    assert not marker.exists()
+    captured = requests.get(f"{api_server}/_requests", timeout=5).json()
+    assert all(request["tools"] == [] for request in captured)
+    assert "blocked by Fabric tool policy" in json.dumps(captured[-1])

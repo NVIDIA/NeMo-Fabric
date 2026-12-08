@@ -824,7 +824,9 @@
             "instructions.system",
             "runtime.max_turns",
             "skills",
-            "mcp"
+            "mcp",
+            "tools.enabled",
+            "tools.blocked"
           ],
           "system_instruction_modes": [
             "replace",
@@ -857,6 +859,26 @@
             "models": {
               "maxProperties": 1,
               "minProperties": 1,
+              "type": "object"
+            },
+            "tools": {
+              "properties": {
+                "blocked": {
+                  "items": {
+                    "const": "bash"
+                  },
+                  "type": "array"
+                },
+                "enabled": {
+                  "items": {
+                    "const": "bash"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              },
               "type": "object"
             }
           },
@@ -1027,7 +1049,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "87f1e786fb5d61158b1f82eac4490cf5467e91a4982d1de6776f3d81806b195d",
+      "sha256": "4c5d1c38efbdd0326e11091459777529e8a74121522e4656390d5289c67c5c87",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {

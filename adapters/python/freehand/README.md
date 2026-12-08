@@ -66,7 +66,7 @@ Startup initializes the native agent without inference. Each invocation uses `Ag
 | `runtime.timeout_seconds` | Fabric's total invocation deadline. Expiry aborts native work and requires a new runtime. |
 | `environment.workspace` | Existing working directory for native shell commands. |
 
-The adapter rejects tool policies and registered workflows. It does not load the user's project instruction files or attach user lifecycle hooks. Calls use API-key authentication; interactive sign-in is outside this adapter's scope.
+The adapter rejects registered workflows and custom tool definitions. It does not load the user's project instruction files or attach user lifecycle hooks. Calls use API-key authentication; interactive sign-in is outside this adapter's scope.
 
 ## System Instructions (Phase 2.1)
 
@@ -111,10 +111,16 @@ Stdio uses the configured executable, arguments, environment, and runtime worksp
 
 Managed OAuth/service-account authentication and MCP tool filters are rejected. Use explicit environment/header references for existing credentials. Bash can run arbitrary commands, so the adapter cannot claim to enforce a per-MCP-tool restriction or a shell sandbox.
 
+## Tool Policy (Phase 2.6)
+
+Freehand exposes one native tool: `bash`. Use `tools.enabled: ["bash"]` to allow it, `tools.enabled: []` to disable all tools, or `tools.blocked: ["bash"]` to block it. Omission preserves native tool access. Unknown tool names and custom tool definitions fail validation.
+
+A disabled tool is removed from model requests and rejected again at execution, including a forged tool call. Disabling bash also disables command-based MCP access and skill-file reads. Allowing bash allows arbitrary shell commands; command-level allowlists, read-only shell policies, and per-MCP-tool filters are not claimed. Use process/container isolation for workspace security.
+
 ## Results and Limits
 
 Only native `done` and `replied` statuses count as success. Turn limits, refusal, context exhaustion, and native errors return failed results. Available usage is invocation-local, including on failed runs. Missing counters remain unknown; provider-reported cost is separate from Freehand's price-table estimates and only the former populates normalized cost.
 
 Retained context is bounded at 16 MiB of serialized native messages before each model request. Exceeding the bound fails the invocation and requires a new runtime. Shell output and transcript edits otherwise follow Freehand's native behavior. NeMo Fabric supplies no additional sandbox; use a dedicated workspace and the appropriate process/container boundary for shell execution.
 
-The adapter supports one active invocation per runtime. Phase 1 implements the buffered lifecycle; phase 2.1 adds system-instruction configuration, and phase 2.2 adds output-token limits. The remaining phase-2 tool controls are planned separately. User-facing cancellation/steering, cold resume, native interfaces, OpenShell deployment qualification, Harbor qualification, Relay, and streaming are deferred. Internal timeout cleanup does not advertise the optional cancellation capability.
+The adapter supports one active invocation per runtime. Phase 1 implements the buffered lifecycle; phase 2.1 adds system-instruction configuration, and phase 2.2 adds output-token limits. Phase 2 also adds bounded harness settings, explicit skills, command-based MCP, and native tool policy. User-facing cancellation/steering, cold resume, native interfaces, OpenShell deployment qualification, Harbor qualification, Relay, and streaming are deferred. Internal timeout cleanup does not advertise the optional cancellation capability.

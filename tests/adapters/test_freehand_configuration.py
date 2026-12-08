@@ -44,3 +44,27 @@ def test_unsupported_settings(settings):
     )
     with pytest.raises(LifecycleError):
         harness_settings(config)
+
+
+@pytest.mark.parametrize(
+    "options,allowed",
+    [
+        ({}, True),
+        ({"enabled": ["bash"]}, True),
+        ({"enabled": []}, False),
+        ({"blocked": ["bash"]}, False),
+    ],
+)
+def test_native_tool_policy(options, allowed):
+    from nemo_fabric_adapters.freehand.configuration import bash_enabled
+
+    config = contract.AgentConfig(tools=contract.AgentToolsConfig(**options))
+    assert bash_enabled(config) is allowed
+
+
+def test_unknown_tool_is_rejected():
+    from nemo_fabric_adapters.freehand.configuration import bash_enabled
+
+    config = contract.AgentConfig(tools=contract.AgentToolsConfig(enabled=["read"]))
+    with pytest.raises(LifecycleError, match="only the bash"):
+        bash_enabled(config)

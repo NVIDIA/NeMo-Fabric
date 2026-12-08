@@ -38,3 +38,21 @@ def harness_settings(config):
                 metadata={"field": f"harness.settings.{key}"},
             )
     return dict(settings)
+
+
+def bash_enabled(config):
+    tools = config.tools
+    if tools is None:
+        return True
+    if tools.definitions or tools.extensions:
+        raise LifecycleError(
+            "freehand_unsupported_tools",
+            "Custom tool definitions and tool extensions are unsupported",
+        )
+    if set((tools.enabled or []) + tools.blocked) - {"bash"}:
+        raise LifecycleError(
+            "freehand_unknown_tool", "Freehand exposes only the bash tool"
+        )
+    return (
+        tools.enabled is None or "bash" in tools.enabled
+    ) and "bash" not in tools.blocked

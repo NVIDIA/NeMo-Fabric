@@ -42,6 +42,15 @@ class ObservedChat(Chat):
 class FabricAgent(Agent):
     """Retain native context while observing only invocation-local usage."""
 
+    @property
+    def tools(self):
+        return super().tools if getattr(self, "bash_enabled", True) else []
+
+    def tool_bash(self, args, k):
+        if not getattr(self, "bash_enabled", True):
+            return "bash: blocked by Fabric tool policy"
+        return super().tool_bash(args, k)
+
     def reset_usage(self):
         self.usage_totals = {
             "input_tokens": 0,
