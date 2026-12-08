@@ -14,7 +14,6 @@ FABRIC_HERMES_REQUIRE_FRONTENDS is set, as CI sets it.
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import json
 import os
 import re
@@ -22,7 +21,6 @@ import socket
 import sqlite3
 import struct
 import sys
-import termios
 import time
 import uuid
 from pathlib import Path
@@ -148,6 +146,11 @@ class _Terminal:
         self._master = -1
 
     async def attach(self, connection: Path) -> None:
+        # POSIX-only modules, imported here so the module still collects (and
+        # skips) on Windows.
+        import fcntl
+        import termios
+
         self._master, slave = os.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
         try:
