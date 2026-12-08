@@ -711,7 +711,6 @@ async def _control_invocation(state, operation, request):
         or done.done()
         or request.get("runtime_id") != state.runtime_id
         or request.get("invocation_id") != context.invocation_id
-        or operation == "cancel" and request.get("request_id") != context.request_id
     ):
         return result
     callback = getattr(state.runtime, operation, None)

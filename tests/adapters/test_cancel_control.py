@@ -34,6 +34,7 @@ def turn_payload_fixture():
 async def test_cancel_targets_active_invocation_and_preserves_result(
     turn_payload, wait_for_turn_start
 ):
+    turn_payload["runtime_context"]["request_id"] = "q" * 131073
     started, release = asyncio.Event(), asyncio.Event()
     runtime = MagicMock(spec=["invoke", "cancel"])
 
@@ -58,16 +59,14 @@ async def test_cancel_targets_active_invocation_and_preserves_result(
         bad = await lifecycle._control_invocation(
             state,
             "cancel",
-            dict(
-                runtime_id="r", request_id="q", invocation_id="other", timeout_seconds=1
-            ),
+            dict(runtime_id="r", invocation_id="other", timeout_seconds=1),
         )
         assert bad["outcome"] == "rejected"
         runtime.cancel.assert_not_awaited()
         report = await lifecycle._control_invocation(
             state,
             "cancel",
-            dict(runtime_id="r", request_id="q", invocation_id="i", timeout_seconds=1),
+            dict(runtime_id="r", invocation_id="i", timeout_seconds=1),
         )
         assert report["outcome"] == "cancelled"
         result = await task
@@ -76,7 +75,7 @@ async def test_cancel_targets_active_invocation_and_preserves_result(
         late = await lifecycle._control_invocation(
             state,
             "cancel",
-            dict(runtime_id="r", request_id="q", invocation_id="i", timeout_seconds=1),
+            dict(runtime_id="r", invocation_id="i", timeout_seconds=1),
         )
         assert late["outcome"] == "rejected"
         assert runtime.cancel.await_count == 1
@@ -100,7 +99,6 @@ async def test_cancel_channel_rejects_invalid_or_replayed_requests(tmp_path, cas
     payload = dict(
         operation="cancel",
         runtime_id="r",
-        request_id="q",
         invocation_id="i",
         timeout_seconds=1,
         deadline_millis=int((time.time()+1)*1000),
@@ -164,9 +162,7 @@ async def test_cancel_timeout_keeps_original_result_tracking(
         report = await lifecycle._control_invocation(
             state,
             "cancel",
-            dict(
-                runtime_id="r", request_id="q", invocation_id="i", timeout_seconds=0.01
-            ),
+            dict(runtime_id="r", invocation_id="i", timeout_seconds=0.01),
         )
         assert report["outcome"] == "pending"
         assert not task.done()
@@ -203,7 +199,7 @@ async def test_cancel_does_not_claim_readiness_without_adapter_evidence(
         report = await lifecycle._control_invocation(
             state,
             "cancel",
-            dict(runtime_id="r", request_id="q", invocation_id="i", timeout_seconds=1),
+            dict(runtime_id="r", invocation_id="i", timeout_seconds=1),
         )
         assert report["outcome"] == "cancelled"
         assert report["session_readiness"] == "blocked"
@@ -252,7 +248,6 @@ async def test_cancel_health_transport_returns_pending_before_deadline(
         dict(
             operation="cancel",
             runtime_id="r",
-            request_id="q",
             invocation_id="i",
             timeout_seconds=0.1,
             deadline_millis=int((time.time()+0.1)*1000),
@@ -312,7 +307,6 @@ async def test_slow_readiness_preserves_confirmed_cancelled_outcome(turn_payload
                 "cancel",
                 dict(
                     runtime_id="r",
-                    request_id="q",
                     invocation_id="i",
                     timeout_seconds=0.1,
                 ),

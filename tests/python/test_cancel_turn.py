@@ -186,7 +186,8 @@ async def test_cancel_does_not_dispatch_after_local_deadline(monkeypatch):
         ("a\x00b", False),
         ("界", True),
         ("界" * 1024, True),
-        ("界" * 1025, False),
+        pytest.param("界" * 1025, True, id="long-unicode"),
+        pytest.param("q" * 131073, True, id="long-ascii"),
     ],
 )
 def test_cancel_request_schema_matches_identifier_validation(request_id, valid):
@@ -202,6 +203,34 @@ def test_cancel_request_schema_matches_identifier_validation(request_id, valid):
     request = {"request_id": request_id, "timeout_seconds": 3.0}
     if valid:
         jsonschema.validate(request, schema)
+        from nemo_fabric.cancel import CancelRequest
+
+        assert CancelRequest(**request).request_id == request_id
     else:
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(request, schema)
+        from pydantic import ValidationError
+        from nemo_fabric.cancel import CancelRequest
+
+        with pytest.raises(ValidationError):
+            CancelRequest(**request)
+
+
+@pytest.mark.parametrize("flag_id", [None, "different"])
+def test_cancel_command_accepts_original_id_in_stdin(monkeypatch, flag_id):
+    from io import TextIOWrapper, BytesIO
+    from nemo_fabric.runtime_server.protocol import ProtocolError
+
+    request_id = "q" * 131073
+    payload = {"request_id": request_id}
+    monkeypatch.setattr(
+        "sys.stdin", TextIOWrapper(BytesIO(json.dumps(payload).encode()))
+    )
+    arguments = ["cancel", "--agent", "demo", "--runtime-id", "r", "--request", "-"]
+    if flag_id is not None:
+        with pytest.raises(ProtocolError):
+            cli.parse_command(arguments + ["--request-id", flag_id])
+    else:
+        command = cli.parse_command(arguments)
+        protocol.validate_request(command)
+        assert command["request_id"] == request_id

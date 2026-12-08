@@ -154,7 +154,7 @@ async def client(
                 if remaining <= 0:
                     raise TimeoutError()
                 forwarded = {**request, "timeout_seconds": remaining}
-                if operation == "steer":
+                if operation in {"steer", "cancel"}:
                     # Both ends of this Unix socket share the host monotonic clock.
                     forwarded["deadline_monotonic"] = deadline
                 encoded = encode_request(forwarded)

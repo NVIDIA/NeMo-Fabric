@@ -171,10 +171,17 @@ class RuntimeServer:
                 stage = "cancel"
                 if owned.runtime is None or owned.state != "running":
                     raise ProtocolError("runtime_unavailable", stage)
+                timeout = request.get("timeout_seconds", 3.0)
+                if "deadline_monotonic" in request:
+                    timeout = min(
+                        timeout, request["deadline_monotonic"] - time.monotonic()
+                    )
+                if timeout <= 0:
+                    raise ProtocolError("cancel_failed", stage)
                 changed, effects = None, "unknown"
                 report = await owned.runtime.cancel(
                     request_id=request["request_id"],
-                    timeout_seconds=request.get("timeout_seconds", 3.0),
+                    timeout_seconds=timeout,
                 )
                 return envelope(operation, report.to_mapping(), changed=None)
             if operation == "steer":

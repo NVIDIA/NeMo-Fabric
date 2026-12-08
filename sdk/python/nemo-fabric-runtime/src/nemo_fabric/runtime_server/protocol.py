@@ -204,6 +204,12 @@ def validate_request(request: Any) -> str:
         allowed.add("session_ref")
     if operation == "cancel":
         allowed.add("timeout_seconds")
+        allowed.add("deadline_monotonic")
+        if "deadline_monotonic" in request and (
+            type(request["deadline_monotonic"]) not in (int, float)
+            or not 0 < request["deadline_monotonic"] <= sys.float_info.max
+        ):
+            raise ProtocolError()
 
         from nemo_fabric.cancel import CancelRequest
 

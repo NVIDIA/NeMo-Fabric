@@ -1789,11 +1789,10 @@ impl TaskCommand {
                     agent,
                     "--runtime-id".into(),
                     runtime_id,
-                    "--request-id".into(),
-                    request_id,
                 ]);
 
-                return Ok(("cancel", arguments, None));
+                arguments.extend(["--request".into(), "-".into()]);
+                return Ok(("cancel", arguments, Some(json!({"request_id": request_id}))));
             }
             Self::Steer {
                 agent,
@@ -4149,9 +4148,7 @@ mod tests {
         .unwrap();
         let calls = calls.lock().unwrap();
         assert!(
-            calls
-                .iter()
-                .any(|call| call.contains("--request-id --timeout-seconds:")),
+            calls.iter().any(|call| call.contains("--request -:")),
             "{calls:?}"
         );
     }
@@ -4784,12 +4781,21 @@ mod steer_command_tests {
 mod cancel_command_tests {
     use super::*;
     #[test]
+    fn long_original_id_uses_stdin() {
+        let request_id = "q".repeat(131073);
+        let command: TaskCommand = serde_json::from_value(json!({"operation":"cancel", "agent":"demo", "runtime_id":"r", "request_id":request_id, "timeout_seconds":1.0})).unwrap();
+        let (_, args, payload) = command.arguments().unwrap();
+        assert!(args.iter().all(|value| value.len() < 1024));
+        assert_eq!(payload.unwrap()["request_id"], request_id);
+    }
+
+    #[test]
     fn forwards_exact_invocation_control() {
         let command: TaskCommand=serde_json::from_value(json!({"operation":"cancel", "agent":"demo", "runtime_id":"r", "request_id":"q", "timeout_seconds":1.0})).unwrap();
         let (operation, args, payload) = command.arguments().unwrap();
         assert_eq!(operation, "cancel");
-        assert!(args.windows(2).any(|pair| pair == ["--request-id", "q"]));
-        assert!(payload.is_none());
+        assert!(!args.iter().any(|value| value == "--request-id"));
+        assert_eq!(payload, Some(json!({"request_id": "q"})));
         let report = json!({"outcome":"cancelled"});
         let wire = json!({"operation":"cancel","status":"succeeded","changed":null,"result":report,"error":null});
         assert_eq!(

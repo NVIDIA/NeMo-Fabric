@@ -150,8 +150,6 @@ async def serve_health(
                         "timeout_seconds",
                         "deadline_millis",
                     }
-                    if decoded["operation"] == "cancel":
-                        required.add("request_id")
                     if decoded["operation"] == "steer":
                         required.add("message")
                     timeout = decoded.get("timeout_seconds")
@@ -165,7 +163,7 @@ async def serve_health(
                             or not decoded[key].strip()
                             or len(decoded[key]) > 1024
                             or "\0" in decoded[key]
-                            for key in (("runtime_id", "invocation_id", "request_id") if decoded["operation"] == "cancel" else ("runtime_id", "invocation_id"))
+                            for key in ("runtime_id", "invocation_id")
                         )
                         or type(timeout) not in (int, float)
                         or not math.isfinite(timeout)

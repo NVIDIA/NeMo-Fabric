@@ -10070,6 +10070,8 @@ else:
             "request-ascii".to_owned(),
             "界".repeat(400),
             "界".repeat(1024),
+            "界".repeat(1025),
+            "q".repeat(131073),
         ] {
             let (root, mut plan) = local_host_plan("success");
             plan.capabilities.cancellation = true;
