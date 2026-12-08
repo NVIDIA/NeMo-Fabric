@@ -7,6 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 
 Run Microsoft Freehand 0.1.2 through the buffered NeMo Fabric lifecycle. One runtime owns one temporary native session and retains its conversation across ordered invocations.
 
+The [phase-1 and phase-2 design](./DESIGN.md) describes scope, configuration behavior, and the later roadmap.
+
 ## Installation
 
 Install the runtime, adapter, and pinned harness together:

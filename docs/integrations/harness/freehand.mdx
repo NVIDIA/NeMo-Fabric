@@ -25,3 +25,5 @@ Phase 2.2 adds `models.<name>.max_tokens`, a positive output-token limit for eac
 Freehand requires Linux or macOS with POSIX bash and executes commands with the adapter user's permissions. The adapter returns buffered results and invocation-local usage. Phase 2 also supports bounded native harness settings, explicit skill paths, stdio and streamable-HTTP MCP through native bash commands, and enable/block policy for bash. MCP tool filters and managed authentication are rejected because the command-based route does not enforce those contracts. Cancellation/steering, cold resume, native interfaces, Relay, streaming, and OpenShell/Harbor qualification remain deferred.
 
 Refer to the [Freehand adapter guide](https://github.com/NVIDIA/NeMo-Fabric/tree/main/adapters/python/freehand) for a two-turn Python example and detailed limitations, and [Install a Harness Adapter](../../getting-started/install-adapters.mdx) for separate Python environments.
+
+The [Freehand design spec](https://github.com/NVIDIA/NeMo-Fabric/blob/main/adapters/python/freehand/DESIGN.md) summarizes the implemented phase-1 and phase-2 behavior and later roadmap.
