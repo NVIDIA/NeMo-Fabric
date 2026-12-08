@@ -440,3 +440,30 @@ async def test_disabled_bash_cannot_be_forced(
     captured = requests.get(f"{api_server}/_requests", timeout=5).json()
     assert all("tools" not in request for request in captured)
     assert "blocked by Fabric tool policy" in json.dumps(captured[-1])
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [{"allowed_tools": []}, {"allowed_tools": ["read"]}, {"blocked_tools": ["delete"]}],
+)
+def test_mcp_tool_filters_fail_metadata_admission(
+    freehand_config, monkeypatch, filters
+):
+    from nemo_fabric_adapter_catalog import get_adapter_descriptor
+
+    monkeypatch.setitem(sys.modules, "freehand", None)
+    freehand_config.mcp = McpConfig(
+        servers={
+            "docs": McpServerConfig(
+                transport="streamable-http",
+                url="https://example.invalid/mcp",
+                **filters,
+            )
+        }
+    )
+    descriptor = get_adapter_descriptor("nvidia.fabric.freehand")
+    assert "mcp" in descriptor["config"]["accepts"]
+    assert "mcp.tool_filters" not in descriptor["config"]["accepts"]
+    assert inspect_adapter(freehand_config, descriptor).issues
+    with pytest.raises(FabricConfigError):
+        Fabric().plan(freehand_config)

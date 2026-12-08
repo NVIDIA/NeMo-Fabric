@@ -55,7 +55,7 @@ The adapter lists selected skills in the first user message. Freehand reads thei
 
 Stdio receives the configured command, arguments, environment, and workspace. HTTP receives the URL and headers. Native environment references support existing credentials. Each runtime owns its MCP configuration; stdio clients are scoped to commands, and persistent daemons are disabled.
 
-Managed OAuth/service-account modes and MCP tool filters are rejected. They are not advertised as supported behavior through unrestricted command access.
+MCP scope covers server configuration only. Per-server `allowed_tools` and `blocked_tools` are rejected, and the descriptor does not advertise `mcp.tool_filters`. Managed OAuth/service-account modes are also rejected. They are not advertised as supported behavior through unrestricted command access.
 
 ### 2.6 Native Tool Policy
 

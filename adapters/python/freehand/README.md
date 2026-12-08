@@ -111,7 +111,7 @@ Configure `mcp.servers` with `stdio` or `streamable-http` (`http` is an alias). 
 
 Stdio uses the configured executable, arguments, environment, and runtime workspace. HTTP uses the configured URL and headers. Native `${NAME}` references resolve in the command environment. Configuration is private to each runtime and deleted at stop; global Freehand settings are not imported. Stdio clients are scoped to each command, with persistent daemons disabled.
 
-Managed OAuth/service-account authentication and MCP tool filters are rejected. Use explicit environment/header references for existing credentials. Bash can run arbitrary commands, so the adapter cannot claim to enforce a per-MCP-tool restriction or a shell sandbox.
+MCP support covers server configuration only. Per-server `allowed_tools` and `blocked_tools` are rejected during planning and direct startup; the descriptor does not advertise `mcp.tool_filters`. Managed OAuth/service-account authentication is also rejected. Use explicit environment/header references for existing credentials. Bash can run arbitrary commands, so the adapter cannot claim to enforce a per-MCP-tool restriction or a shell sandbox.
 
 ## Tool Policy (Phase 2.6)
 
