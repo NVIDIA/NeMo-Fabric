@@ -3445,6 +3445,7 @@
             ]
           },
           "service": false,
+          "session_resume": true,
           "streaming": false,
           "updates": false
         },
@@ -3846,7 +3847,7 @@
         "name": "nemo-fabric-adapters-pi",
         "version": "0.8.0"
       },
-      "sha256": "284ece2aab39b82e05a909aa8d5f51c61effd7053ff62671c3161680c11990db",
+      "sha256": "a5db639f2a7005d00b7412d247fe81f4a748dd629c19262e151e79c343ddb75c",
       "source": "adapters/typescript/pi/pi.fabric-adapter.json"
     },
     "nvidia.fabric.qwen": {
