@@ -141,7 +141,6 @@ async def serve_health(
                     required = {
                         "operation",
                         "runtime_id",
-                        "request_id",
                         "invocation_id",
                         "timeout_seconds",
                         "message",
@@ -155,7 +154,7 @@ async def serve_health(
                             or not decoded[key].strip()
                             or len(decoded[key]) > 1024
                             or "\0" in decoded[key]
-                            for key in ("runtime_id", "request_id", "invocation_id")
+                            for key in ("runtime_id", "invocation_id")
                         )
                         or type(timeout) not in (int, float)
                         or not math.isfinite(timeout)

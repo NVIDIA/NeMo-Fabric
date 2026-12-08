@@ -1730,11 +1730,13 @@ impl TaskCommand {
                     agent,
                     "--runtime-id".into(),
                     runtime_id,
-                    "--request-id".into(),
-                    request_id,
                 ]);
                 arguments.extend(["--request".into(), "-".into()]);
-                return Ok(("steer", arguments, Some(json!({"message": message}))));
+                return Ok((
+                    "steer",
+                    arguments,
+                    Some(json!({"request_id": request_id, "message": message})),
+                ));
             }
             Self::Check {
                 timeout_seconds,
@@ -3950,9 +3952,7 @@ mod tests {
         .unwrap();
         let calls = calls.lock().unwrap();
         assert!(
-            calls
-                .iter()
-                .any(|call| call.contains("--request-id --timeout-seconds --request -:")),
+            calls.iter().any(|call| call.contains("--request -:")),
             "{calls:?}"
         );
     }
@@ -4546,14 +4546,26 @@ fn gateway_capture(mut report: Value, observed_at: Option<u64>) -> Value {
 mod steer_command_tests {
     use super::*;
     #[test]
+    fn long_original_id_uses_stdin() {
+        let request_id = "q".repeat(131073);
+        let command: TaskCommand = serde_json::from_value(json!({"operation":"steer", "agent":"demo", "runtime_id":"r", "request_id":request_id, "timeout_seconds":1.0, "message":"Tuesday"})).unwrap();
+        let (_, args, payload) = command.arguments().unwrap();
+        assert!(args.iter().all(|value| value.len() < 1024));
+        assert_eq!(payload.unwrap()["request_id"], request_id);
+    }
+
+    #[test]
     fn forwards_exact_invocation_control() {
         let command: TaskCommand=serde_json::from_value(json!({"operation":"steer", "agent":"demo", "runtime_id":"r", "request_id":"q", "timeout_seconds":1.0, "message":"Tuesday"})).unwrap();
         let (operation, args, payload) = command.arguments().unwrap();
         assert_eq!(operation, "steer");
-        assert!(args.windows(2).any(|pair| pair == ["--request-id", "q"]));
+        assert!(!args.iter().any(|value| value == "--request-id"));
         assert!(!args.iter().any(|value| value == "Tuesday"));
         assert!(args.windows(2).any(|pair| pair == ["--request", "-"]));
-        assert_eq!(payload, Some(json!({"message": "Tuesday"})));
+        assert_eq!(
+            payload,
+            Some(json!({"request_id": "q", "message": "Tuesday"}))
+        );
         let report = json!({"outcome":"accepted"});
         let wire = json!({"operation":"steer","status":"succeeded","changed":null,"result":report,"error":null});
         assert_eq!(

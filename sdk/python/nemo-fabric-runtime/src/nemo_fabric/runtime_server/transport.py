@@ -142,7 +142,11 @@ async def client(
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError()
-                encoded = encode_request({**request, "timeout_seconds": remaining})
+                forwarded = {**request, "timeout_seconds": remaining}
+                if operation == "steer":
+                    # Both ends of this Unix socket share the host monotonic clock.
+                    forwarded["deadline_monotonic"] = deadline
+                encoded = encode_request(forwarded)
             writer.write(encoded)
             sent = True
             await writer.drain()

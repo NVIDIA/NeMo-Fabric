@@ -674,7 +674,6 @@ async def _control_invocation(state, operation, request):
         or done is None
         or done.done()
         or request.get("runtime_id") != state.runtime_id
-        or request.get("request_id") != context.request_id
         or request.get("invocation_id") != context.invocation_id
     ):
         return result

@@ -4008,6 +4008,11 @@ fn spawn_local_host(
     service_state_lock: Option<File>,
 ) -> Result<LocalAdapterHost> {
     let stop_timeout = local_host_stop_timeout(plan)?;
+    let root = artifacts
+        .root
+        .clone()
+        .map_or_else(default_artifact_root, Ok)?;
+    results::check_storage(&root, &runtime.runtime_id)?;
     let state_dir = agent_state_dir(plan, &artifacts)?;
     let scope = cleanup_scope(plan, state_dir.as_deref(), runtime.service_id.as_deref());
     retry_pending_local_cleanup(&scope, AdapterLifecycleOperation::Start)?;
@@ -9355,6 +9360,8 @@ else:
             "request-ascii".to_owned(),
             "界".repeat(400),
             "界".repeat(1024),
+            "界".repeat(1025),
+            "q".repeat(131073),
         ] {
             let (root, mut plan) = local_host_plan("success");
             plan.capabilities

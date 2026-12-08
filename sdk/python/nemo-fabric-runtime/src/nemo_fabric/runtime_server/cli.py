@@ -117,13 +117,13 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
         if len(config_flags) != 1:
             raise ProtocolError()
         required.update(config_flags)
-    if operation in ("result", "steer"):
+    if operation == "result" or (operation == "steer" and "--request" not in flags):
         required.add("--request-id")
     allowed = required.copy()
     if operation == "start" and "--config" in flags:
         allowed.add("--session-ref")
     if operation == "steer":
-        allowed.add("--timeout-seconds")
+        allowed.update({"--timeout-seconds", "--request-id", "--request"})
         payload_flags = flags.keys() & {"--message", "--request"}
         if len(payload_flags) != 1:
             raise ProtocolError()
@@ -165,9 +165,10 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
             request[flag[2:].replace("-", "_")] = flags[flag]
     if operation == "steer" and "--request" in flags:
         payload = read_input(flags["--request"])
-        if not isinstance(payload, dict) or set(payload) != {"message"}:
+        expected = {"message"} if "--request-id" in flags else {"message", "request_id"}
+        if not isinstance(payload, dict) or set(payload) != expected:
             raise ProtocolError()
-        request["message"] = payload["message"]
+        request.update(payload)
     if operation in CONFIG_OPERATIONS:
         if "--config" in flags:
             request["config"] = read_input(flags["--config"])

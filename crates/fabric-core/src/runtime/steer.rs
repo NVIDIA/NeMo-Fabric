@@ -9,15 +9,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Instant;
 
-/// Select the original request. Fabric resolves the invocation before dispatch.
+/// Select the original request. NVIDIA NeMo Fabric resolves the invocation before dispatch.
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SteerRequest {
     /// Original consumer request identifier within this runtime.
-    #[schemars(
-        length(min = 1, max = 1024),
-        regex(pattern = r"^[^\u0000]*[^\s\u0000][^\u0000]*$")
-    )]
+    #[schemars(length(min = 1), regex(pattern = r"^[^\u0000]*[^\s\u0000][^\u0000]*$"))]
     pub request_id: String,
     /// Total dispatch and acknowledgement budget in seconds.
     #[serde(default = "default_timeout")]
@@ -77,7 +74,6 @@ pub fn steer_runtime(
     request: &SteerRequest,
 ) -> Result<SteerReport> {
     if request.request_id.trim().is_empty()
-        || request.request_id.chars().count() > 1024
         || request.request_id.contains('\0')
         || !request.timeout_seconds.is_finite()
         || !(0.0 < request.timeout_seconds && request.timeout_seconds <= 300.0)
@@ -157,7 +153,7 @@ pub fn steer_runtime(
         report.reason_code = Some("control_timeout".into());
         return Ok(report);
     }
-    let payload = json!({"operation":"steer", "runtime_id":runtime.runtime_id,"request_id":request.request_id,
+    let payload = json!({"operation":"steer", "runtime_id":runtime.runtime_id,
         "invocation_id":target.handle.invocation_id,"timeout_seconds":remaining, "message":request.message, });
     match crate::check::adapter_request(&runtime.runtime_id, &payload, remaining) {
         Ok(value) => {

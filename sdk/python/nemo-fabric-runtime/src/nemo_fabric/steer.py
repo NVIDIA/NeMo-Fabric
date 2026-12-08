@@ -13,10 +13,7 @@ class SteerRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, allow_inf_nan=False
     )
-    # Custom invocation IDs used with this control API are limited to 1,024 characters.
-    request_id: str = Field(
-        min_length=1, max_length=1024, pattern=r"^[^\u0000]*[^\s\u0000][^\u0000]*$"
-    )
+    request_id: str = Field(min_length=1, pattern=r"^[^\u0000]*[^\s\u0000][^\u0000]*$")
     timeout_seconds: float = Field(default=3.0, gt=0, le=300)
     message: str = Field(min_length=1, max_length=2048, repr=False)
 

@@ -356,6 +356,43 @@ fn completed_result(runtime: &Path, record: &Reservation) -> Result<Option<RunRe
     Ok(result)
 }
 
+// Runtime startup verifies the same atomic publication needed by reservations.
+pub(super) fn check_storage(root: &Path, runtime_id: &str) -> Result<()> {
+    let runtime = runtime_directory(root, runtime_id, true)?;
+    let requests = directory(&runtime, "requests", true, runtime_id)?;
+    check_publication(&requests, runtime_id, |source, destination| {
+        fs::hard_link(source, destination)
+    })
+}
+
+fn check_publication(
+    directory: &Path,
+    runtime_id: &str,
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    let source = directory.join(super::new_id("storage-probe"));
+    let destination = source.with_extension("link");
+    let file = options()
+        .write(true)
+        .create_new(true)
+        .open(&source)
+        .map_err(|_| failure(runtime_id, "result_storage_failed"))?;
+    drop(file);
+    let result = link(&source, &destination);
+    // Remove only our own probe files. A failed link cannot own the destination.
+    if result.is_ok() {
+        let _ = fs::remove_file(&destination);
+    }
+    let _ = fs::remove_file(&source);
+    result.map_err(|_| lifecycle_error(
+        AdapterLifecycleOperation::Start,
+        runtime_id,
+        "result_storage_failed",
+        "Invocation storage must support atomic hard-link publication before the runtime starts.",
+        "",
+    ))
+}
+
 pub(super) fn reserve(
     root: &Path,
     runtime: &RuntimeHandle,
@@ -601,4 +638,29 @@ pub(super) fn invocation_target(
             request_id: record.request_id,
         },
     }))
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    #[test]
+    fn storage_probe_checks_publication_and_cleans_up() {
+        let root = std::env::temp_dir().join(super::super::new_id("storage-test"));
+        fs::create_dir(&root).unwrap();
+        check_publication(&root, "r", |source, destination| {
+            fs::hard_link(source, destination)
+        })
+        .unwrap();
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        let error = check_publication(&root, "r", |_, _| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "test filesystem",
+            ))
+        });
+        assert!(error.is_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        fs::remove_dir(root).unwrap();
+    }
 }

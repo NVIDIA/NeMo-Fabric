@@ -101,3 +101,91 @@ async def test_steer_bridge_rejects_new_control_during_shutdown(
     assert response["error"]["effects"] == "none"
     mock_runtime.steer.assert_not_awaited()
     mock_runtime.stop.assert_not_awaited()
+
+
+async def test_steer_bridge_rejects_control_expired_before_receipt(
+    host, host_request, mock_runtime
+):
+    import time
+
+    await host.handle(host_request("start"))
+    mock_runtime.steer = AsyncMock()
+    response = await host.handle(
+        host_request(
+            "steer",
+            runtime_id="runtime-1",
+            request_id="q",
+            timeout_seconds=3.0,
+            deadline_monotonic=time.monotonic() - 1,
+            message="Tuesday",
+        )
+    )
+    assert response["status"] == "failed"
+    assert response["error"]["code"] == "steer_failed"
+    assert response["error"]["effects"] == "none"
+    mock_runtime.steer.assert_not_awaited()
+
+
+@pytest.mark.skipif(transport.fcntl is None, reason="Unix socket transport")
+async def test_steer_bridge_preserves_expiry_when_server_reads_late(
+    host, host_request, mock_runtime, socket_path
+):
+    import json
+
+    await host.handle(host_request("start"))
+    mock_runtime.steer = AsyncMock()
+    finished = asyncio.Event()
+    received = []
+
+    async def handle(reader, writer):
+        try:
+            request = json.loads(await reader.readline())
+            await asyncio.sleep(0.1)
+            received.append(await host.handle(request))
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            finished.set()
+
+    server = await asyncio.start_unix_server(handle, path=socket_path)
+    try:
+        response = await transport.client(
+            host_request(
+                "steer",
+                runtime_id="runtime-1",
+                request_id="q",
+                timeout_seconds=0.05,
+                message="Tuesday",
+            ),
+            socket_path=socket_path,
+        )
+        await asyncio.wait_for(finished.wait(), 2)
+        assert response["status"] == "failed"
+        assert received[0]["error"]["code"] == "steer_failed"
+        assert received[0]["error"]["effects"] == "none"
+        mock_runtime.steer.assert_not_awaited()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.parametrize(
+    "deadline",
+    [True, -1, float("nan"), float("inf"), pytest.param(10**400, id="huge-integer")],
+)
+async def test_steer_bridge_rejects_invalid_expiry(
+    host, host_request, mock_runtime, deadline
+):
+    await host.handle(host_request("start"))
+    mock_runtime.steer = AsyncMock()
+    response = await host.handle(
+        host_request(
+            "steer",
+            runtime_id="runtime-1",
+            request_id="q",
+            deadline_monotonic=deadline,
+            message="Tuesday",
+        )
+    )
+    assert response["error"]["code"] == "invalid_request"
+    mock_runtime.steer.assert_not_awaited()

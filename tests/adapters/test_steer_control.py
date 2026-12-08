@@ -33,6 +33,7 @@ def turn_payload_fixture():
 async def test_steer_targets_active_invocation_and_preserves_result(
     turn_payload, wait_for_turn_start
 ):
+    turn_payload["runtime_context"]["request_id"] = "q" * 131073
     started, release = asyncio.Event(), asyncio.Event()
     runtime = MagicMock(spec=["invoke", "steer"])
 
@@ -59,7 +60,6 @@ async def test_steer_targets_active_invocation_and_preserves_result(
             "steer",
             dict(
                 runtime_id="r",
-                request_id="q",
                 invocation_id="other",
                 timeout_seconds=1,
                 message="Tuesday",
@@ -72,7 +72,6 @@ async def test_steer_targets_active_invocation_and_preserves_result(
             "steer",
             dict(
                 runtime_id="r",
-                request_id="q",
                 invocation_id="i",
                 timeout_seconds=1,
                 message="Tuesday",
@@ -87,7 +86,6 @@ async def test_steer_targets_active_invocation_and_preserves_result(
             "steer",
             dict(
                 runtime_id="r",
-                request_id="q",
                 invocation_id="i",
                 timeout_seconds=1,
                 message="late",
@@ -127,7 +125,6 @@ async def test_steer_channel_validates_authenticated_requests(tmp_path, case):
     payload = dict(
         operation="steer",
         runtime_id=runtime_id,
-        request_id="q",
         invocation_id="i",
         timeout_seconds=1,
         message="Tuesday",
@@ -140,7 +137,6 @@ async def test_steer_channel_validates_authenticated_requests(tmp_path, case):
         payload["timeout_seconds"] = True
     elif case in ("max_unicode", "max_escaped"):
         char = "😀" if case == "max_unicode" else "\x01"
-        payload["request_id"] = char * 1024
         payload["invocation_id"] = char * 1024
         payload["message"] = char * 2048
     elif case == "oversized_frame":
