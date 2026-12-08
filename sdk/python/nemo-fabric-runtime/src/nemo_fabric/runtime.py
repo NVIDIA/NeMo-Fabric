@@ -54,6 +54,8 @@ _INVOCATION_REJECTION_CODES = (
     "request_conflict",
     "invocation_pending",
     "stream_replay_unsupported",
+    "result_unavailable",
+    "invalid_result_target",
 )
 
 
@@ -1073,12 +1075,10 @@ class Runtime:
         self, plan: dict[str, Any], runtime: dict[str, Any]
     ) -> None:
         """Keep the existing SDK owner attached to its replacement lifecycle."""
-        self._status = RuntimeStatus.STOPPED
-        self._client._record_stopped_runtime(self)
-        self._plan = RunPlan.from_mapping(plan)
-        self._runtime = RuntimeHandle.from_mapping(runtime)
-        self._status = RuntimeStatus.ACTIVE
+        self._client._record_stopped_runtime(self, replaced=True)
         with self._client._runtime_records_lock:
+            self._plan = RunPlan.from_mapping(plan)
+            self._runtime = RuntimeHandle.from_mapping(runtime)
             self._client._runtimes[self.runtime_id] = self
 
     async def __aenter__(self) -> "Runtime":
@@ -1273,6 +1273,14 @@ async def _run_native_lifecycle(
                             "metadata": stop_error.details,
                         }
                 stop_events = []
+            else:
+                if invoke_error is not None:
+                    for attribute in (
+                        "_fabric_cleanup_runtime_handle",
+                        "_fabric_cleanup_runtime_plan",
+                    ):
+                        if hasattr(invoke_error, attribute):
+                            delattr(invoke_error, attribute)
             if result is not None and isinstance(stop_events, list) and stop_events:
                 result.setdefault("events", []).extend(stop_events)
                 result_changed = True

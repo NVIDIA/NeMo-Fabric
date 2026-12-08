@@ -525,5 +525,180 @@
     },
     "session_resume": true,
     "steering": true
+  },
+  "config_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "allOf": [
+      {
+        "if": {
+          "anyOf": [
+            {
+              "required": [
+                "harness"
+              ],
+              "properties": {
+                "harness": {
+                  "required": [
+                    "settings"
+                  ],
+                  "properties": {
+                    "settings": {
+                      "required": [
+                        "plugins_enabled"
+                      ],
+                      "properties": {
+                        "plugins_enabled": {
+                          "type": "array",
+                          "minItems": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "required": [
+                "harness"
+              ],
+              "properties": {
+                "harness": {
+                  "required": [
+                    "settings"
+                  ],
+                  "properties": {
+                    "settings": {
+                      "required": [
+                        "plugins"
+                      ],
+                      "properties": {
+                        "plugins": {
+                          "required": [
+                            "bundled"
+                          ],
+                          "properties": {
+                            "bundled": {
+                              "required": [
+                                "entries"
+                              ],
+                              "properties": {
+                                "entries": {
+                                  "type": "object",
+                                  "not": {
+                                    "additionalProperties": {
+                                      "not": {
+                                        "type": "object",
+                                        "required": [
+                                          "enabled"
+                                        ],
+                                        "properties": {
+                                          "enabled": {
+                                            "const": true
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "required": [
+                "harness"
+              ],
+              "properties": {
+                "harness": {
+                  "required": [
+                    "settings"
+                  ],
+                  "properties": {
+                    "settings": {
+                      "required": [
+                        "plugins"
+                      ],
+                      "properties": {
+                        "plugins": {
+                          "required": [
+                            "external"
+                          ],
+                          "properties": {
+                            "external": {
+                              "required": [
+                                "entries"
+                              ],
+                              "properties": {
+                                "entries": {
+                                  "type": "object",
+                                  "not": {
+                                    "additionalProperties": {
+                                      "not": {
+                                        "type": "object",
+                                        "required": [
+                                          "enabled"
+                                        ],
+                                        "properties": {
+                                          "enabled": {
+                                            "const": true
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "then": {
+          "required": [
+            "runtime"
+          ],
+          "properties": {
+            "runtime": {
+              "required": [
+                "keep_state"
+              ],
+              "properties": {
+                "keep_state": {
+                  "const": true
+                }
+              }
+            },
+            "harness": {
+              "properties": {
+                "settings": {
+                  "properties": {
+                    "sdk": {
+                      "properties": {
+                        "enabled": {
+                          "const": true
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
   }
 }

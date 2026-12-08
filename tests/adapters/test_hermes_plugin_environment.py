@@ -84,6 +84,7 @@ def managed_environment_fixture(tmp_path, monkeypatch):
 
 def test_config_regeneration_preserves_agent_plugin_choices(tmp_path, plugin_config):
     path = tmp_path / "config.yaml"
+    (tmp_path / plugins.SETTINGS_RECORD).write_text("{}")
     path.write_text(
         "plugins:\n  enabled: [agent-on]\n  disabled: [agent-off]\n  entries:\n    agent-on:\n      settings: {greeting: hello}\n"
     )
@@ -116,6 +117,7 @@ def test_removed_fabric_setting_preserves_unrelated_agent_choice(
 def test_explicit_fabric_setting_wins_without_erasing_other_choices(
     tmp_path, plugin_config
 ):
+    (tmp_path / plugins.SETTINGS_RECORD).write_text("{}")
     (tmp_path / "config.yaml").write_text("plugins:\n  enabled: [agent-on, owned]\n")
     plugin_config.harness.settings = {
         "plugins": {"bundled": {"entries": {"owned": {"enabled": False}}}}
@@ -374,7 +376,10 @@ def test_an_enabled_plugin_load_error_does_not_trigger_restart(tmp_path, monkeyp
         native_plugins, "collect_directory_manifests", lambda: [manifest]
     )
     monkeypatch.setattr(
-        plugins_loader, "missing_python_dependencies", lambda manifest: []
+        plugins_loader,
+        "missing_python_dependencies",
+        lambda manifest: [],
+        raising=False,
     )
     assert plugin_environment.inspect_state(tmp_path)["restart_required"] is False
 
@@ -402,6 +407,7 @@ def test_tool_refusal_survives_native_rediscovery(plugin_config, plugin_context)
     plugin_context.state_dir = None
     manager = MagicMock()
     manager.invoke_hook.return_value = []
+    original_hook = manager.invoke_hook
     restore = plugins.install_tool_guard(
         manager,
         lambda name, args: plugins.validate_enabling_tool(
@@ -416,6 +422,7 @@ def test_tool_refusal_survives_native_rediscovery(plugin_config, plugin_context)
     )
     assert result[0]["action"] == "block"
     restore()
+    assert manager.invoke_hook is original_hook
     assert manager.invoke_hook("pre_tool_call", tool_name="terminal", args={}) == []
 
 
@@ -458,7 +465,10 @@ def test_updated_loaded_plugin_requires_activation(tmp_path, monkeypatch):
         native_plugins, "collect_directory_manifests", lambda: [manifest]
     )
     monkeypatch.setattr(
-        plugins_loader, "missing_python_dependencies", lambda manifest: []
+        plugins_loader,
+        "missing_python_dependencies",
+        lambda manifest: [],
+        raising=False,
     )
     assert plugin_environment.inspect_state(tmp_path)["restart_required"] is True
 
@@ -477,3 +487,158 @@ def test_retained_plugin_start_failure_does_not_publish_native_secrets():
     assert caught.value.code == "hermes_plugin_unavailable"
     assert "private-token" not in str(caught.value)
     assert "private-token" not in json.dumps(caught.value.metadata)
+
+
+@pytest.mark.parametrize("interruption", ["config", "ownership"])
+def test_plugin_ownership_recovers_interrupted_publication(
+    tmp_path, plugin_config, monkeypatch, interruption
+):
+    plugin_config.harness.settings = {"plugins_enabled": ["owned"]}
+    configuration.write_hermes_config(plugin_config, tmp_path, workspace=str(tmp_path))
+    plugin_config.harness.settings = {}
+    original = plugins.os.replace
+    failed = False
+
+    def replace(source, target):
+        nonlocal failed
+        expected = (
+            "config.yaml" if interruption == "config" else plugins.SETTINGS_RECORD
+        )
+        if Path(target).name == expected and not failed:
+            failed = True
+            raise OSError("publication interrupted")
+        return original(source, target)
+
+    monkeypatch.setattr(plugins.os, "replace", replace)
+    with pytest.raises(OSError):
+        configuration.write_hermes_config(
+            plugin_config, tmp_path, workspace=str(tmp_path)
+        )
+    assert failed
+    _, resumed = configuration.write_hermes_config(
+        plugin_config, tmp_path, workspace=str(tmp_path)
+    )
+    assert "owned" not in resumed.get("plugins", {}).get("enabled", [])
+
+
+def test_legacy_selection_is_removed_but_verified_agent_install_survives(
+    tmp_path, plugin_config
+):
+    home = tmp_path
+    (home / "config.yaml").write_text("plugins: {enabled: [old-mounted, installed]}\n")
+    target = home / "plugins/installed"
+    target.mkdir(parents=True)
+    (target / "plugin.yaml").write_text("name: installed\nversion: '1'\n")
+    (home / "plugins/.install-metadata.json").write_text(
+        json.dumps(
+            {
+                "installed": {
+                    "source": "https://example.invalid/plugin",
+                    "revision": "a" * 40,
+                }
+            }
+        )
+    )
+    _, result = configuration.write_hermes_config(
+        plugin_config, home, workspace=str(home)
+    )
+    assert result["plugins"]["enabled"] == ["installed"]
+    assert (home / plugins.SETTINGS_RECORD).is_file()
+
+
+def test_effective_selection_is_pure_and_applies_explicit_disables(
+    tmp_path, plugin_config
+):
+    plugin_config.harness.settings = {"plugins_enabled": ["owned"]}
+    path, _ = configuration.write_hermes_config(
+        plugin_config, tmp_path, workspace=str(tmp_path)
+    )
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
+    settings = {"plugins": {"bundled": {"entries": {"owned": {"enabled": False}}}}}
+    merged = plugins.merge_native_section(tmp_path, settings)
+    assert "owned" not in merged.get("enabled", [])
+    assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
+
+
+def test_support_preparation_can_retry_after_a_support_file_write_fails(
+    managed_environment, monkeypatch
+):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    home, api, verify = managed_environment
+    original = Path.write_text
+    failed = False
+
+    def write(path, *args, **kwargs):
+        nonlocal failed
+        if path.name == "plugin.yaml" and not failed:
+            failed = True
+            raise OSError("disk full")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write)
+    with pytest.raises(LifecycleError):
+        plugin_environment.prepare(home, relay_enabled=False)
+    plugin_environment.prepare(home, relay_enabled=False)
+    api.sync_venv.assert_called_once()
+
+
+def test_support_retries_missing_extras_after_failed_sync(managed_environment):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    home, api, verify = managed_environment
+    api.sync_venv.side_effect = [RuntimeError("failed sync"), None]
+    verify.side_effect = [subprocess.CalledProcessError(1, ["python"]), None]
+    with pytest.raises(LifecycleError):
+        plugin_environment.prepare(home, relay_enabled=True)
+    plugin_environment.prepare(home, relay_enabled=True)
+    assert api.sync_venv.call_count == 2
+
+
+def test_inspection_works_without_new_dependency_helpers(tmp_path, monkeypatch):
+    pytest.importorskip("run_agent")
+    from hermes_cli import plugins as native, plugins_loader
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    (tmp_path / "config.yaml").write_text("plugins: {enabled: [new]}\n")
+    manifest = MagicMock()
+    manifest.name = "new"
+    manager = MagicMock()
+    manager.list_plugins.return_value = []
+    monkeypatch.setattr(native, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(native, "collect_directory_manifests", lambda: [manifest])
+    monkeypatch.delattr(plugins_loader, "missing_python_dependencies", raising=False)
+    monkeypatch.delattr(
+        plugins_loader, "installed_in_selected_environment", raising=False
+    )
+    assert (
+        plugin_environment.PluginMonitor(tmp_path, enabled=True).check()[
+            "restart_required"
+        ]
+        is True
+    )
+
+
+def test_successful_inspection_clears_previous_error(plugin_config, plugin_context):
+    from nemo_fabric_adapters.hermes.adapter import HermesRuntime
+
+    runtime = HermesRuntime()
+    runtime._agent_config, runtime._runtime_context = plugin_config, plugin_context
+    runtime._plugin_monitor = MagicMock()
+    runtime._plugin_monitor.check.side_effect = [
+        LifecycleError("hermes_invalid_config", "bad config"),
+        {"plugins": [], "restart_required": False},
+    ]
+    assert runtime._plugin_observation() is None
+    assert runtime._plugin_validation_error is not None
+    assert runtime._plugin_observation() is None
+    assert runtime._plugin_validation_error is None
+
+
+def test_internal_support_plugin_does_not_require_sdk_execution(
+    plugin_config, plugin_context
+):
+    plugin_context.state_dir = None
+    plugins.validate_persistence(
+        plugin_config, plugin_context, [plugins.SUPPORT_PLUGIN]
+    )

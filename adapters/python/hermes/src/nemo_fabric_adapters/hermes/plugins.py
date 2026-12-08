@@ -25,6 +25,8 @@ turns on has loaded.
 from __future__ import annotations
 
 import copy
+import hashlib
+import tempfile
 import json
 import logging
 import os
@@ -217,6 +219,114 @@ def read_native_section(home: Path) -> dict[str, Any]:
         ) from error
 
 
+SETTINGS_PENDING = ".nemo-fabric-plugin-settings.pending.json"
+
+
+def _config_digest(home: Path) -> str:
+    try:
+        return hashlib.sha256((home / "config.yaml").read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return "missing"
+
+
+def _private_json(path: Path, value: Any) -> None:
+    descriptor, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w") as output:
+            json.dump(value, output)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _pending_settings(home: Path) -> dict[str, Any] | None:
+    try:
+        pending = json.loads((home / SETTINGS_PENDING).read_text())
+        if not isinstance(pending, dict) or not isinstance(
+            pending.get("ownership"), dict
+        ):
+            raise ValueError("invalid publication record")
+        if _config_digest(home) not in {pending["before"], pending["after"]}:
+            raise ValueError("configuration changed during interrupted publication")
+        return pending
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
+        raise LifecycleError(
+            "hermes_invalid_config",
+            "Interrupted plugin configuration needs reconciliation",
+        ) from None
+
+
+def publish_configuration(home: Path, text: str, settings: Mapping[str, Any]) -> None:
+    """Commit native configuration before ownership, with recovery across interruption."""
+    previous = _pending_settings(home)
+    if previous is not None:
+        if _config_digest(home) == previous["after"]:
+            _private_json(home / SETTINGS_RECORD, previous["ownership"])
+        (home / SETTINGS_PENDING).unlink()
+    ownership = native_section(settings)
+    pending = {
+        "before": _config_digest(home),
+        "after": hashlib.sha256(text.encode()).hexdigest(),
+        "ownership": ownership,
+    }
+    _private_json(home / SETTINGS_PENDING, pending)
+    descriptor, temporary = tempfile.mkstemp(prefix="config.yaml.", dir=home)
+    try:
+        with os.fdopen(descriptor, "w") as output:
+            output.write(text)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, home / "config.yaml")
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    # Retain an empty record too: its presence distinguishes managed homes
+    # from legacy configuration whose selections had no ownership tracking.
+    _private_json(home / SETTINGS_RECORD, ownership)
+    (home / SETTINGS_PENDING).unlink()
+
+
+def _legacy_agent_choices(home: Path, current: dict[str, Any]) -> dict[str, Any]:
+    try:
+        metadata = json.loads((home / "plugins/.install-metadata.json").read_text())
+        if not isinstance(metadata, dict):
+            raise ValueError("invalid install metadata")
+    except FileNotFoundError:
+        metadata = {}
+    except (OSError, ValueError):
+        raise LifecycleError(
+            "hermes_invalid_config", "Retained plugin provenance is unreadable"
+        ) from None
+    verified = {
+        name
+        for name, entry in metadata.items()
+        if isinstance(entry, dict)
+        and entry.get("source")
+        and name not in {".", ".."}
+        and "/" not in name
+        and "\\" not in name
+        and not (home / "plugins" / name).is_symlink()
+        and any(
+            (home / "plugins" / name / manifest).is_file()
+            for manifest in MANIFEST_FILES
+        )
+    }
+    return {
+        **{
+            key: [name for name in current.get(key, []) if name in verified]
+            for key in ("enabled", "disabled")
+        },
+        "entries": {
+            name: value
+            for name, value in current.get("entries", {}).items()
+            if name in verified
+        },
+    }
+
+
 def merge_native_section(home: Path, settings: Mapping[str, Any]) -> dict[str, Any]:
     """Replace Fabric-owned choices, retaining choices made through Hermes."""
     authored = native_section(settings)
@@ -228,10 +338,14 @@ def merge_native_section(home: Path, settings: Mapping[str, Any]) -> dict[str, A
             raise ValueError("invalid ownership record")
     except FileNotFoundError:
         previous = {}
-    except (OSError, ValueError) as error:
+        current = _legacy_agent_choices(home, current)
+    except (OSError, ValueError):
         raise LifecycleError(
             "hermes_invalid_config", "Fabric plugin ownership record is unreadable"
-        ) from error
+        ) from None
+    pending = _pending_settings(home)
+    if pending is not None and _config_digest(home) == pending["after"]:
+        previous = pending["ownership"]
 
     def remove_owned(retained: dict[str, Any], owned: Mapping[str, Any]) -> None:
         for key, old in owned.items():
@@ -277,18 +391,6 @@ def merge_native_section(home: Path, settings: Mapping[str, Any]) -> dict[str, A
         },
     )
     current = {key: value for key, value in current.items() if value not in ([], {})}
-    if authored:
-        temporary = record_path.with_suffix(".partial")
-        descriptor = os.open(
-            temporary,
-            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
-            0o600,
-        )
-        with os.fdopen(descriptor, "w") as output:
-            json.dump(authored, output)
-        os.replace(temporary, record_path)
-    else:
-        record_path.unlink(missing_ok=True)
     return current
 
 
@@ -296,7 +398,7 @@ def validate_persistence(
     config: AgentConfig, context: RuntimeContext | None, enabled: Iterable[str]
 ) -> None:
     """A state directory is core's existing confirmation of keep_state."""
-    if not list(enabled):
+    if not any(name != SUPPORT_PLUGIN for name in enabled):
         return
     settings = config.harness.settings if config.harness else {}
     if (

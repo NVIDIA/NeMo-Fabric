@@ -4498,3 +4498,52 @@ async def test_unused_steering_snapshot_expires_without_confirmation(
     async with asyncio.timeout(3):
         while observation.previous_uids is not None:
             await asyncio.sleep(0.01)
+
+
+@pytest.mark.usefixtures("mock_hermes_agent")
+async def test_cancelled_preparation_finishes_before_start_cleanup(
+    tmp_path, monkeypatch
+):
+    entered, release = threading.Event(), threading.Event()
+    runtime = adapter.HermesRuntime()
+    original_stop = runtime.stop
+    stopped = False
+
+    async def stop():
+        nonlocal stopped
+        assert release.is_set(), "cleanup overlapped plugin preparation"
+        stopped = True
+        await original_stop()
+
+    def prepare(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(adapter.plugin_environment, "prepare", prepare)
+    monkeypatch.setattr(runtime, "stop", stop)
+    task = asyncio.create_task(
+        runtime.start(
+            {
+                "base_dir": str(tmp_path),
+                "config": _agent_config(
+                    {"models": {"default": {"provider": "openai", "model": "local"}}}
+                ),
+                "runtime_context": _runtime_context(
+                    artifact_root=str(tmp_path)
+                ).to_mapping(),
+            }
+        )
+    )
+    try:
+        async with asyncio.timeout(3):
+            while not entered.is_set():
+                if task.done():
+                    await task
+                await asyncio.sleep(0.01)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not stopped
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+    assert stopped

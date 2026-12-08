@@ -163,7 +163,7 @@ def _runtime_wrapper(
 
 @pytest.mark.parametrize("failed_start", [False, True])
 async def test_plugin_cold_resume_updates_the_handle_and_client_registry(
-    native_client, mock_native, failed_start
+    native_client, mock_native, failed_start, monkeypatch
 ):
     reference = {
         "schema_version": "fabric.session_ref/v1alpha1",
@@ -206,6 +206,14 @@ async def test_plugin_cold_resume_updates_the_handle_and_client_registry(
     mock_native.start_runtime.return_value = json.dumps(replacement)
     runtime = Runtime(client=native_client, plan=plan, runtime=handle)
     native_client._runtimes["runtime-1"] = runtime
+    original_record = native_client._record_stopped_runtime
+
+    def record(owner, **kwargs):
+        if owner.runtime_id == "runtime-1":
+            assert owner.status is RuntimeStatus.ACTIVE
+        return original_record(owner, **kwargs)
+
+    monkeypatch.setattr(native_client, "_record_stopped_runtime", record)
     if failed_start:
         error = RuntimeError("cleanup unconfirmed")
         error.code = "cleanup_unconfirmed"
@@ -583,7 +591,14 @@ async def test_runtime_reuses_runtime_and_orders_turns(mock_native: MagicMock):
 
 
 @pytest.mark.parametrize(
-    "code", ["request_conflict", "invocation_pending", "stream_replay_unsupported"]
+    "code",
+    [
+        "request_conflict",
+        "invocation_pending",
+        "stream_replay_unsupported",
+        "result_unavailable",
+        "invalid_result_target",
+    ],
 )
 @pytest.mark.parametrize("structured", [False, True])
 async def test_request_rejection_keeps_runtime_usable(mock_native, code, structured):

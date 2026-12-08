@@ -6,6 +6,8 @@
 from copy import deepcopy
 from contextlib import nullcontext
 import json
+import hashlib
+from pathlib import Path
 import re
 from typing import Any, Callable
 
@@ -72,24 +74,71 @@ def invoke_with_resume(
         (runtime.get("session_ref") or {}).get("session_id"),
         request.get("request_id"),
     )
+    fingerprint = hashlib.sha256(
+        json.dumps(request, sort_keys=True).encode()
+    ).hexdigest()
     previous = logical_requests.get(request_key)
     if previous is not None:
-        if previous["request"] != request:
+        if previous["fingerprint"] != fingerprint:
             raise FabricRuntimeError(
                 "The request identifier belongs to different request contents",
                 stage="invoke",
                 code="request_conflict",
             )
-        if "result" in previous:
-            return deepcopy(previous["result"])
-        current_request = deepcopy(previous["submitted"])
+        owner = previous["runtime_id"]
+        if owner != runtime["runtime_id"]:
+            environment = runtime.get("environment", {})
+            agent = plan["agent_name"]
+            if environment.get("provider") == "openshell":
+                encoded = native.invocation_result_environment(
+                    json.dumps(environment), agent, owner, request["request_id"]
+                )
+            else:
+                artifacts = plan.get("config", {}).get("runtime", {}).get(
+                    "artifacts"
+                ) or environment.get("artifacts")
+                root = (
+                    str(Path(plan.get("base_dir", ".")) / artifacts)
+                    if artifacts
+                    else None
+                )
+                encoded = native.invocation_result(
+                    root, agent, owner, request["request_id"]
+                )
+            saved = json.loads(encoded)
+            if saved is None:
+                raise FabricRuntimeError(
+                    "The earlier request result is unavailable; completed work will not be replayed",
+                    stage="result",
+                    code="result_unavailable",
+                )
+            if (
+                saved.get("runtime_id") != owner
+                or saved.get("request_id") != request["request_id"]
+            ):
+                raise FabricRuntimeError(
+                    "Saved result does not match its request",
+                    stage="result",
+                    code="invalid_result_target",
+                )
+            return saved
+        if previous.get("continued"):
+            current_request.update(input=CONTINUATION, acknowledge_recovery=True)
+
+    def remember() -> dict:
+        record = {
+            "fingerprint": fingerprint,
+            "runtime_id": current_runtime["runtime_id"],
+        }
+        if current_request != request:
+            record["continued"] = True
+        logical_requests[request_key] = record
+        return record
 
     def finish(result: dict) -> dict:
-        logical_requests[request_key] = {
-            "request": deepcopy(request),
-            "submitted": deepcopy(current_request),
-            "result": deepcopy(result),
-        }
+        # Core owns the full persisted result. Keep only the original request's
+        # fingerprint and owning runtime, so later replacements cannot replay it.
+        remember()
         return result
 
     for _ in range(32):
@@ -150,10 +199,7 @@ def invoke_with_resume(
             }
             # Core fingerprints the submitted request. Retain the mapping so an
             # identical logical retry submits that same continuation to core.
-            logical_requests[request_key] = {
-                "request": deepcopy(request),
-                "submitted": deepcopy(current_request),
-            }
+            remember()
     raise FabricRuntimeError(
         "Plugin changes exceeded the automatic replacement limit",
         stage="invoke",

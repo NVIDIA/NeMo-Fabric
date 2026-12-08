@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 from typing import Any
 
@@ -76,7 +77,16 @@ def prepare(home: Path, *, relay_enabled: bool) -> None:
             target.exists() and not (target / ".fabric-owned").is_file()
         ):
             raise _support_error()
-        target.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(
+                prefix=".fabric-runtime-support-", dir=target.parent
+            ) as directory:
+                stage = Path(directory)
+                (stage / ".fabric-owned").write_text(
+                    "nvidia.fabric.hermes\n", encoding="utf-8"
+                )
+                stage.rename(target)
         changed = False
         for name, text in {
             "plugin.yaml": definition.joinpath("plugin.yaml")
@@ -137,9 +147,6 @@ def prepare(home: Path, *, relay_enabled: bool) -> None:
             )
             for name in expected
         }
-        if changed or installed != expected:
-            api.sync_venv()
-            selected = api.committed_venv()
         code = (
             "import importlib,importlib.metadata,json,sys;"
             "expected=json.loads(sys.argv[1]);"
@@ -151,13 +158,33 @@ def prepare(home: Path, *, relay_enabled: bool) -> None:
                 else ""
             )
         )
-        subprocess.run(
-            [str(selected / "bin" / "python"), "-I", "-c", code, json.dumps(expected)],
-            check=True,
-            timeout=30,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+
+        def verify() -> bool:
+            if selected is None:
+                return False
+            try:
+                subprocess.run(
+                    [
+                        str(selected / "bin" / "python"),
+                        "-I",
+                        "-c",
+                        code,
+                        json.dumps(expected),
+                    ],
+                    check=True,
+                    timeout=30,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except (subprocess.SubprocessError, OSError):
+                return False
+            return True
+
+        if changed or installed != expected or not verify():
+            api.sync_venv()
+            selected = api.committed_venv()
+            if not verify():
+                raise _support_error()
     except LifecycleError:
         raise
     except Exception:
@@ -202,9 +229,13 @@ def bootstrap() -> None:
 def inspect_state(home: Path) -> dict[str, Any]:
     """Read native declarations and registry observations; never load or repair."""
     from hermes_cli.plugins import collect_directory_manifests, get_plugin_manager
-    from hermes_cli.plugins_loader import (
-        missing_python_dependencies,
-        installed_in_selected_environment,
+    from hermes_cli import plugins_loader
+
+    missing_python_dependencies = getattr(
+        plugins_loader, "missing_python_dependencies", None
+    )
+    installed_in_selected_environment = getattr(
+        plugins_loader, "installed_in_selected_environment", None
     )
     from hermes_cli.plugins_manifest import manifest_key
 
@@ -243,7 +274,12 @@ def inspect_state(home: Path) -> dict[str, Any]:
             # The native update command runs in another process. Its successful
             # load does not replace this host's old tools or hook registrations.
             restart = True
-        missing = missing_python_dependencies(manifest)
+        missing = (
+            missing_python_dependencies(manifest)
+            if callable(missing_python_dependencies)
+            and callable(installed_in_selected_environment)
+            else []
+        )
         if missing:
             restart |= installed_in_selected_environment(missing)
         elif not plugins._matches(name, listed) or all(

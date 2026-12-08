@@ -11,6 +11,7 @@ surface and invokes the installed Hermes runtime.
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 import copy
 import inspect
 import logging
@@ -281,7 +282,7 @@ class HermesRuntime:
                 runtime_context, common_utils.base_dir(payload)
             )
             self._hermes_home.mkdir(parents=True, exist_ok=True)
-            retained = plugins.read_native_section(self._hermes_home)
+            retained = plugins.merge_native_section(self._hermes_home, self._settings)
             plugins.validate_persistence(
                 agent_config,
                 runtime_context,
@@ -388,10 +389,9 @@ class HermesRuntime:
                 skill_plan=skill_plan,
             )
             # Resolve host dependencies before Hermes boot can select an environment.
-            await asyncio.to_thread(
-                plugin_environment.prepare,
+            await _run_to_completion(
+                partial(plugin_environment.prepare, relay_enabled=relay_enabled),
                 self._hermes_home,
-                relay_enabled=relay_enabled,
             )
             plugin_environment.bootstrap()
             self._hermes_config["plugins"] = plugins.read_native_section(
@@ -857,6 +857,8 @@ class HermesRuntime:
             return None
         try:
             observed = self._plugin_monitor.check()
+            if observed is not None:
+                self._plugin_validation_error = None
             if not observed or not observed["restart_required"]:
                 return None
             plugins.validate_persistence(
@@ -1482,6 +1484,7 @@ class HermesRuntime:
         self._native_session = None
         self._runtime_context = None
         self._plugin_monitor = None
+        self._plugin_validation_error = None
         if self._restore_plugin_guard is not None:
             self._restore_plugin_guard()
             self._restore_plugin_guard = None

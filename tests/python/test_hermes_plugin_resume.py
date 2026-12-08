@@ -338,6 +338,7 @@ def test_completed_request_is_not_replayed_after_a_later_replacement(plugin_life
         "runtime_id": "runtime-1",
         "request_id": "charge-card",
     }
+    native.invocation_result.return_value = json.dumps(charged)
     native.invoke_runtime.side_effect = [
         json.dumps(charged),
         json.dumps(pause),
@@ -404,3 +405,130 @@ async def test_one_shot_cleanup_error_carries_the_resumed_plan(plugin_lifecycle)
         caught.value._fabric_cleanup_runtime_plan["session_ref"]
         == runtime["session_ref"]
     )
+
+
+async def test_successful_one_shot_cleanup_drops_failed_start_recovery_handle(
+    plugin_lifecycle,
+):
+    from nemo_fabric.runtime import _run_native_lifecycle
+    from nemo_fabric import FabricRuntimeError
+
+    native, plan, runtime, request, _ = plugin_lifecycle
+    replacement = {**runtime, "runtime_id": "runtime-2"}
+    failure = RuntimeError("unconfirmed startup cleanup")
+    failure.code = "cleanup_unconfirmed"
+    failure._fabric_cleanup_runtime_handle = replacement
+    native.start_runtime.side_effect = [json.dumps(runtime), failure]
+    with pytest.raises(FabricRuntimeError) as caught:
+        await _run_native_lifecycle(native, plan, request)
+    assert not hasattr(caught.value, "_fabric_cleanup_runtime_handle")
+    assert (
+        json.loads(native.stop_runtime.call_args.args[1])["runtime_id"] == "runtime-2"
+    )
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_request_history_does_not_retain_full_conversations(plugin_lifecycle, resumed):
+    from nemo_fabric._plugin_resume import invoke_with_resume
+
+    native, plan, runtime, request, _ = plugin_lifecycle
+    history = {}
+    request["context"]["history"] = "large-conversation-marker" * 1000
+    if not resumed:
+        native.invoke_runtime.side_effect = [
+            json.dumps(
+                {
+                    "status": "succeeded",
+                    "runtime_id": "runtime-1",
+                    "output": {"messages": ["large-conversation-marker" * 1000]},
+                }
+            )
+        ]
+    invoke_with_resume(
+        native,
+        plan,
+        runtime,
+        request,
+        on_replacement=MagicMock(),
+        logical_requests=history,
+    )
+    assert "large-conversation-marker" not in repr(history)
+
+
+@pytest.mark.parametrize("provider", ["local", "openshell"])
+@pytest.mark.parametrize("outcome", ["saved", "missing", "wrong_target"])
+def test_earlier_generation_result_lookup_never_dispatches_work(
+    plugin_lifecycle, provider, outcome
+):
+    from nemo_fabric import FabricRuntimeError
+    from nemo_fabric._plugin_resume import invoke_with_resume
+
+    native, plan, runtime, request, _ = plugin_lifecycle
+    plan["base_dir"] = "/workspace"
+    plan["config"]["runtime"]["artifacts"] = "artifacts"
+    runtime["environment"] = {"provider": provider, "environment_id": "env-1"}
+    completed = {
+        "status": "succeeded",
+        "runtime_id": "runtime-1",
+        "request_id": request["request_id"],
+    }
+    native.invoke_runtime.side_effect = [json.dumps(completed)]
+    history = {}
+    invoke_with_resume(
+        native,
+        plan,
+        runtime,
+        request,
+        on_replacement=MagicMock(),
+        logical_requests=history,
+    )
+    lookup = (
+        native.invocation_result_environment
+        if provider == "openshell"
+        else native.invocation_result
+    )
+    saved = (
+        None
+        if outcome == "missing"
+        else {**completed, "runtime_id": "wrong"}
+        if outcome == "wrong_target"
+        else completed
+    )
+    lookup.return_value = json.dumps(saved)
+    replacement = {**runtime, "runtime_id": "runtime-2"}
+    if outcome == "saved":
+        assert (
+            invoke_with_resume(
+                native,
+                plan,
+                replacement,
+                request,
+                on_replacement=MagicMock(),
+                logical_requests=history,
+            )
+            == completed
+        )
+    else:
+        with pytest.raises(FabricRuntimeError) as caught:
+            invoke_with_resume(
+                native,
+                plan,
+                replacement,
+                request,
+                on_replacement=MagicMock(),
+                logical_requests=history,
+            )
+        assert caught.value.code == (
+            "result_unavailable" if outcome == "missing" else "invalid_result_target"
+        )
+    lookup.assert_called_once_with(
+        json.dumps(runtime["environment"])
+        if provider == "openshell"
+        else "/workspace/artifacts",
+        "agent",
+        "runtime-1",
+        request["request_id"],
+    )
+    native.invoke_runtime.assert_called_once()
+    native.stop_runtime.assert_not_called()
+    native.start_runtime.assert_not_called()

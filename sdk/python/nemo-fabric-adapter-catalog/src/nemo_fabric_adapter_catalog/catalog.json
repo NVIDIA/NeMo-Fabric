@@ -838,6 +838,181 @@
             "replace"
           ]
         },
+        "config_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "allOf": [
+            {
+              "if": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "harness": {
+                        "properties": {
+                          "settings": {
+                            "properties": {
+                              "plugins_enabled": {
+                                "minItems": 1,
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "plugins_enabled"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "settings"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "harness"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "harness": {
+                        "properties": {
+                          "settings": {
+                            "properties": {
+                              "plugins": {
+                                "properties": {
+                                  "bundled": {
+                                    "properties": {
+                                      "entries": {
+                                        "not": {
+                                          "additionalProperties": {
+                                            "not": {
+                                              "properties": {
+                                                "enabled": {
+                                                  "const": true
+                                                }
+                                              },
+                                              "required": [
+                                                "enabled"
+                                              ],
+                                              "type": "object"
+                                            }
+                                          }
+                                        },
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "entries"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "bundled"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "plugins"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "settings"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "harness"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "harness": {
+                        "properties": {
+                          "settings": {
+                            "properties": {
+                              "plugins": {
+                                "properties": {
+                                  "external": {
+                                    "properties": {
+                                      "entries": {
+                                        "not": {
+                                          "additionalProperties": {
+                                            "not": {
+                                              "properties": {
+                                                "enabled": {
+                                                  "const": true
+                                                }
+                                              },
+                                              "required": [
+                                                "enabled"
+                                              ],
+                                              "type": "object"
+                                            }
+                                          }
+                                        },
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "entries"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "external"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "plugins"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "settings"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "harness"
+                    ]
+                  }
+                ]
+              },
+              "then": {
+                "properties": {
+                  "harness": {
+                    "properties": {
+                      "settings": {
+                        "properties": {
+                          "sdk": {
+                            "properties": {
+                              "enabled": {
+                                "const": true
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "runtime": {
+                    "properties": {
+                      "keep_state": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "keep_state"
+                    ]
+                  }
+                },
+                "required": [
+                  "runtime"
+                ]
+              }
+            }
+          ],
+          "type": "object"
+        },
         "contract_version": "fabric.adapter/v1alpha2",
         "extension_schemas": {
           "run_error": {
@@ -1338,7 +1513,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "5d76ddcb4a3675e31c0447cfa191226fb0da2a34a94c9cd01cff70c758328738",
+      "sha256": "7d09c7c1d2febc338e34023dab400af3e54870e4a16a8073c330df34630f3461",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {

@@ -248,6 +248,9 @@ def test_repository_settings_are_validated_and_preserved(
     config = _config(settings, adapter_id=adapter_id)
     if adapter_id == "nvidia.fabric.langchain.deepagents":
         config.tools = ToolsConfig(blocked=["execute"])
+    if adapter_id == "nvidia.fabric.hermes":
+        config.runtime.keep_state = True
+        config.runtime.artifacts = tmp_path / "artifacts"
     plan = Fabric().plan(config, base_dir=tmp_path)
 
     assert plan.config.harness.settings == settings
@@ -865,3 +868,46 @@ async def test_invalid_settings_fail_before_runtime_start(
         )
 
     runtime_start.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["plan", "inspect"])
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {"plugins_enabled": ["selected"]},
+        {"plugins": {"bundled": {"entries": {"selected": {"enabled": True}}}}},
+        {
+            "plugins": {
+                "external": {
+                    "entries": {"selected": {"enabled": True}},
+                    "paths": ["/plugins/selected"],
+                }
+            }
+        },
+    ],
+)
+@pytest.mark.parametrize("missing", ["keep_state", "sdk"])
+def test_hermes_explicit_plugins_require_durable_sdk_at_admission(
+    tmp_path, operation, selection, missing
+):
+    import json
+    from nemo_fabric import RuntimeConfig
+    from nemo_fabric.capabilities import inspect_adapter
+
+    config = _config(selection, adapter_id="nvidia.fabric.hermes")
+    config.runtime = RuntimeConfig(
+        keep_state=missing != "keep_state", artifacts=tmp_path / "artifacts"
+    )
+    if missing == "sdk":
+        config.harness.settings.update(
+            {
+                "sdk": {"enabled": False},
+                "interfaces": {"api": {"enabled": True, "port": 8755}},
+            }
+        )
+    descriptor = json.loads(ADAPTER_DESCRIPTORS["nvidia.fabric.hermes"].read_text())
+    with pytest.raises(FabricConfigError):
+        if operation == "plan":
+            Fabric().plan(config, base_dir=tmp_path)
+        else:
+            inspect_adapter(config, descriptor, diagnostics=False)

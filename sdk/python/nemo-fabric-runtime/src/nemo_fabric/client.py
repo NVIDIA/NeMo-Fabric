@@ -364,12 +364,13 @@ class Fabric:
 
         return str(Path(mapping["base_dir"]) / configured)
 
-    def _record_stopped_runtime(self, runtime: Runtime) -> None:
+    def _record_stopped_runtime(
+        self, runtime: Runtime, *, replaced: bool = False
+    ) -> None:
         with self._runtime_records_lock:
             if (
-                runtime.status is not RuntimeStatus.STOPPED
-                or self._runtimes.get(runtime.runtime_id) is not runtime
-            ):
+                not replaced and runtime.status is not RuntimeStatus.STOPPED
+            ) or self._runtimes.get(runtime.runtime_id) is not runtime:
                 return
             handle = runtime.handle
             self._stopped_status[runtime.runtime_id] = (
