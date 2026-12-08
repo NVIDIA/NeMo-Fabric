@@ -40,7 +40,7 @@ The workspace-local `TMPDIR` keeps Harbor's generated Compose files visible to S
 
 ## Prepare the Host and Model
 
-Install the same wheels into an isolated host environment and select the live model. For an authenticated endpoint, supply `MODEL_API_KEY` through your normal credential source rather than putting its value in commands. Use `unused` only for an explicitly unauthenticated endpoint.
+Install the same wheels into an isolated host environment and select the live model. The example below selects explicit no-auth mode. For an authenticated endpoint, select `settings.auth="api_key"`, add `api_key_env="MODEL_API_KEY"`, and pass `--ae 'MODEL_API_KEY=${MODEL_API_KEY}'` to Harbor using your normal credential source.
 
 ```bash
 uv venv --python 3.12 "$FREEHAND_RUN_ROOT/host"
@@ -49,12 +49,12 @@ uv pip install --python "$FREEHAND_RUN_ROOT/host/bin/python" \
 export FREEHAND_MODEL="your-served-model-id"
 export FREEHAND_BASE_URL="http://your-model-host:8000/v1"
 # For an unauthenticated endpoint only:
-export MODEL_API_KEY=unused
+export FREEHAND_AUTH=none
 export FREEHAND_MODEL_CONFIG="$(python3 - <<'PY'
 import json, os
 print(json.dumps({"provider": "openai-chat", "model": os.environ["FREEHAND_MODEL"],
-    "base_url": os.environ["FREEHAND_BASE_URL"], "api_key_env": "MODEL_API_KEY",
-    "max_tokens": 4096, "temperature": 0.2, "top_p": 0.9}))
+    "base_url": os.environ["FREEHAND_BASE_URL"], "settings": {"auth": "none"},
+    "max_tokens": 4096}))
 PY
 )"
 ```
@@ -70,15 +70,13 @@ Run the public Harbor CLI with one attempt and explicit Fabric settings:
   --model "$FREEHAND_MODEL" \
   --ak fabric_adapter_id=nvidia.fabric.freehand \
   --ak "fabric_model_config=$FREEHAND_MODEL_CONFIG" \
-  --ak 'fabric_harness_settings={"bash_timeout_s":30,"tool_output_max_chars":16000,"request_max_retries":1,"retry_budget_s":5}' \
   --ak 'fabric_enabled_tools=["bash"]' \
   --ak fabric_config_base_dir=/app --ak fabric_workspace=/app \
   --ak fabric_runtime_timeout_seconds=300 --ak fabric_max_turns=20 \
-  --ae 'MODEL_API_KEY=${MODEL_API_KEY}' \
   --job-name freehand-live --jobs-dir "$FREEHAND_RUN_ROOT/jobs" \
   --n-concurrent 1 --n-attempts 1
 ```
 
 Inspect `jobs/freehand-live/result.json` and the trial's normalized Fabric result and verifier logs. The expected result is one completed trial, zero exceptions, and reward 1.0. Harbor's CLI exit code alone does not prove a trial passed. This calculator smoke does not establish full-catalog or benchmark qualification.
 
-The optional [replay helper](./run.sh) automates these steps, records source/image/wheel identities, and fails if Harbor reports a trial error. It accepts `FABRIC_WHEELS_DIR`, `FREEHAND_BASE_URL`, `FREEHAND_MODEL`, `MODEL_API_KEY`, and optional `HARBOR_BIN` and `FREEHAND_RUN_ROOT` environment variables.
+The optional [replay helper](./run.sh) automates these steps, records source/image/wheel identities, and fails if Harbor reports a trial error. It accepts `FABRIC_WHEELS_DIR`, `FREEHAND_BASE_URL`, `FREEHAND_MODEL`, `FREEHAND_AUTH` (default `none`, or `api_key` with `MODEL_API_KEY`), and optional `HARBOR_BIN` and `FREEHAND_RUN_ROOT` environment variables.

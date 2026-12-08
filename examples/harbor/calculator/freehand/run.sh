@@ -6,7 +6,15 @@ set -euo pipefail
 : "${FABRIC_WHEELS_DIR:?Set FABRIC_WHEELS_DIR to wheels built from the committed revision}"
 : "${FREEHAND_BASE_URL:?Set the container-reachable Chat Completions base URL}"
 : "${FREEHAND_MODEL:?Set the served model identifier}"
-: "${MODEL_API_KEY:?Set MODEL_API_KEY; use unused only for an unauthenticated endpoint}"
+export FREEHAND_AUTH="${FREEHAND_AUTH:-none}"
+credential_args=()
+if [[ "$FREEHAND_AUTH" == api_key ]]; then
+    : "${MODEL_API_KEY:?Set MODEL_API_KEY for API-key authentication}"
+    credential_args=(--ae 'MODEL_API_KEY=${MODEL_API_KEY}')
+elif [[ "$FREEHAND_AUTH" != none ]]; then
+    echo "FREEHAND_AUTH must be none or api_key" >&2
+    exit 2
+fi
 root="$(git rev-parse --show-toplevel)"
 mkdir -p "$root/.tmp"
 run_root="${FREEHAND_RUN_ROOT:-$(mktemp -d "$root/.tmp/freehand-harbor.XXXXXX")}"
@@ -41,9 +49,12 @@ docker build -t "$image" "$task_dir/environment"
 docker image inspect "$image" --format '{{.Id}}' > "$run_root/image-id.txt"
 model_config="$(python3 - <<'PY'
 import json, os
-print(json.dumps({"provider": "openai-chat", "model": os.environ["FREEHAND_MODEL"],
-    "base_url": os.environ["FREEHAND_BASE_URL"], "api_key_env": "MODEL_API_KEY",
-    "max_tokens": 4096, "temperature": 0.2, "top_p": 0.9}))
+model = {"provider": "openai-chat", "model": os.environ["FREEHAND_MODEL"],
+    "base_url": os.environ["FREEHAND_BASE_URL"], "settings": {"auth": os.environ["FREEHAND_AUTH"]},
+    "max_tokens": 4096}
+if os.environ["FREEHAND_AUTH"] == "api_key":
+    model["api_key_env"] = "MODEL_API_KEY"
+print(json.dumps(model))
 PY
 )"
 "${HARBOR_BIN:-harbor}" run --path "$task_dir" \
@@ -51,11 +62,10 @@ PY
     --model "$FREEHAND_MODEL" \
     --ak fabric_adapter_id=nvidia.fabric.freehand \
     --ak "fabric_model_config=$model_config" \
-    --ak 'fabric_harness_settings={"bash_timeout_s":30,"tool_output_max_chars":16000,"request_max_retries":1,"retry_budget_s":5}' \
     --ak 'fabric_enabled_tools=["bash"]' \
     --ak fabric_config_base_dir=/app --ak fabric_workspace=/app \
     --ak fabric_runtime_timeout_seconds=300 --ak fabric_max_turns=20 \
-    --ae 'MODEL_API_KEY=${MODEL_API_KEY}' \
+    ${credential_args[@]+"${credential_args[@]}"} \
     --job-name freehand-live --jobs-dir "$run_root/jobs" \
     --n-concurrent 1 --n-attempts 1
 python3 - "$run_root/jobs/freehand-live/result.json" <<'PYRESULT'
