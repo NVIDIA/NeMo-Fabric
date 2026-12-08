@@ -11,7 +11,7 @@ Start with [hermes.mdx](./hermes.mdx) for shared setup and an overview of all fo
 
 NVIDIA NeMo Fabric's terminal path attaches a prebuilt Hermes terminal renderer to a runtime-owned TUI service. This fourth client path shares the dashboard's execution backend; it does not create a fourth backend or invoke the embedded SDK agent.
 
-**Experimental terminal interface:** The `interfaces.terminal` configuration, including `terminal.port`, the `tui.json` and `tui.token` attachment files, and the `nemo_fabric_adapters.hermes.terminal` helper may change as NeMo Fabric adopts the [launcher contract in #579](https://github.com/NVIDIA/NeMo-Fabric/issues/579). Compatibility across releases is not guaranteed for these surfaces.
+**Experimental terminal interface:** The `interfaces.terminal` configuration, including `terminal.port`, the `tui.json` and `tui.token` attachment files, and the `nemo_fabric_adapters.hermes.terminal` helper may change across releases until they meet the [stability criteria](#stability-criteria). Compatibility across releases is not guaranteed for these surfaces.
 
 ## Installation
 
@@ -58,8 +58,28 @@ Run the helper from an interactive terminal with the Hermes interpreter. The [ru
 
 Terminal clients start independent native conversations by default. Detaching leaves the backend/runtime running; it is not an instruction to cancel a turn. The runtime owner stops its backend and removes attachment files. Same-conversation multi-client control and detach during active work require explicit qualification; use the runtime owner's stop action for final cleanup.
 
+## Stop With a Terminal Attached
+
+Stopping the runtime does not close attached terminal clients: each client is the user's own process, not one the runtime owns. Before stop returns, it does the following:
+
+- Stops the TUI backend, which ends any turn still in progress. That turn gets no reply.
+- Removes `tui.json` and `tui.token`.
+
+An attached terminal stays open, reports that its connection to Hermes was lost, and keeps trying to reconnect. It cannot reach a later runtime, even one on the same port, because each runtime issues a new credential. Close the client, then attach again using the new runtime's `tui.json`.
+
+When the runtime keeps its state (`runtime.keep_state`), Hermes keeps the conversation history it saved before the stop. This includes the prompt of a turn that stop cut off, but no reply to it.
+
 ## Results, Relay, and Testing
 
 Terminal output is native; it is not a normalized NeMo Fabric `RunResult`. With Relay enabled, managed agent turns finalize/flush native segments without deleting conversation history. Verify populated ATIF tool steps after each completed turn without detaching or stopping the runtime.
 
 Use the [TUI example](../../../../examples/interfaces/hermes/README.md#4-terminal-tui) for manual input, repeated turns, and artifact inspection. Read the [shared limitations](./hermes.mdx#limitations-and-planned-work), including approval policy, shared filesystem access, native activity visibility, and cleanup limits. The initial attachment helper supports local loopback clients; remote discovery and credential transport are outside this iteration.
+
+## Stability Criteria
+
+The terminal interface remains experimental until it meets all of the following criteria:
+
+- **Contract:** The `interfaces.terminal` settings, the version 1 `tui.json` descriptor, `tui.token`, and the helper's `--connection` option are fixed. An incompatible change requires a new descriptor version, and the helper continues to accept version 1 for at least one release.
+- **Transports:** Local loopback attachment is qualified against each pinned Hermes version. Attachment through an OpenShell port forward is unqualified. It must pass the same tests, or the stable contract must exclude it.
+- **Tests:** CI runs Hermes's own terminal renderer and browser chat (`/api/pty`) against a managed runtime for each pinned Hermes version. The tests cover a completed turn, refused credentials, and stopping the runtime while a terminal is attached mid-turn, followed by a clean attachment to the next runtime.
+- **Behavior:** Stopping with a terminal attached behaves as described in [Stop With a Terminal Attached](#stop-with-a-terminal-attached). The [shared limitations](./hermes.mdx#limitations-and-planned-work) for TUI approvals and for detaching during an active turn are resolved, or documented as supported behavior.

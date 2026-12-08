@@ -193,6 +193,8 @@ The attachment helper reads a TUI credential separate from the API bearer token.
 
 Enter `/quit` in the Hermes terminal UI to close the client. The owner process and backend remain running. Press Enter in the owner terminal to stop the runtime and remove its attachment files. For this test, let the turn complete before detaching.
 
+If you stop the runtime first, the Hermes terminal UI stays open and reports that it lost its connection. It cannot reconnect to a later runtime; close it and attach again with the new runtime's command. Refer to [Stop With a Terminal Attached](../../../docs/integrations/harness/hermes/hermes-tui.mdx#stop-with-a-terminal-attached).
+
 ## Inspect NeMo Relay Trajectories
 
 NeMo Relay is enabled by default in both native example scripts. Inspect evidence while a TUI client stays connected, or after the API script finishes. In a separate terminal, set `RUN_DIR` to the evidence directory printed by the owner:
