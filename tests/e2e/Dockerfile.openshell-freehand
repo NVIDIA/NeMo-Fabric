@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+FROM fabric-code-review-freehand-sdk:local
+USER root
+COPY tests/fixtures/freehand_openshell.py /opt/fabric/freehand_qualification.py
+# Ordinary DAC permits these operations; policy must prevent them.
+RUN printf 'nonsecret-read-canary' > /policy-read-denied \
+    && chmod 0644 /policy-read-denied \
+    && touch /opt/policy-write-denied \
+    && chmod 0666 /opt/policy-write-denied
+USER sandbox:sandbox
