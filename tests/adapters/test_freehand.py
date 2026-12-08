@@ -548,11 +548,15 @@ async def test_warm_history_and_usage_are_isolated(
 async def test_native_evidence_survives_stop_and_keeps_prior_invocations(
     payload, tmp_path, mock_send
 ):
+    payload["config"].harness = contract.AgentHarnessConfig(
+        settings={"capture_native_artifacts": True}
+    )
+    payload["runtime_context"]["artifacts"]["root"] = str(tmp_path / "artifacts")
     context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
-    context.artifacts.root = tmp_path / "artifacts"
     runtime = adapter.FreehandRuntime()
     try:
         await runtime.start(payload)
+        assert "capture_native_artifacts" not in runtime._agent.cfg
         first = await runtime.invoke(
             contract.AgentRunRequest(input="First evidence."), context
         )
@@ -576,15 +580,41 @@ async def test_native_evidence_survives_stop_and_keeps_prior_invocations(
     assert all("fixture-key" not in data.decode() for data in original.values())
 
 
-async def test_native_failure_preserves_evidence(runtime, context, tmp_path, mock_send):
-    context.artifacts.root = tmp_path / "artifacts"
-    runtime._agent.cfg["max_turns"] = 1
-    mock_send.side_effect = ValueError("provider failure")
-    result = await runtime.invoke(
-        contract.AgentRunRequest(input="Keep failure evidence."), context
+async def test_native_failure_preserves_requested_evidence(
+    payload, tmp_path, mock_send
+):
+    payload["config"].harness = contract.AgentHarnessConfig(
+        settings={"capture_native_artifacts": True}
     )
-    assert result.status == "failed"
-    assert any(artifact.kind == "native_transcript" for artifact in result.artifacts)
+    payload["runtime_context"]["artifacts"]["root"] = str(tmp_path / "artifacts")
+    context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
+    mock_send.side_effect = ValueError("provider failure")
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        result = await runtime.invoke(
+            contract.AgentRunRequest(input="Keep failure evidence."), context
+        )
+        assert result.status == "failed"
+        assert any(
+            artifact.kind == "native_transcript" for artifact in result.artifacts
+        )
+    finally:
+        await runtime.stop()
+
+
+async def test_native_capture_requires_an_output_root_before_inference(
+    payload, mock_send
+):
+    payload["config"].harness = contract.AgentHarnessConfig(
+        settings={"capture_native_artifacts": True}
+    )
+    runtime = adapter.FreehandRuntime()
+    with pytest.raises(lifecycle.LifecycleError) as error:
+        await runtime.start(payload)
+    assert error.value.code == "freehand_artifacts_required"
+    assert runtime._directory is None
+    mock_send.assert_not_called()
 
 
 async def test_native_turn_limit_is_a_failure_with_partial_usage(

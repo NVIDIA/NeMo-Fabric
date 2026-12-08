@@ -70,6 +70,7 @@ Run the public Harbor CLI with one attempt and explicit Fabric settings:
   --model "$FREEHAND_MODEL" \
   --ak fabric_adapter_id=nvidia.fabric.freehand \
   --ak "fabric_model_config=$FREEHAND_MODEL_CONFIG" \
+  --ak 'fabric_harness_settings={"capture_native_artifacts":true}' \
   --ak 'fabric_enabled_tools=["bash"]' \
   --ak fabric_config_base_dir=/app --ak fabric_workspace=/app \
   --ak fabric_runtime_timeout_seconds=300 --ak fabric_max_turns=20 \

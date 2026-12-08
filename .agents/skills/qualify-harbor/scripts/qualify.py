@@ -625,6 +625,8 @@ def make_plan(args: argparse.Namespace) -> dict:
             reason = f"Codex requires an OpenAI Responses-compatible endpoint; this plan selects {args.endpoint_kind}."
         accepts = record["descriptor"].get("config", {}).get("accepts", [])
         settings = {}
+        if adapter_id == "nvidia.fabric.freehand" and args.bridge == "sdk":
+            settings = {"capture_native_artifacts": True}
         if adapter_id == "nvidia.fabric.codex":
             # Harbor supplies the disposable container boundary; nested bwrap
             # requires user namespaces that many Docker hosts prohibit.

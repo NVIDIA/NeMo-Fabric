@@ -51,6 +51,7 @@ class FreehandRuntime:
         self._task = None
         self._failed = False
         self._pending_context = ""
+        self._capture_artifacts = False
 
     async def start(self, payload: dict[str, Any]) -> None:
         if os.name != "posix":
@@ -100,6 +101,12 @@ class FreehandRuntime:
             )
         allow_bash = bash_enabled(config)
         settings = harness_settings(config)
+        self._capture_artifacts = settings.pop("capture_native_artifacts", False)
+        if self._capture_artifacts and context.artifacts.root is None:
+            raise lifecycle.LifecycleError(
+                "freehand_artifacts_required",
+                "Native artifact capture requires an artifact output directory",
+            )
         instruction = common_instructions.system_instruction(
             config, adapter="Freehand", supported_modes={"replace", "append"}
         )
@@ -211,7 +218,8 @@ class FreehandRuntime:
         context: contract.RuntimeContext,
     ) -> contract.AgentRunResult:
         result = await self._invoke(request, context)
-        result.artifacts = export_evidence(self._agent, context)
+        if self._capture_artifacts:
+            result.artifacts = export_evidence(self._agent, context)
         return result
 
     async def _invoke(

@@ -69,7 +69,7 @@ def build_config(args: argparse.Namespace) -> FabricConfig:
         config.tools = ToolsConfig(enabled=["terminal"])
         config.runtime.max_turns = 6
     else:
-        config.harness.settings = {}  # Preserve native command and retry defaults.
+        config.harness.settings = {"capture_native_artifacts": True}
         config.runtime.timeout_seconds = 900
     if relay_enabled:
         config = with_relay(config)

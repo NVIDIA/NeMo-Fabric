@@ -547,6 +547,7 @@ PY
   --agent nemo_fabric.integrations.harbor:FabricAgent \
   --model "$FREEHAND_MODEL" --ak fabric_adapter_id=nvidia.fabric.freehand \
   --ak "fabric_model_config=$FREEHAND_MODEL_CONFIG" \
+  --ak 'fabric_harness_settings={"capture_native_artifacts":true}' \
   --ak fabric_python=/opt/nemo-fabric-venv/bin/python \
   --ak fabric_config_base_dir=/testbed --ak fabric_workspace=/testbed \
   --ak fabric_runtime_timeout_seconds=900 --ak fabric_max_turns=100 \

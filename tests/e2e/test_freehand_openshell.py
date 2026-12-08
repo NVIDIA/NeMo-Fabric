@@ -99,7 +99,7 @@ async def test_live_native_mcp_policy_context_and_teardown(tmp_path):
         harness=HarnessConfig(
             adapter_id="nvidia.fabric.freehand",
             resolution="preinstalled",
-            settings={"bash_timeout_s": 1},
+            settings={"bash_timeout_s": 1, "capture_native_artifacts": True},
         ),
         discovery=DiscoveryConfig(
             local_paths=[ROOT / "adapters/python/freehand/freehand.fabric-adapter.json"]

@@ -539,6 +539,10 @@
             }
           }
         }
+      },
+      "capture_native_artifacts": {
+        "type": "boolean",
+        "default": false
       }
     }
   },

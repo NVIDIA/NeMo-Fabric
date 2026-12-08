@@ -54,6 +54,8 @@ def test_model_setting_rejections_match_descriptor(provider, settings):
     "settings",
     [
         {},
+        {"capture_native_artifacts": True},
+        {"capture_native_artifacts": False},
         {"bash_timeout_s": 1},
         {"tool_output_max_chars": 100},
         {"tool_output_max_chars": 1000001},

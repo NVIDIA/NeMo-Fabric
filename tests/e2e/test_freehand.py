@@ -36,6 +36,31 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.mark.parametrize("capture", [False, True])
+async def test_long_native_context_keeps_artifact_capture_explicit(
+    freehand_config,
+    capture,
+):
+    from nemo_fabric import ResponseLimits
+
+    freehand_config.runtime.response_limits = ResponseLimits()
+    freehand_config.harness.settings["capture_native_artifacts"] = capture
+    async with await Fabric().start_runtime(freehand_config) as runtime:
+        for _ in range(6):
+            result = await runtime.invoke(input="Evidence " + "x" * (200 * 1024))
+            if capture and result.status == "failed":
+                break
+            assert result.status == "succeeded", result.to_mapping()
+        if capture:
+            assert result.status == "failed"
+            assert result.error.code == "response_limit_exceeded", result.to_mapping()
+        else:
+            assert not any(
+                artifact.kind.startswith("native_")
+                for artifact in result.artifacts.artifacts
+            )
+
+
 @pytest.fixture(name="freehand_config")
 def freehand_config_fixture(api_server, tmp_path):
     os.environ["ADAPTER_PYTHON"] = sys.executable

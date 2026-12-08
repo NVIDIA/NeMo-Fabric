@@ -100,6 +100,7 @@ def freehand_config() -> FabricConfig:
             adapter_id="nvidia.fabric.freehand",
             resolution="preinstalled",
             settings={
+                "capture_native_artifacts": True,
                 "bash_timeout_s": 30,
                 "tool_output_max_chars": 16000,
                 "request_max_retries": 1,
