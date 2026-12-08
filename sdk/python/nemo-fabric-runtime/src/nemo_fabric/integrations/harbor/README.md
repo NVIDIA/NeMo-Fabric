@@ -103,6 +103,20 @@ validated. Check that custom verifiers can use the retained evidence.
 
 The task runner validates telemetry after the one-shot NeMo Fabric runtime shuts down. For Relay trajectories finalized during shutdown, it reads the runtime-owned plugin configuration and collects local ATIF files from that runtime's configured output directory. It validates the trajectory before promoting it to Harbor's `agent/trajectory.json`; ambiguous or malformed artifacts remain telemetry failures rather than changing the verifier reward. Remote-only output and nested filename templates are not collected by this fallback. Adapter invocation results and multi-turn behavior are unchanged.
 
+## Required Trajectory
+
+`--ak 'fabric_trajectory={"required": true}'` requires a valid canonical ATIF
+trajectory for each trial. Host construction selects Relay ATIF from the
+adapter descriptor, enabling Relay when `fabric_telemetry` is unset, and fails
+with `trajectory_unsupported` or `trajectory_source_disabled` otherwise. The
+task runner writes a `trajectory` verdict into `telemetry-validation.json`.
+After a completed run, the host fetches that verdict and the canonical file,
+checks the hash and Harbor's `Trajectory` model, and raises
+`FabricTrajectoryError` with a `trajectory_*` code when the trajectory is not
+usable. Harbor then skips the verifier, so the attempt is unscored. The
+completed invocation's accounting is kept, invocation failures take
+precedence, and the verdict is recorded as `metadata.fabric.trajectory_evidence`.
+
 ## Native Resource Stats
 
 `fabric_system_stats` configures the task-local runner's `FabricConfig.system_stats`. Omission collects all metric groups before and after the invocation. Use `--ak 'fabric_system_stats={"sampling":{"interval_ms":1000,"max_samples":10000}}'` to enable periodic sampling, or `--ak fabric_system_stats=null` to disable invocation stats. Add `"collect":["process","cgroup.cpu"]` to the JSON object to select groups. Empty, duplicate, unknown, and invalid sampling selections fail host preflight.

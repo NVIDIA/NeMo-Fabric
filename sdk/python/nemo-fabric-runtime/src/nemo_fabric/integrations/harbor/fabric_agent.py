@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.metadata
 import json
 import logging
@@ -53,6 +54,8 @@ from nemo_fabric.integrations.harbor.models import FabricRunPayload
 from nemo_fabric.integrations.harbor.models import FabricRunnerFailure
 from nemo_fabric.integrations.harbor.models import HarborMcpServer
 from nemo_fabric.integrations.harbor.models import HarborRelayExportOptions
+from nemo_fabric.integrations.harbor.models import HarborTrajectoryOptions
+from nemo_fabric.integrations.harbor.telemetry import TRAJECTORY_CODES
 
 
 def _inspect_adapter_profile(
@@ -98,7 +101,21 @@ _BRIDGE_EVIDENCE_KEYS = (
     "atif_final_metrics",
     "harbor_atif_validation",
     "telemetry_validation",
+    "trajectory_evidence",
 )
+
+
+class FabricTrajectoryError(RuntimeError):
+    """A required ATIF trajectory is missing or unusable after a completed run.
+
+    Harbor records the error and skips the verifier, so the attempt is
+    unscored. The completed invocation's usage accounting is kept.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{message} ({code})")
+        self.code = code
+
 
 try:
     from harbor.agents.base import BaseAgent
@@ -223,12 +240,17 @@ else:
         fabric_enabled_tools: list[str] | None = Field(
             default=None, description="Tools to enable in the selected adapter."
         )
-        fabric_telemetry: Literal["none", "relay"] = Field(
-            default="none", description="Enable Relay-backed ATIF and ATOF telemetry."
+        fabric_telemetry: Literal["none", "relay"] | None = Field(
+            default=None,
+            description="Enable Relay-backed ATIF and ATOF telemetry; unset means none unless fabric_trajectory requires a trajectory.",
         )
         fabric_relay_export: HarborRelayExportOptions | None = Field(
             default=None,
             description="Override Relay ATIF sections and raw ATOF export.",
+        )
+        fabric_trajectory: HarborTrajectoryOptions | None = Field(
+            default=None,
+            description="Require a valid canonical ATIF trajectory; a trial without one is unscored.",
         )
         fabric_provenance: ProvenanceConfig = Field(
             default_factory=ProvenanceConfig,
@@ -362,9 +384,14 @@ else:
 
         @model_validator(mode="after")
         def validate_paths_and_install(self) -> "FabricAgentOptions":
+            trajectory_required = (
+                self.fabric_trajectory is not None and self.fabric_trajectory.required
+            )
             if (
                 self.fabric_relay_export is not None
                 and self.fabric_telemetry != "relay"
+                # A required trajectory selects Relay when telemetry is unset.
+                and not (self.fabric_telemetry is None and trajectory_required)
             ):
                 raise ValueError(
                     "fabric_relay_export requires fabric_telemetry='relay'"
@@ -439,7 +466,7 @@ else:
             fabric_environment_env: dict[str, str] | None = None,
             fabric_blocked_tools: list[str] | None = None,
             fabric_enabled_tools: list[str] | None = None,
-            fabric_telemetry: Literal["none", "relay"] = "none",
+            fabric_telemetry: Literal["none", "relay"] | None = None,
             fabric_python: str = "python3",
             fabric_package: str | None = None,
             fabric_venv_path: str = "/tmp/nemo-fabric-venv",
@@ -451,6 +478,7 @@ else:
             fabric_relay_export: HarborRelayExportOptions
             | dict[str, Any]
             | None = None,
+            fabric_trajectory: HarborTrajectoryOptions | dict[str, Any] | None = None,
             fabric_model_api_key_env: str | None = None,
             fabric_model_config: dict[str, Any] | ModelConfig | None = None,
             fabric_model_provider: str | None = None,
@@ -490,6 +518,7 @@ else:
                 fabric_enabled_tools=fabric_enabled_tools,
                 fabric_telemetry=fabric_telemetry,
                 fabric_relay_export=fabric_relay_export,
+                fabric_trajectory=fabric_trajectory,
                 fabric_python=fabric_python,
                 fabric_package=fabric_package,
                 fabric_venv_path=fabric_venv_path,
@@ -539,8 +568,13 @@ else:
                 if options.fabric_enabled_tools is not None
                 else None
             )
-            self.fabric_telemetry = options.fabric_telemetry
+            self.fabric_telemetry = options.fabric_telemetry or "none"
             self.fabric_relay_export = options.fabric_relay_export
+            self._trajectory_required = (
+                options.fabric_trajectory is not None
+                and options.fabric_trajectory.required
+            )
+            self._trajectory_evidence: dict[str, Any] | None = None
             self.fabric_python = options.fabric_python
             self.fabric_package = options.fabric_package
             self.fabric_venv_path = options.fabric_venv_path
@@ -605,11 +639,24 @@ else:
                 raise FabricConfigError(
                     "Registered workflow admission requires host target descriptor metadata"
                 )
+            if self._trajectory_required:
+                self.fabric_telemetry = select_trajectory_source(
+                    self.fabric_adapter_id,
+                    self._host_descriptor,
+                    options.fabric_telemetry,
+                )
             self._capability_profile = _inspect_adapter_profile(
                 self._build_config(),
                 self._host_descriptor,
                 target_descriptor=self._host_target_descriptor,
             )
+            if self._trajectory_required and not self._capability_profile.atif:
+                raise FabricConfigError(
+                    f"Cannot confirm ATIF output for {self.fabric_adapter_id} "
+                    "with the selected telemetry",
+                    stage="configuration",
+                    code="trajectory_unsupported",
+                )
             if self.skills_dir is not None and not self._capability_profile.skills:
                 raise FabricConfigError(
                     f"Cannot confirm requested Harbor skills for {self.fabric_adapter_id}: "
@@ -687,6 +734,7 @@ else:
             context: AgentContext,
         ) -> None:
             self._result_path = None
+            self._trajectory_evidence = None
             token = uuid.uuid4().hex
             spec = self._build_spec(instruction)
             host_spec_path = self.logs_dir / f"fabric-run-{token}.json"
@@ -763,6 +811,49 @@ else:
                     else None,
                 )
             ensure_success("NeMo Fabric run failed", result)
+            if self._trajectory_required:
+                await self._require_trajectory(environment, spec.logs_dir)
+
+        async def _require_trajectory(
+            self, environment: BaseEnvironment, task_logs_dir: PurePosixPath
+        ) -> None:
+            """Fetch the task-side verdict and raise unless the trajectory is valid."""
+
+            with TemporaryDirectory(prefix="fabric-trajectory-") as temporary:
+                local = Path(temporary)
+                summary = None
+                trajectory_path = None
+                try:
+                    await environment.download_file(
+                        str(task_logs_dir / "telemetry-validation.json"),
+                        local / "telemetry-validation.json",
+                    )
+                    summary = json.loads(
+                        (local / "telemetry-validation.json").read_text(
+                            encoding="utf-8"
+                        )
+                    )
+                except Exception:
+                    summary = None
+                block = summary.get("trajectory") if isinstance(summary, dict) else None
+                if isinstance(block, dict) and block.get("status") == "valid":
+                    try:
+                        await environment.download_file(
+                            str(task_logs_dir / "trajectory.json"),
+                            local / "trajectory.json",
+                        )
+                        trajectory_path = local / "trajectory.json"
+                    except Exception:
+                        trajectory_path = None
+                evidence = trajectory_evidence(summary, trajectory_path)
+            evidence["required"] = True
+            self._trajectory_evidence = evidence
+            if evidence["code"] is not None:
+                raise FabricTrajectoryError(
+                    evidence["code"],
+                    "NeMo Fabric run produced no usable ATIF trajectory: "
+                    f"{evidence.get('reason') or evidence['status']}",
+                )
 
         def _build_request(self, instruction: str) -> RunRequest:
             context = {"source": "harbor"}
@@ -882,6 +973,11 @@ else:
             populate_context_from_telemetry_summary(
                 context,
                 self.logs_dir / "telemetry-validation.json",
+            )
+            populate_context_trajectory_evidence(
+                context,
+                self._trajectory_evidence,
+                required=self._trajectory_required,
             )
 
         @property
@@ -1304,6 +1400,99 @@ def ensure_success(message: str, result: Any) -> None:
     stdout = getattr(result, "stdout", "")
     stderr = getattr(result, "stderr", "")
     raise RuntimeError(f"{message} (exit {result.return_code}): {stderr or stdout}")
+
+
+def select_trajectory_source(
+    adapter_id: str,
+    descriptor: Mapping[str, Any] | None,
+    telemetry: Literal["none", "relay"] | None,
+) -> Literal["relay"]:
+    """Choose the telemetry that yields ATIF for a required trajectory, before any trial work."""
+
+    telemetry_metadata = descriptor.get("telemetry") if descriptor else None
+    providers = (
+        telemetry_metadata.get("providers")
+        if isinstance(telemetry_metadata, Mapping)
+        else None
+    )
+    relay = providers.get("relay") if isinstance(providers, Mapping) else None
+    outputs = relay.get("outputs") if isinstance(relay, Mapping) else None
+    if not isinstance(outputs, list) or "atif" not in outputs:
+        raise FabricConfigError(
+            f"Adapter {adapter_id} does not declare Relay ATIF output, "
+            "so the Harbor bridge cannot produce a required trajectory",
+            stage="configuration",
+            code="trajectory_unsupported",
+        )
+    if telemetry == "none":
+        raise FabricConfigError(
+            "fabric_trajectory.required needs ATIF telemetry, "
+            "but fabric_telemetry is 'none'",
+            stage="configuration",
+            code="trajectory_source_disabled",
+        )
+    return "relay"
+
+
+def trajectory_evidence(
+    summary: Mapping[str, Any] | None, trajectory_path: Path | None
+) -> dict[str, Any]:
+    """Combine the task-side verdict with Harbor's own validation of the canonical file."""
+
+    block = summary.get("trajectory") if isinstance(summary, Mapping) else None
+    if not isinstance(block, Mapping) or block.get("status") not in {
+        "valid",
+        *TRAJECTORY_CODES,
+    }:
+        return {
+            "status": "missing",
+            "code": TRAJECTORY_CODES["missing"],
+            "reason": "the task-side runner did not report a trajectory verdict",
+        }
+    evidence = dict(block)
+    if evidence["status"] != "valid":
+        evidence["code"] = TRAJECTORY_CODES[evidence["status"]]
+        return evidence
+
+    def invalid(reason: str) -> dict[str, Any]:
+        evidence.update(
+            status="invalid", code=TRAJECTORY_CODES["invalid"], reason=reason
+        )
+        return evidence
+
+    if trajectory_path is None or not trajectory_path.is_file():
+        return invalid("canonical trajectory.json could not be retrieved")
+    data = trajectory_path.read_bytes()
+    canonical = evidence.get("canonical")
+    expected = canonical.get("sha256") if isinstance(canonical, Mapping) else None
+    if hashlib.sha256(data).hexdigest() != expected:
+        return invalid("canonical trajectory.json does not match the validated file")
+    from harbor.models.trajectories.trajectory import Trajectory
+
+    try:
+        Trajectory.model_validate_json(data)
+    except ValueError as error:
+        return invalid(f"Harbor rejected the trajectory: {error}")
+    evidence["code"] = None
+    return evidence
+
+
+def populate_context_trajectory_evidence(
+    context: AgentContext, evidence: Mapping[str, Any] | None, *, required: bool
+) -> None:
+    """Record the trajectory verdict, including a missing one, in Fabric's metadata."""
+
+    if evidence is None:
+        if not required:
+            return
+        # A runner failure or timeout preempted the trajectory check.
+        evidence = {"status": "not_checked", "code": None, "reason": None}
+        evidence["required"] = True
+    if context.metadata is None:
+        context.metadata = {}
+    fabric = context.metadata.setdefault("fabric", {})
+    if isinstance(fabric, dict):
+        fabric["trajectory_evidence"] = dict(evidence)
 
 
 def raise_run_failure(status: str, error: dict[str, Any] | None) -> NoReturn:

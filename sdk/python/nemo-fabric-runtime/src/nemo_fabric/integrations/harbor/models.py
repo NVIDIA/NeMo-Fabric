@@ -51,6 +51,16 @@ class HarborRelayExportOptions(BaseModel):
     atof: HarborAtofExportOptions = Field(default_factory=HarborAtofExportOptions)
 
 
+class HarborTrajectoryOptions(BaseModel):
+    """Trajectory evidence the Harbor bridge must produce for a trial."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # A trial without a valid canonical ATIF trajectory raises before Harbor
+    # runs the verifier, so the attempt is unscored rather than scored 0.
+    required: StrictBool = False
+
+
 class HarborMcpServer(BaseModel):
     """One Harbor-provided MCP server."""
 
