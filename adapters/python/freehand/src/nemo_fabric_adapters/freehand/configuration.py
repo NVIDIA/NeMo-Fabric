@@ -23,7 +23,7 @@ SETTING_BOUNDS = {
 
 def model_settings(model):
     settings = model.settings or {}
-    if model.extensions or set(settings) - {"auth"}:
+    if model.extensions or set(settings) - {"auth", "reasoning_effort"}:
         raise LifecycleError(
             "freehand_unsupported_model_config", "Unsupported Freehand model setting"
         )
@@ -35,7 +35,15 @@ def model_settings(model):
             "freehand_invalid_auth",
             "Use API-key authentication or an unauthenticated OpenAI-compatible endpoint",
         )
-    return {"auth": auth}
+    if "reasoning_effort" in settings and (
+        not isinstance(settings["reasoning_effort"], str)
+        or not settings["reasoning_effort"]
+    ):
+        raise LifecycleError(
+            "freehand_invalid_model_setting",
+            "reasoning_effort must be a nonempty string",
+        )
+    return {**settings, "auth": auth}
 
 
 def harness_settings(config):

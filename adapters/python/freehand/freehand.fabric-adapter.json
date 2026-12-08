@@ -66,6 +66,10 @@
               "api_key",
               "none"
             ]
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "minLength": 1
           }
         }
       },

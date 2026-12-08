@@ -37,6 +37,8 @@ Exactly one model is required. `provider` selects `openai-responses`, `openai-ch
 
 `max_tokens` limits output per model request, including requests after tool execution. It is not a total invocation budget. Omission preserves native defaults. Chat Completions also accepts `temperature` from 0 to 2 and `top_p` from 0 to 1. Sampling overrides for Responses and Anthropic are rejected because pinned Freehand has no equivalent native mapping. Endpoint-specific model restrictions remain subject to provider validation.
 
+`models.<name>.settings.reasoning_effort` passes a nonempty effort name through Freehand's native protocol mapping. Omission preserves the native default; the selected service validates model support without adapter downgrading.
+
 ### 2.3 Harness Settings
 
 `harness.settings` exposes native command/output defaults and retry controls: `bash_timeout_s`, `tool_output_max_chars`, `request_max_retries`, `stream_max_retries`, `stream_idle_timeout_ms`, `unbounded_connection_retries`, and `retry_budget_s`. Omission preserves native defaults; unknown settings fail startup.

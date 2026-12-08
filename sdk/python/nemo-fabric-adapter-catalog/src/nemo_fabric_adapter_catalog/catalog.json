@@ -1038,6 +1038,10 @@
                     "api_key",
                     "none"
                   ]
+                },
+                "reasoning_effort": {
+                  "minLength": 1,
+                  "type": "string"
                 }
               },
               "type": "object"
@@ -1117,7 +1121,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "7f709dba835f1b6a3125251bd8a448509ba09625d936d81b845da6c5878c4c84",
+      "sha256": "b8de781f06519344de4d3d0bb1a536e7f15faef41a37e3558ae704e62bbee78b",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {

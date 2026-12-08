@@ -95,6 +95,8 @@ Set `models.<name>.max_tokens` to limit output tokens per model request, includi
 
 The code-review example sets a 4,096-token limit. Chat Completions supports `temperature` from 0 to 2 and `top_p` from 0 to 1. Responses and Anthropic sampling overrides are rejected because pinned Freehand has no native mapping. Other model settings remain unsupported.
 
+`models.<name>.settings.reasoning_effort` passes a nonempty effort name through Freehand's native protocol mapping. Omission preserves the native default; the selected service validates model support without adapter downgrading.
+
 ## Harness Settings (Phase 2.3)
 
 `harness.settings` accepts `bash_timeout_s` (1–86,400 seconds), `tool_output_max_chars` (1–1,000,000 characters), `request_max_retries` (0–100), `stream_max_retries` (0–100), `stream_idle_timeout_ms` (positive milliseconds), `unbounded_connection_retries` (boolean), and `retry_budget_s` (nonnegative seconds or null). Omitted values preserve native defaults. Unknown settings fail before runtime state is created.

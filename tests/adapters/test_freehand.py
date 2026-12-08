@@ -220,6 +220,26 @@ async def test_harness_settings_control_native_output(payload):
         await runtime.stop()
 
 
+@pytest.mark.parametrize("provider", ["openai-responses", "openai-chat", "anthropic"])
+async def test_reasoning_effort_uses_native_protocol_mapping(payload, provider):
+    model = payload["config"].models["default"]
+    model.provider = provider
+    model.model = "claude-opus-5-5" if provider == "anthropic" else "gpt-6-astra"
+    model.settings = {"reasoning_effort": "max"}
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        agent = runtime._agent
+        if provider == "openai-responses":
+            assert agent.provider.body(agent, False)["reasoning"]["effort"] == "max"
+        elif provider == "openai-chat":
+            assert agent.provider.body(agent)["reasoning_effort"] == "max"
+        else:
+            assert agent.provider.params(agent)["output_config"]["effort"] == "max"
+    finally:
+        await runtime.stop()
+
+
 async def test_mcp_configuration_is_private_and_removed_at_stop(payload, tmp_path):
     ambient = tmp_path / "ambient-home"
     ambient.mkdir()
