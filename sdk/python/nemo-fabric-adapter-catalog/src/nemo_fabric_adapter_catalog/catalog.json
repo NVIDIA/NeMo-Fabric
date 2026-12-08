@@ -2754,7 +2754,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "every": {
-                          "description": "Native recurring heartbeat interval, such as 30m or 1h30m. Units are required; 0m disables the recurring cadence but not event-driven turns.",
+                          "description": "OpenClaw 2026.9.34 recurring heartbeat interval, such as 30m or 1h30m. Units are required; 0m disables recurring cadence but not event-driven turns. OpenClaw 2026.11.13 rejects this setting; use openclaw doctor --fix offline to convert an existing monitor into a saved scheduled job.",
                           "pattern": "^(?:[0-9]+(?:\\.[0-9]+)?(?:ms|s|m|h|d))+$",
                           "type": "string"
                         }
@@ -3079,7 +3079,7 @@
         "name": "nemo-fabric-adapters-openclaw",
         "version": "0.8.0"
       },
-      "sha256": "92c38d430d0b4d2beebcbd097f51ad92179761c77dc20cdae0dc2747fe836a9e",
+      "sha256": "3ddfca548e19e98c595d14819d85386f07aeaa6d20c46387a2cfa1565f8cd38f",
       "source": "adapters/python/openclaw/openclaw.fabric-adapter.json"
     },
     "nvidia.fabric.opencode": {
@@ -3445,6 +3445,7 @@
             ]
           },
           "service": false,
+          "session_resume": true,
           "streaming": false,
           "updates": false
         },
@@ -3846,7 +3847,7 @@
         "name": "nemo-fabric-adapters-pi",
         "version": "0.8.0"
       },
-      "sha256": "284ece2aab39b82e05a909aa8d5f51c61effd7053ff62671c3161680c11990db",
+      "sha256": "a5db639f2a7005d00b7412d247fe81f4a748dd629c19262e151e79c343ddb75c",
       "source": "adapters/typescript/pi/pi.fabric-adapter.json"
     },
     "nvidia.fabric.qwen": {

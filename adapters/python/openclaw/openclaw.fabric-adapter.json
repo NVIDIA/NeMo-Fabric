@@ -175,7 +175,7 @@
                   "every": {
                     "type": "string",
                     "pattern": "^(?:[0-9]+(?:\\.[0-9]+)?(?:ms|s|m|h|d))+$",
-                    "description": "Native recurring heartbeat interval, such as 30m or 1h30m. Units are required; 0m disables the recurring cadence but not event-driven turns."
+                    "description": "OpenClaw 2026.9.34 recurring heartbeat interval, such as 30m or 1h30m. Units are required; 0m disables recurring cadence but not event-driven turns. OpenClaw 2026.11.13 rejects this setting; use openclaw doctor --fix offline to convert an existing monitor into a saved scheduled job."
                   }
                 },
                 "additionalProperties": false

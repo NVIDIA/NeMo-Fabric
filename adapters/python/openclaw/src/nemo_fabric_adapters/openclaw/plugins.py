@@ -257,11 +257,53 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def prepare(folder: Path, fabric: dict[str, Any]) -> dict[str, Any]:
+def _prompt_permission(section: dict[str, Any], name: str) -> dict[str, Any]:
+    section = copy.deepcopy(section)
+    previous = (
+        "allowPromptInjection"
+        if name == "allowPromptModification"
+        else "allowPromptModification"
+    )
+    entries = section.get("entries")
+    if not isinstance(entries, dict):
+        return section
+    for entry in entries.values():
+        if not isinstance(entry, dict):
+            continue
+        hooks = entry.get("hooks")
+        if not isinstance(hooks, dict) or previous not in hooks:
+            continue
+        if name in hooks and not _same(hooks[name], hooks[previous]):
+            raise ValueError(
+                "Conflicting allowPromptInjection and allowPromptModification; "
+                "resolve the plugin's prompt permission before restarting"
+            )
+        hooks[name] = hooks.pop(previous)
+    return section
+
+
+def prepare(
+    folder: Path, fabric: dict[str, Any], *, openclaw_version: str = "2026.9.34"
+) -> dict[str, Any]:
     """Merge NeMo Fabric's plugin settings into ``plugins.json`` and return them."""
     policy_path = folder / PLUGINS_FILE
     owned_path = folder / OWNED_FILE
     agent = _read_object(policy_path, kind="plugin settings")
+    entries = agent.get("entries")
+    if openclaw_version == "2026.9.34" and isinstance(entries, dict):
+        for entry in entries.values():
+            hooks = entry.get("hooks") if isinstance(entry, dict) else None
+            if isinstance(hooks, dict) and "allowPromptModification" in hooks:
+                # Merging first could discard the record's shadowed values.
+                raise lifecycle.LifecycleError(
+                    "openclaw_plugin_state_invalid",
+                    "Retained plugin settings use the OpenClaw 2026.11.13 "
+                    "permission format; OpenClaw 2026.9.34 cannot start with "
+                    "them. Stop the Gateway and restore the matching "
+                    "pre-upgrade state, workspace, and configuration backup "
+                    "before restarting.",
+                    metadata={"path": str(policy_path)},
+                )
     owned = _read_object(owned_path, kind="plugin ownership record")
     pending = owned.pop("pending", None)
     if isinstance(pending, dict):
@@ -274,7 +316,16 @@ def prepare(folder: Path, fabric: dict[str, Any]) -> dict[str, Any]:
         raise _state_invalid(
             owned_path, "plugin ownership record", "unexpected record shape"
         )
+    if openclaw_version == "2026.11.13":
+        # Keep the 0.7 ownership paths stable, including shadowed agent values.
+        try:
+            agent = _prompt_permission(agent, "allowPromptInjection")
+            fabric = _prompt_permission(fabric, "allowPromptInjection")
+        except ValueError as exc:
+            raise _state_invalid(policy_path, "plugin settings", str(exc)) from exc
     merged, record = merge_plugins(agent, fabric, owned)
+    if openclaw_version == "2026.11.13":
+        merged = _prompt_permission(merged, "allowPromptModification")
     text = json.dumps(merged, indent=2) + "\n"
     staged = {**owned, "pending": {**record, "sha256": _digest(text)}}
     for path, content in (

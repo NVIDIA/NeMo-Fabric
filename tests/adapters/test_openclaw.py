@@ -290,10 +290,10 @@ async def test_gateway_records_the_same_version_it_validates(monkeypatch, raw):
     assert mock_record.call_args.args[1] == validated
 
 
-def test_openclaw_accepts_supported_version():
+@pytest.mark.parametrize("version", ["2026.9.34", "2026.11.13"])
+def test_openclaw_accepts_supported_version(version):
     assert (
-        adapter._validate_openclaw_version("OpenClaw 2026.9.34 (3a9d69d)")
-        == "2026.9.34"
+        adapter._validate_openclaw_version(f"OpenClaw {version} (3a9d69d)") == version
     )
 
 
@@ -305,7 +305,33 @@ def test_openclaw_rejects_unsupported_version(version: str):
     assert caught.value.code == "openclaw_unsupported_version"
     assert caught.value.metadata == {
         "detected_version": version,
-        "supported_versions": ["2026.9.34"],
+        "supported_versions": ["2026.11.13", "2026.9.34"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("version", "prompt_permission"),
+    [
+        ("2026.9.34", "allowPromptInjection"),
+        ("2026.11.13", "allowPromptModification"),
+    ],
+)
+def test_native_instruction_hook_uses_the_installed_versions_permission(
+    tmp_path, mock_openclaw, version, prompt_permission
+):
+    config = _config(mock_openclaw)
+    config.harness.settings["interfaces"] = {"terminal": {}}
+    generated = adapter._openclaw_config(
+        config,
+        _context(tmp_path),
+        base_dir=tmp_path,
+        port=18789,
+        token_env="OPENCLAW_GATEWAY_TOKEN",
+        openclaw_version=version,
+    )
+    assert generated["plugins"]["entries"]["fabric-shared-config"]["hooks"] == {
+        "allowConversationAccess": True,
+        prompt_permission: True,
     }
 
 
@@ -315,6 +341,60 @@ def test_openclaw_rejects_unrecognized_version_output(output: str):
         adapter._validate_openclaw_version(output)
 
     assert caught.value.code == "openclaw_version_check_failed"
+
+
+@pytest.mark.parametrize(
+    ("version", "prompt_permission"),
+    [
+        ("2026.9.34", "allowPromptInjection"),
+        ("2026.11.13", "allowPromptModification"),
+    ],
+)
+@pytest.mark.parametrize("section", ["bundled", "external"])
+@pytest.mark.parametrize("permitted", [False, True])
+def test_authored_plugin_prompt_policy_maps_to_the_native_version(
+    tmp_path, mock_openclaw, version, prompt_permission, section, permitted
+):
+    config = _config(mock_openclaw)
+    authored = {"allowPromptInjection": permitted}
+    config.harness.settings["plugins"] = {
+        section: {"entries": {"example": {"hooks": authored}}}
+    }
+    generated = adapter._openclaw_config(
+        config,
+        _context(tmp_path),
+        base_dir=tmp_path,
+        port=18789,
+        token_env="OPENCLAW_GATEWAY_TOKEN",
+        openclaw_version=version,
+    )
+    assert generated["plugins"]["entries"]["example"]["hooks"] == {
+        prompt_permission: permitted
+    }
+    assert authored == {"allowPromptInjection": permitted}
+
+
+@pytest.mark.parametrize("every", ["0m", "30m"])
+async def test_retired_heartbeat_setting_has_offline_migration_guidance(
+    tmp_path, monkeypatch, every
+):
+    version_probe = AsyncMock(return_value="OpenClaw 2026.11.13 (fabric test)")
+    monkeypatch.setattr(adapter, "_command_output", version_probe)
+    config = _config(Path(sys.executable))
+    config.harness.settings["agents"] = {"defaults": {"heartbeat": {"every": every}}}
+    runtime = adapter.OpenClawRuntime()
+    try:
+        with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+            await _start(runtime, tmp_path, config)
+    finally:
+        await runtime.stop()
+    assert caught.value.code == "openclaw_unsupported_heartbeat"
+    assert caught.value.metadata["field"] == (
+        "harness.settings.agents.defaults.heartbeat"
+    )
+    assert "openclaw doctor --fix" in str(caught.value)
+    assert "saved scheduled job" in str(caught.value)
+    version_probe.assert_awaited_once()
 
 
 _SETPRIV_RUNS = 'shift 3\nexec "$@"\n'
@@ -999,10 +1079,12 @@ def test_openclaw_service_connection_atomically_replaces_symlink(tmp_path: Path)
 @pytest.mark.skipif(
     sys.platform in {"darwin", "win32"}, reason="Requires POSIX process supervision"
 )
+@pytest.mark.parametrize("version", ["2026.9.34", "2026.11.13"])
 async def test_openclaw_prepared_service_supports_multiple_runtime_sessions(
     mock_openclaw: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    version: str,
 ):
     capture = tmp_path / "config.json"
     request_capture = tmp_path / "request.json"
@@ -1015,6 +1097,7 @@ async def test_openclaw_prepared_service_supports_multiple_runtime_sessions(
             "FAKE_OPENCLAW_REQUEST": str(request_capture),
             "FAKE_OPENCLAW_REQUESTS": str(requests_capture),
             "FAKE_OPENCLAW_STOPPED": str(stopped_capture),
+            "FAKE_OPENCLAW_VERSION": version,
         }
     )
     service_context = _context(tmp_path, "service-1")
@@ -1033,7 +1116,7 @@ async def test_openclaw_prepared_service_supports_multiple_runtime_sessions(
     assert info is not None
     assert info["adapter_id"] == "nvidia.fabric.openclaw"
     assert info["service_type"] == "openclaw_gateway"
-    assert info["metadata"] == {"openclaw_version": "2026.9.34"}
+    assert info["metadata"] == {"openclaw_version": version}
     assert "gateway_token" not in json.dumps(info)
     assert connection_path.parent.stat().st_mode & 0o777 == 0o700
     assert connection_path.stat().st_mode & 0o777 == 0o600
@@ -1140,7 +1223,7 @@ async def test_openclaw_prepared_service_supports_multiple_runtime_sessions(
             }
         )
         assert attached_info is not None
-        assert attached_info["metadata"] == {"openclaw_version": "2026.9.34"}
+        assert attached_info["metadata"] == {"openclaw_version": version}
         await attached.stop()
         assert not stopped_capture.exists()
 
@@ -2859,7 +2942,9 @@ async def test_native_shared_hook_failures_reject_startup(
         if failure == "conversation-denied":
             shared["hooks"]["allowConversationAccess"] = False
         elif failure == "prompt-denied":
-            shared["hooks"]["allowPromptInjection"] = False
+            for key in ("allowPromptInjection", "allowPromptModification"):
+                if key in shared["hooks"]:
+                    shared["hooks"][key] = False
         elif failure == "wrong-agent":
             shared["config"]["agentId"] = "other"
         return generated
