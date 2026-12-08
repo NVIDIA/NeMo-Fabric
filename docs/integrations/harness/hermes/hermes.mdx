@@ -197,10 +197,16 @@ The run report has the shape that [Configure Skills](../skills.mdx#run-report) d
 `harness.settings.plugins` names each plugin by where it comes from. The adapter writes it to Hermes's native `plugins` section in `config.yaml`:
 
 ```yaml
+runtime:
+  keep_state: true
+  artifacts: /persistent/fabric
 harness:
   adapter_id: nvidia.fabric.hermes
   settings:
+    sdk:
+      enabled: true
     plugins:
+      auto_inspect: true
       bundled:
         entries:
           security-guidance: {enabled: true}
@@ -222,17 +228,22 @@ After Hermes discovers its plugins, startup fails unless every entry with `enabl
 | Error | When |
 | --- | --- |
 | `hermes_plugin_not_found` | Hermes has no such plugin, an external folder doesn't exist, or no folder provides an `external.entries` name. |
-| `hermes_plugin_unavailable` | The plugin didn't load or its entry also turns it off. The message carries Hermes's reason. |
+| `hermes_plugin_unavailable` | The plugin didn't load or its entry also turns it off. The message identifies the plugin without exposing native exception text. |
 | `hermes_plugin_invalid` | An external path isn't a folder or has no readable `plugin.yaml`. |
 | `hermes_plugin_duplicate` | Two external folders share a name, or the Hermes home already holds a plugin of that name. |
 | `hermes_invalid_config` | A plugin id is in both sections, or a `bundled` entry doesn't ship with Hermes. |
-| `hermes_plugin_agent_installed_unsupported` | The kept Hermes home holds a plugin environment (`installs/<key>/environments`) from an agent plugin install. |
+| `hermes_plugin_persistence_required` | Enabled plugins require retained state, an artifact root, and SDK execution. |
+| `hermes_support_environment_failed` | Managed environment preparation or adapter package verification failed. |
 
-NeMo Fabric doesn't support plugins the agent installs itself. Hermes builds a Python environment for each install, and importing Hermes later switches the whole adapter process to it, which removes NeMo Fabric's packages. With `runtime.keep_state`, startup fails before Hermes is imported; delete the folder and provide the plugin through `external` instead.
+Agent-installed plugins use Hermes's native install and enable commands. Configure `runtime.keep_state: true`, retain the whole artifact root on durable storage, and use the SDK execution path. Plugin code, dependency environments, session history, and the session index must survive together. NeMo Fabric preserves agent-owned plugin choices; explicit NeMo Fabric settings take precedence.
+
+Automatic inspection is enabled by default. A verified plugin activation gap uses cold resume in a new runtime without replaying completed tool calls. Set `plugins.auto_inspect: false` to manage the restart explicitly; startup validation and readiness checks still apply. Dependency-gap verification requires Hermes v0.22.7; v0.22.5 still checks plugin activation. Install and enable failures remain tool results, and `RunResult.output.plugins` reports observed state and sanitized errors.
+
+NeMo Fabric retains its adapter and required extras through the bundled `fabric-runtime-support` plugin in a selected managed environment. NemoClaw callers configure sandbox network access, package sources, writable storage, and command availability. NeMo Fabric does not relax sandbox policy.
 
 ### Shared Runtime Home
 
-The default Hermes home is `<artifact root>/.fabric/hermes/runtimes/<runtime-id>`. With `runtime.keep_state`, the Hermes home is `<artifact root>/.fabric/state/nvidia.fabric.hermes/<agent name>`, so runtimes of the agent share the session database, memory, skills, and logs. The SDK starts a new conversation for each runtime, and earlier sessions remain in the database. The adapter rewrites `config.yaml` at each start.
+The default Hermes home is `<artifact root>/.fabric/hermes/runtimes/<runtime-id>`. With `runtime.keep_state`, the Hermes home is `<artifact root>/.fabric/state/nvidia.fabric.hermes/<agent name>`, so runtimes of the agent share the session database, memory, skills, and logs. The SDK starts a new conversation unless a cold resume selects an existing session, and earlier sessions remain in the database. The adapter rewrites `config.yaml` at each start.
 
 Startup removes stale `interfaces/api.token`, `interfaces/tui.json`, `interfaces/tui.token`, and `interfaces/agent-config.json` files from the Hermes home. A removal failure stops startup with `hermes_interface_cleanup_failed` before Hermes setup.
 
