@@ -19,6 +19,9 @@ import pytest_asyncio
 import requests
 from _utils.fail_on_skip import pytest_addoption  # noqa: F401
 from _utils.fail_on_skip import pytest_runtest_makereport  # noqa: F401
+from _utils.fail_on_skip import pytest_make_collect_report  # noqa: F401
+from _utils.fail_on_skip import pytest_sessionfinish  # noqa: F401
+from _utils.fail_on_skip import pytest_terminal_summary  # noqa: F401
 
 CUR_DIR = Path(__file__).parent.resolve()
 REPO_ROOT = CUR_DIR.parent.resolve()

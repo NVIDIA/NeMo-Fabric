@@ -467,8 +467,10 @@ test-hermes: install-hermes-agent
 # launcher. Set FABRIC_OPENCLAW_TEST_COMMAND to the OpenClaw executable, and
 # FABRIC_OPENCLAW_UPGRADE_COMMAND to a 2026.11.13 executable to also qualify the
 # retained-state upgrade from 2026.9.34. Any skipped test fails the run. Extra
-# arguments go to pytest, for example `--basetemp outputs/openclaw-native`.
+# arguments go to pytest unchanged, so quoted filters and paths with spaces
+# work, for example `--basetemp outputs/openclaw-native`.
 # --set [no_uv=true|false]
+[positional-arguments]
 test-openclaw-native *args:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -484,7 +486,7 @@ test-openclaw-native *args:
     if [[ -z "${FABRIC_OPENCLAW_UPGRADE_COMMAND:-}" ]]; then
         tests+=(--deselect tests/adapters/test_openclaw_native.py::test_native_session_survives_openclaw_upgrade)
     fi
-    uv run --no-sync pytest "${tests[@]}" --fail-on-skip -rs {{ args }}
+    uv run --no-sync pytest "${tests[@]}" --fail-on-skip -rs "$@"
 
 # Build the TypeScript contract and adapter packages using their locked dependencies.
 build-typescript: install-typescript
