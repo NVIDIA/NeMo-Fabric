@@ -8,6 +8,9 @@ from nemo_fabric_adapters.common.lifecycle import LifecycleError
 from nemo_fabric_adapters.freehand.skills import skill_context
 
 
+pytestmark = pytest.mark.usefixtures("requires_freehand")
+
+
 @pytest.fixture(name="skill")
 def skill_fixture(tmp_path):
     folder = tmp_path / "review"

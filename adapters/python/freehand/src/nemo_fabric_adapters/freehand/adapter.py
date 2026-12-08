@@ -13,6 +13,7 @@ import shutil
 import shlex
 import sys
 from contextlib import suppress
+from importlib.metadata import PackageNotFoundError, version
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -42,6 +43,7 @@ _PROVIDERS = {
     "anthropic": "https://api.anthropic.com",
 }
 _CLEANUP_SECONDS = 5
+_SUPPORTED_HARNESS_VERSION = "0.1.2"
 
 
 class FreehandRuntime:
@@ -66,6 +68,22 @@ class FreehandRuntime:
         if shutil.which("bash") is None:
             raise lifecycle.LifecycleError(
                 "freehand_bash_missing", "Install POSIX bash in the adapter environment"
+            )
+        try:
+            installed_version = version("freehand-ai")
+        except PackageNotFoundError:
+            raise lifecycle.LifecycleError(
+                "freehand_not_installed",
+                "Install freehand-ai==0.1.2 separately in the adapter environment",
+            ) from None
+        if installed_version != _SUPPORTED_HARNESS_VERSION:
+            raise lifecycle.LifecycleError(
+                "freehand_unsupported_version",
+                "This adapter supports FreeHand 0.1.2; install freehand-ai==0.1.2 separately",
+                metadata={
+                    "installed_version": installed_version,
+                    "supported_version": _SUPPORTED_HARNESS_VERSION,
+                },
             )
         config: contract.AgentConfig = payload["config"]
         context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
@@ -140,7 +158,7 @@ class FreehandRuntime:
         except ImportError:
             raise lifecycle.LifecycleError(
                 "freehand_not_installed",
-                "Install nemo-fabric-adapters-freehand[harness] to run Freehand",
+                "Install freehand-ai==0.1.2 separately in the adapter environment",
             ) from None
 
         servers = native_servers(config, workspace)

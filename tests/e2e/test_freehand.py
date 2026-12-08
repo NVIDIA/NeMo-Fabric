@@ -31,9 +31,10 @@ from nemo_fabric import (
 )
 
 
-pytestmark = pytest.mark.skipif(
-    os.name != "posix", reason="Freehand requires POSIX bash"
-)
+pytestmark = [
+    pytest.mark.skipif(os.name != "posix", reason="Freehand requires POSIX bash"),
+    pytest.mark.usefixtures("requires_freehand"),
+]
 
 
 @pytest.mark.parametrize("capture", [False, True])

@@ -45,6 +45,11 @@ def requires_hermes_agent_fixture():
         pytest.skip("Hermes Agent is not installed")
 
 
+@pytest.fixture(name="requires_freehand", scope="session")
+def requires_freehand_fixture():
+    pytest.importorskip("freehand", reason="FreeHand is installed separately")
+
+
 @pytest.fixture(name="deepagents_extension")
 def deepagents_extension_fixture(monkeypatch) -> str:
     """Make the custom tool and middleware fixture package importable.

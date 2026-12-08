@@ -42,7 +42,7 @@ pip install "nemo-fabric[openhands]"
 ```
 
 The root extras install the dependencies selected for each adapter. Some include
-the harness; OpenClaw, OpenHands, and Hermes require separate harness installation
+the harness; FreeHand, OpenClaw, OpenHands, and Hermes require separate harness installation
 as described in the individual harness guides. You can combine independent `nemo-fabric` extras. For
 example, on Python 3.12 or later, the following command also installs Harbor; the Claude harness extra
 supplies the Relay CLI, while `relay` supplies the Relay Python package:
@@ -57,6 +57,8 @@ adapter.
 
 The OpenClaw extra installs its adapter and HTTP client, but not OpenClaw.
 Install the `openclaw` npm package separately before using that adapter.
+
+The FreeHand extra installs its adapter, but not FreeHand. Install the supported `freehand-ai` release separately in the adapter environment as described in the [FreeHand adapter guide](../integrations/harness/freehand.mdx). The adapter checks compatibility at startup.
 
 OpenHands requires Python 3.12 or later. The root extra installs the adapter
 but not OpenHands. Install the supported `openhands-sdk` and `openhands-tools`

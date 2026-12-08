@@ -11,13 +11,14 @@ The [phase-1 through phase-4 implementation notes](./DESIGN.md) describes scope,
 
 ## Installation
 
-Install the runtime, adapter, and pinned harness together:
+Install the runtime and adapter, then install the supported FreeHand release separately in the adapter environment:
 
 ```bash
 pip install 'nemo-fabric[freehand]'
+pip install 'freehand-ai==0.1.2'
 ```
 
-For a separate adapter environment, install `nemo-fabric-adapters-freehand[harness]` and set `ADAPTER_PYTHON` to its interpreter. The bare adapter package installs the descriptor and lifecycle support without Freehand; `harness` and `full` both add `freehand-ai==0.1.2`.
+For a separate adapter environment, install `nemo-fabric-adapters-freehand` and FreeHand there, then set `ADAPTER_PYTHON` to its interpreter. Fabric packages do not install or upgrade FreeHand and provide no `harness` or `full` extra for this adapter. Startup requires the qualified `freehand-ai==0.1.2` installation and reports missing or unsupported versions before creating a session. Example OpenShell and Harbor images install the harness explicitly during their build.
 
 Freehand requires POSIX bash on Linux or macOS. Use WSL for Windows execution.
 

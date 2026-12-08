@@ -9,6 +9,8 @@ NVIDIA NeMo Fabric 0.8 adds Freehand as an experimental coding harness. Phase 1 
 
 ## Upstream Baseline and Fabric Policy
 
+Fabric packages install the adapter without a FreeHand dependency. Users supply a separately installed harness; startup checks compatibility before creating session state. Only version 0.1.2 is currently qualified. Example OpenShell and Harbor image builds install that release explicitly; their harness installation is separate from Fabric wheel metadata.
+
 The baseline is Freehand's [v0.1.2 configuration guide](https://github.com/microsoft/FreeHand/blob/v0.1.2/docs/config.md) and [usage guide](https://github.com/microsoft/FreeHand/blob/v0.1.2/docs/usage.md), checked against the installed release source. Current `main` also documents newer behavior, including ACP, which this pin does not imply.
 
 Fabric embeds the pinned native agent to retain a warm conversation. It bypasses the interactive/headless CLI frontends and supplies explicit configuration instead of importing user trust decisions, saved sign-ins, project instructions, or hooks. These are adapter policy choices, rather than missing Freehand capabilities.

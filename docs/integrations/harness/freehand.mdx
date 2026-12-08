@@ -8,11 +8,14 @@ SPDX-License-Identifier: Apache-2.0 */}
 
 The Freehand adapter for NVIDIA NeMo Fabric supports start, invoke, and stop with one isolated native conversation per runtime. Successive invocations retain conversation history until stop. Stop removes temporary session state while preserving collected artifacts and the workspace.
 
-Install the runtime, adapter, and pinned Freehand 0.1.2 harness together:
+Install the runtime and adapter, then install FreeHand separately in the adapter environment:
 
 ```bash
 pip install 'nemo-fabric[freehand]'
+pip install 'freehand-ai==0.1.2'
 ```
+
+Fabric packages do not install or upgrade FreeHand. Startup checks the installed harness version before creating a session; only FreeHand 0.1.2 is currently qualified. A separate adapter environment needs `nemo-fabric-adapters-freehand` and the supported FreeHand release, with `ADAPTER_PYTHON` pointing to that environment's interpreter.
 
 Select `harness.adapter_id="nvidia.fabric.freehand"` and configure exactly one model. The `provider` selects the native protocol: `openai-responses`, `openai-chat`, or `anthropic`. Supply a model ID and `api_key_env`, or explicitly set `models.<name>.settings.auth="none"` for an unauthenticated OpenAI-compatible endpoint. `openai-chat` also requires `base_url`. API-key credentials must be present in the adapter process environment; unauthenticated endpoints need no key. Saved Freehand credentials and interactive sign-in are not used.
 

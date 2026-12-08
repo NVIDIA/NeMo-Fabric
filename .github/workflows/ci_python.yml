@@ -117,6 +117,9 @@ jobs:
           npm run build --prefix adapters/typescript --workspace nemo-fabric-adapters-pi
           npm run build --prefix adapters/typescript --workspace nemo-fabric-adapters-kiro
 
+      - name: Install the separately managed FreeHand test harness
+        run: uv pip install "freehand-ai==0.1.2"
+
       - name: Run pytest
         run: |
           set -euo pipefail

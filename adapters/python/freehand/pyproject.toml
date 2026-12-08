@@ -29,10 +29,6 @@ dependencies = [
   "nemo-fabric-adapters-common == 0.8.0",
 ]
 
-[project.optional-dependencies]
-harness = ["freehand-ai==0.1.2"]
-full = ["freehand-ai==0.1.2"]
-
 [project.urls]
 Repository = "https://github.com/NVIDIA/NeMo-Fabric"
 Homepage = "https://github.com/NVIDIA/NeMo-Fabric"

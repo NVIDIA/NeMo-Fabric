@@ -487,7 +487,7 @@ Check `result.status` and `result.error` before consuming output or artifact pat
 
 ## Freehand Variant
 
-Install `nemo-fabric[freehand]`, export `NVIDIA_API_KEY`, and run the buffered variant from the repository root:
+Install `nemo-fabric[freehand]` and separately install `freehand-ai==0.1.2` in the adapter environment, export `NVIDIA_API_KEY`, and run the buffered variant from the repository root:
 
 ```bash
 python -m examples.code_review_agent --variant freehand

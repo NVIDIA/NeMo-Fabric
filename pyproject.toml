@@ -95,7 +95,7 @@ adapter-tests = [
   "nemo-fabric-adapters-deepagents[harness]",
   "nemo-fabric-adapters-hermes; python_version < '3.15'",
   "nemo-fabric-adapters-mini-swe-agent[harness]",
-  "nemo-fabric-adapters-freehand[harness]",
+  "nemo-fabric-adapters-freehand",
   "nemo-fabric-adapters-openhands",
   "nemo-fabric-adapters-nooa[full]; python_version >= '3.12' and python_version < '3.14'",
   "nemo-fabric-adapters-openclaw",

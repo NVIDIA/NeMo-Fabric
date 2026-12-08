@@ -23,9 +23,10 @@ from nemo_fabric_adapters.freehand import adapter
 
 
 ROOT = Path(__file__).resolve().parents[2]
-pytestmark = pytest.mark.skipif(
-    os.name != "posix", reason="Freehand requires POSIX bash"
-)
+pytestmark = [
+    pytest.mark.skipif(os.name != "posix", reason="Freehand requires POSIX bash"),
+    pytest.mark.usefixtures("requires_freehand"),
+]
 
 
 @pytest.fixture(name="payload")
@@ -888,11 +889,39 @@ async def test_start_rejects_unsupported_configuration_before_creating_state(
 
 
 async def test_missing_harness_is_actionable(payload, monkeypatch):
+    monkeypatch.setattr(
+        adapter,
+        "version",
+        MagicMock(side_effect=adapter.PackageNotFoundError("freehand-ai")),
+    )
+    runtime = adapter.FreehandRuntime()
+    with pytest.raises(lifecycle.LifecycleError, match="separately") as caught:
+        await runtime.start(payload)
+    assert caught.value.code == "freehand_not_installed"
+    assert runtime._agent is None and runtime._directory is None
+
+
+@pytest.mark.parametrize("installed_version", ["0.1.1", "0.1.3", "0.2.0"])
+async def test_unsupported_harness_fails_before_native_import(
+    payload, monkeypatch, installed_version
+):
+    monkeypatch.setattr(adapter, "version", lambda _: installed_version)
     monkeypatch.setitem(sys.modules, "nemo_fabric_adapters.freehand.native", None)
     runtime = adapter.FreehandRuntime()
-    with pytest.raises(
-        lifecycle.LifecycleError, match=r"freehand\[harness\]"
-    ) as caught:
+    with pytest.raises(lifecycle.LifecycleError, match="0.1.2") as caught:
+        await runtime.start(payload)
+    assert caught.value.code == "freehand_unsupported_version"
+    assert caught.value.metadata == {
+        "installed_version": installed_version,
+        "supported_version": "0.1.2",
+    }
+    assert runtime._agent is None and runtime._directory is None
+
+
+async def test_harness_import_failure_is_actionable(payload, monkeypatch):
+    monkeypatch.setitem(sys.modules, "nemo_fabric_adapters.freehand.native", None)
+    runtime = adapter.FreehandRuntime()
+    with pytest.raises(lifecycle.LifecycleError, match="separately") as caught:
         await runtime.start(payload)
     assert caught.value.code == "freehand_not_installed"
 

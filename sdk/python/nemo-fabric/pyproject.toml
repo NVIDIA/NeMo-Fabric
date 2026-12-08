@@ -78,7 +78,7 @@ mini-swe-agent = [
 
 
 freehand = [
-  "nemo-fabric-adapters-freehand[harness] == 0.8.0",
+  "nemo-fabric-adapters-freehand == 0.8.0",
 ]
 
 openhands = [
