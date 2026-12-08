@@ -21,7 +21,7 @@ The configuration below is a selected Fabric surface. Native controls such as `r
 - **Invoke** submits a request to the retained native agent and returns a buffered result. Later invocations in the same runtime retain conversation history.
 - **Stop** closes the agent and removes temporary configuration, transcripts, and call traces. It preserves the workspace.
 
-Each runtime permits one active invocation. Fabric owns the invocation deadline; expiry aborts native work and requires a new runtime. Retained messages are limited to 16 MiB before a model request. Usage is reported per invocation, including available usage on failed runs. Missing counters and unreported costs remain unknown.
+Each runtime permits one active invocation. Fabric owns the invocation deadline; expiry aborts native work and requires a new runtime. Freehand owns its editable transcript without an additional adapter history cap; native model context limits still apply. Usage is reported per invocation, including available usage on failed runs. Missing counters and unreported costs remain unknown.
 
 ## Phase 2: Configuration
 

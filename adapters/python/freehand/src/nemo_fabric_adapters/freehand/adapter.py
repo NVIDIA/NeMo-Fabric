@@ -210,8 +210,6 @@ class FreehandRuntime:
             raise lifecycle.LifecycleError(
                 "runtime_busy", "Freehand permits one active invocation per runtime"
             )
-        from nemo_fabric_adapters.freehand.native import ContextLimitError
-
         self._agent.reset_usage()
         self._agent.reset_cancel()
         user_input = normalize_user_input(request.input)
@@ -244,11 +242,6 @@ class FreehandRuntime:
             self._failed = True
             await self._abort()
             raise
-        except ContextLimitError:
-            self._failed = True
-            return self._result(
-                "freehand_context_limit", "Freehand's retained context exceeded 16 MiB"
-            )
         except Exception:
             self._failed = True
             return self._result(

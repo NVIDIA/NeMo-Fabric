@@ -16,7 +16,7 @@ pip install 'nemo-fabric[freehand]'
 
 Select `harness.adapter_id="nvidia.fabric.freehand"` and configure exactly one model. The `provider` selects the native protocol: `openai-responses`, `openai-chat`, or `anthropic`. Supply a model ID and `api_key_env`; `openai-chat` also requires `base_url`. Credentials must be present in the adapter process environment. Saved Freehand credentials and interactive sign-in are not used.
 
-`runtime.max_turns` limits loop iterations per invocation; omission retains Freehand's 1,000-iteration default. `runtime.timeout_seconds` controls Fabric's total invocation deadline. Deadline expiry aborts native work and requires a new runtime. Retained context is limited to 16 MiB of serialized messages before each model request.
+`runtime.max_turns` limits loop iterations per invocation; omission retains Freehand's 1,000-iteration default. `runtime.timeout_seconds` controls Fabric's total invocation deadline. Deadline expiry aborts native work and requires a new runtime. Freehand manages its editable transcript without an additional adapter history cap; native model context limits still apply.
 
 Phase 2.1 adds `instructions.system` with explicit `replace` and `append` modes. `append` preserves Freehand's bundled runtime guidance and adds the supplied instructions; `replace` uses only the supplied text. Omission preserves the bundled prompt, while a supplied instruction without a mode uses Fabric's `replace` default. Instructions remain literal and are applied once at startup, with the same prompt used for subsequent invocations. Each runtime has its own prompt and does not import the user's global or project instruction files.
 

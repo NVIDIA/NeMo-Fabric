@@ -5,19 +5,11 @@
 
 from __future__ import annotations
 
-import json
 import math
 import os
 
 from freehand.runtime.agent import Agent
 from freehand.runtime.providers import Anthropic, Chat, Responses
-
-
-MAX_CONTEXT_BYTES = 16 * 1024 * 1024
-
-
-class ContextLimitError(Exception):
-    """The retained native conversation exceeded the adapter's memory budget."""
 
 
 class ObservedChat(Chat):
@@ -100,13 +92,6 @@ class FabricAgent(Agent):
         if not key:
             raise RuntimeError("The configured model credential is unavailable")
         return key, "api_key"
-
-    def call_model(self):
-        # Let Freehand retain and edit its own transcript, with a fixed bound
-        # checked before every model request, including later warm turns.
-        if len(json.dumps(self.items).encode("utf-8")) > MAX_CONTEXT_BYTES:
-            raise ContextLimitError()
-        return super().call_model()
 
     def account(self, response):
         usage = response.get("usage") or {}

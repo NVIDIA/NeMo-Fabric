@@ -690,15 +690,38 @@ def test_chat_missing_usage_is_not_synthesized():
     assert usage["input_tokens_details"]["cached_tokens"] is None
 
 
-async def test_context_budget_prevents_model_request(
-    runtime, context, mock_send, monkeypatch
-):
-    monkeypatch.setattr("nemo_fabric_adapters.freehand.native.MAX_CONTEXT_BYTES", 10)
+async def test_large_context_uses_native_model_request(runtime, context, mock_send):
     result = await runtime.invoke(
-        contract.AgentRunRequest(input="A long request."), context
+        contract.AgentRunRequest(input="x" * (16 * 1024 * 1024 + 1)), context
     )
-    assert result.error.code == "freehand_context_limit"
-    mock_send.assert_not_called()
+    assert result.status == "succeeded"
+    mock_send.assert_called_once()
+
+
+async def test_native_transcript_edits_are_used_on_next_invocation(
+    runtime, context, mock_send
+):
+    await runtime.invoke(
+        contract.AgentRunRequest(input="Discard this history."), context
+    )
+    transcript = runtime._agent.h / "transcript.json"
+    transcript.write_text(
+        json.dumps(
+            {
+                "items": [
+                    runtime._agent.provider.user(
+                        [{"type": "input_text", "text": "Retain this replacement."}]
+                    )
+                ]
+            }
+        )
+    )
+    result = await runtime.invoke(contract.AgentRunRequest(input="Continue."), context)
+    assert result.status == "succeeded"
+    messages = json.dumps(runtime._agent.items)
+    assert "Retain this replacement." in messages
+    assert "Discard this history." not in messages
+    assert mock_send.call_count == 2
 
 
 def test_entrypoint_exits_on_eof():
