@@ -495,3 +495,21 @@ python -m examples.code_review_agent --variant freehand
 ```
 
 This variant appends review instructions, loads the explicit code-review skill, allows native bash, and sets temperature, top-p, output-token and retry limits. Use `--model`, `--base-url`, and `--api-key-env` for a self-hosted endpoint. MCP can be composed through the Python configuration; native interfaces, Relay, and streaming remain deferred. Refer to the [Freehand adapter guide](../../adapters/python/freehand/README.md) for lifecycle limits.
+
+### Run Freehand in OpenShell
+
+Complete the [OpenShell launcher prerequisites](../openshell/README.md), then run from the repository root with an explicit model connection:
+
+```bash
+export OPENSHELL_CODE_REVIEW_MODEL="your-served-model"
+export OPENSHELL_CODE_REVIEW_BASE_URL="http://model-server:8000/v1"
+export OPENSHELL_CODE_REVIEW_AUTH=none
+bash examples/openshell/run-demo.sh \
+  examples/code_review_agent/demo-openshell-freehand-sdk.sh
+```
+
+The model address must be reachable from the sandbox. Unauthenticated mode needs no dummy API key. The launcher generates an endpoint-specific network policy; all command binaries may use that destination, leaving Freehand free to choose its commands. Set `OPENSHELL_CODE_REVIEW_POLICY` to an explicit policy file when the task needs additional network destinations or different filesystem access. Policy controls the environment; it does not filter individual MCP tools.
+
+For authenticated access, set `OPENSHELL_CODE_REVIEW_AUTH=api_key` and use the provider profile setup described above. The default profile uses `NVIDIA_API_KEY`; a custom `OPENSHELL_MODEL_PROVIDER_PROFILE` uses `OPENAI_API_KEY`. Credentials are supplied through OpenShell's provider mechanism rather than copied from the host's Freehand home.
+
+Both ownership modes run two review turns through `fabric-agent-ctl`, preserving the native session between calls. `OPENSHELL_EXAMPLE_MODE` selects one mode or both. Reports and declared native evidence are saved under `.tmp/code-review-freehand/`; the task uses native command/retry defaults and an explicit 900-second invocation deadline. Fabric-owned release deletes its sandbox; caller-owned release detaches, and the launcher subsequently cleans up the sandbox it created. Freehand Relay and Fabric event streaming remain deferred.

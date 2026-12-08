@@ -29,6 +29,7 @@ from nemo_fabric import (
 
 from examples.code_review_agent.config import (
     CODE_REVIEW_INSTRUCTION,
+    freehand_config,
     hermes_config,
     with_relay,
 )
@@ -48,30 +49,43 @@ def build_config(args: argparse.Namespace) -> FabricConfig:
     """Build a harness config with OpenShell environment settings."""
 
     relay_enabled = getattr(args, "relay", False)
-    config = hermes_config()
+    harness = getattr(args, "harness", "hermes")
+    if harness == "freehand" and relay_enabled:
+        raise ValueError("Freehand Relay support is deferred")
+    config = freehand_config() if harness == "freehand" else hermes_config()
     hermes_descriptor = (
         Path(__file__).resolve().parents[2]
-        / "adapters/python/hermes/hermes.fabric-adapter.json"
+        / f"adapters/python/{harness}/{harness}.fabric-adapter.json"
     )
     if not hermes_descriptor.is_file():
         raise FileNotFoundError(
-            "Hermes adapter descriptor is missing from this checkout"
+            f"{harness} adapter descriptor is missing from this checkout"
         )
     config.discovery = DiscoveryConfig(local_paths=[hermes_descriptor])
-    config.instructions.system.content = (
-        f"{CODE_REVIEW_INSTRUCTION} Use the terminal tool to read workspace files."
-    )
-    config.tools = ToolsConfig(enabled=["terminal"])
-    config.runtime.max_turns = 6
+    if harness == "hermes":
+        config.instructions.system.content = (
+            f"{CODE_REVIEW_INSTRUCTION} Use the terminal tool to read workspace files."
+        )
+        config.tools = ToolsConfig(enabled=["terminal"])
+        config.runtime.max_turns = 6
+    else:
+        config.harness.settings = {}  # Preserve native command and retry defaults.
+        config.runtime.timeout_seconds = 900
     if relay_enabled:
         config = with_relay(config)
     config.metadata.name = "openshell-code-review"
     model = config.models["default"]
-    model.provider = "openai"
+    model.provider = "openai-chat" if harness == "freehand" else "openai"
     model.model = args.model
     model.base_url = args.base_url
     model.api_key_env = "OPENAI_API_KEY"
-    model.max_tokens = 1024
+    model.max_tokens = 4096 if harness == "freehand" else 1024
+    auth = getattr(args, "auth", "api_key")
+    if auth == "none":
+        if harness != "freehand":
+            raise ValueError("This example supports no-auth mode with Freehand")
+        model.api_key_env = None
+        model.settings["auth"] = "none"
     config.skills.paths = [f"{TASK_ROOT}/skills/code-review"]
     config.runtime.artifacts = Path(args.results_file).resolve().parent / "artifacts"
     config.environment = EnvironmentConfig(
@@ -85,9 +99,9 @@ def build_config(args: argparse.Namespace) -> FabricConfig:
             "image": args.image,
             "command": ["fabric-agent-ctl", "serve"],
             "policy_yaml": Path(args.policy_file).read_text(encoding="utf-8"),
-            "providers": ["hosted"],
+            "providers": ["hosted"] if auth == "api_key" else [],
             "sandbox_name": args.sandbox_name,
-            "task_discovery_paths": [HERMES_TASK_DISCOVERY_PATH],
+            "task_discovery_paths": [f"/opt/fabric/adapters/python/{harness}"],
         },
     )
     if args.ownership == "caller_owned":
@@ -203,6 +217,8 @@ def _record_fabric_owned_sandbox(args: argparse.Namespace, environment: Any) -> 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--harness", choices=("hermes", "freehand"), default="hermes")
+    parser.add_argument("--auth", choices=("api_key", "none"), default="api_key")
     parser.add_argument(
         "--ownership", choices=("caller_owned", "fabric_owned"), required=True
     )
@@ -237,7 +253,9 @@ def main() -> None:
     args.inputs = args.inputs or list(DEFAULT_PROMPTS)
     if len(args.inputs) != 2:
         raise SystemExit("--input must be supplied exactly twice")
-    if not (os.environ.get("OPENAI_API_KEY") or os.environ.get("NVIDIA_API_KEY")):
+    if args.auth == "api_key" and not (
+        os.environ.get("OPENAI_API_KEY") or os.environ.get("NVIDIA_API_KEY")
+    ):
         raise SystemExit(
             "OPENAI_API_KEY or NVIDIA_API_KEY is required for the model provider"
         )

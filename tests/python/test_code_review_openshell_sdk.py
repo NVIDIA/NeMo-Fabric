@@ -21,14 +21,18 @@ from examples.code_review_agent import openshell_sdk_consumer as consumer
 
 
 @pytest.mark.parametrize("ownership", ["caller_owned", "fabric_owned"])
-@pytest.mark.parametrize("relay", [False, True])
+@pytest.mark.parametrize(
+    "harness,relay", [("hermes", False), ("hermes", True), ("freehand", False)]
+)
 def test_code_review_consumer_uses_sdk_lifecycle_and_preserves_two_turn_context(
-    ownership, relay, tmp_path, monkeypatch
+    ownership, harness, relay, tmp_path, monkeypatch
 ):
     policy = tmp_path / "policy.yaml"
     policy.write_text("version: 1\n", encoding="utf-8")
     results = tmp_path / ownership / "report.json"
     args = SimpleNamespace(
+        harness=harness,
+        auth="none" if harness == "freehand" else "api_key",
         ownership=ownership,
         gateway="http://127.0.0.1:18080",
         workspace="default",
@@ -82,13 +86,17 @@ def test_code_review_consumer_uses_sdk_lifecycle_and_preserves_two_turn_context(
         async def start_runtime_in(self, config, environment):
             events.append("start")
             assert environment.connection["sandbox_id"] == "fabric-sandbox-id"
-            assert config.harness.adapter_id == "nvidia.fabric.hermes"
+            assert config.harness.adapter_id == f"nvidia.fabric.{harness}"
             assert config.environment.provider == "openshell"
-            assert config.environment.settings["providers"] == ["hosted"]
+            assert config.environment.settings["providers"] == (
+                ["hosted"] if harness == "hermes" else []
+            )
             assert config.environment.settings["task_discovery_paths"] == [
-                consumer.HERMES_TASK_DISCOVERY_PATH
+                f"/opt/fabric/adapters/python/{harness}"
             ]
-            assert config.models["default"].api_key_env == "OPENAI_API_KEY"
+            assert config.models["default"].api_key_env == (
+                "OPENAI_API_KEY" if harness == "hermes" else None
+            )
             assert config.skills.paths == ["/sandbox/code-review/skills/code-review"]
             return FakeRuntime()
 
@@ -272,3 +280,35 @@ def test_sdk_error_report_keeps_structured_stage_without_diagnostic_text(
 
     assert report["error"] == {"code": "provider_error", "stage": "environment_prepare"}
     assert "private provider diagnostic" not in json.dumps(report)
+
+
+@pytest.mark.parametrize(
+    "base_url,host,port",
+    [
+        ("http://10.86.19.10:8000/v1", "10.86.19.10", 8000),
+        ("https://model.example/v1", "model.example", 443),
+    ],
+)
+def test_freehand_model_policy_limits_destination_without_limiting_command_choice(
+    base_url, host, port
+):
+    from examples.code_review_agent.openshell_freehand_policy import model_policy
+
+    policy = model_policy(base_url)
+    network = policy["network_policies"]["model"]
+    assert network["endpoints"][0]["host"] == host
+    assert network["endpoints"][0]["port"] == port
+    assert len(network["endpoints"]) == 1
+    assert network["binaries"] == [{"path": "/**"}]
+    assert policy["filesystem_policy"]["include_workdir"] is False
+    assert "/home/sandbox" in policy["filesystem_policy"]["read_write"]
+
+
+@pytest.mark.parametrize(
+    "url", ["file:///tmp/model", "https://key:secret@model.example/v1", "not-a-url"]
+)
+def test_freehand_model_policy_rejects_non_http_and_embedded_credentials(url):
+    from examples.code_review_agent.openshell_freehand_policy import model_policy
+
+    with pytest.raises(ValueError, match="HTTP"):
+        model_policy(url)
