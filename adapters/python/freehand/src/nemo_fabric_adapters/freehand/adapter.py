@@ -73,10 +73,7 @@ class FreehandRuntime:
         if (
             model.settings
             or model.extensions
-            or any(
-                value is not None
-                for value in (model.temperature, model.top_p, model.max_tokens)
-            )
+            or any(value is not None for value in (model.temperature, model.top_p))
         ):
             raise lifecycle.LifecycleError(
                 "freehand_unsupported_model_config",
@@ -141,6 +138,8 @@ class FreehandRuntime:
         }
         if config.runtime and config.runtime.max_turns is not None:
             native_config["max_turns"] = config.runtime.max_turns
+        if model.max_tokens is not None:
+            native_config["max_output_tokens"] = model.max_tokens
         (root / "config.json").write_text(json.dumps(native_config), encoding="utf-8")
         (root / "prompt.md").write_text(
             files("freehand").joinpath("prompt.md").read_text(encoding="utf-8"),

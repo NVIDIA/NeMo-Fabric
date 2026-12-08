@@ -104,6 +104,7 @@ def freehand_config() -> FabricConfig:
                 model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
                 base_url="https://integrate.api.nvidia.com/v1",
                 api_key_env="NVIDIA_API_KEY",
+                max_tokens=4096,
             )
         },
         runtime=RuntimeConfig(

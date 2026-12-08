@@ -115,6 +115,7 @@ def test_descriptor_claims_lifecycle_and_system_instructions():
     assert descriptor["config"]["accepts"] == [
         "models",
         "models.base_url",
+        "models.max_tokens",
         "instructions.system",
         "runtime.max_turns",
     ]
@@ -131,6 +132,23 @@ def test_descriptor_claims_lifecycle_and_system_instructions():
     assert not model.is_valid(
         {"provider": "openai-chat", "model": "test", "api_key_env": "KEY"}
     )
+
+
+@pytest.mark.parametrize("limit", [None, 1, 4096])
+async def test_output_token_limit_maps_to_native_config(payload, mock_send, limit):
+    payload["config"].models["default"].max_tokens = limit
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        assert runtime._agent.cfg["max_output_tokens"] == limit
+        saved = json.loads((runtime._agent.h / "config.json").read_text())
+        if limit is None:
+            assert "max_output_tokens" not in saved
+        else:
+            assert saved["max_output_tokens"] == limit
+        mock_send.assert_not_called()
+    finally:
+        await runtime.stop()
 
 
 async def test_start_maps_config_without_inference(runtime, payload, mock_send):

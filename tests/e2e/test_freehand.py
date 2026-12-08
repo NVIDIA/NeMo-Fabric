@@ -105,6 +105,66 @@ async def test_system_instructions_reach_each_provider_once_per_warm_invocation(
             assert prompt == marker
 
 
+@pytest.mark.parametrize(
+    "provider,model,field",
+    [
+        ("openai-responses", "fixture-model", "max_output_tokens"),
+        ("openai-chat", "fixture-model", "max_tokens"),
+        ("openai-chat", "gpt-5", "max_completion_tokens"),
+        ("anthropic", "fixture-model", "max_tokens"),
+    ],
+)
+@pytest.mark.parametrize("limit", [None, 1, 4096])
+async def test_output_token_limit_reaches_each_request(
+    freehand_config, api_server, provider, model, field, limit
+):
+    selected = freehand_config.models["default"]
+    selected.provider, selected.model, selected.max_tokens = provider, model, limit
+    response = requests.post(
+        f"{api_server}/_scenario",
+        json={
+            "tool_call": {"name": "bash", "arguments": {"command": "printf reviewed"}}
+        },
+        timeout=5,
+    )
+    response.raise_for_status()
+    plan = Fabric().plan(freehand_config)
+    assert plan.config.models["default"].get("max_tokens") == limit
+    async with await Fabric().start_runtime(freehand_config) as runtime:
+        for text in ("Read the requested file.", "Summarize the review."):
+            result = await runtime.invoke(input=text)
+            assert result.status == "succeeded", result.to_mapping()
+    captured = requests.get(f"{api_server}/_requests", timeout=5).json()
+    assert len(captured) == 3
+    for request in captured:
+        if limit is not None:
+            assert request[field] == limit
+        elif provider == "anthropic":
+            assert request[field] == 128000
+        else:
+            assert field not in request
+
+
+def test_output_token_admission_without_harness(freehand_config, monkeypatch):
+    from nemo_fabric_adapter_catalog import get_adapter_descriptor
+
+    monkeypatch.setitem(sys.modules, "freehand", None)
+    freehand_config.models["default"].max_tokens = 4096
+    descriptor = get_adapter_descriptor("nvidia.fabric.freehand")
+    assert inspect_adapter(freehand_config, descriptor).issues == []
+    assert Fabric().plan(freehand_config).config.models["default"]["max_tokens"] == 4096
+
+
+@pytest.mark.parametrize("limit", [0, -1, 1.5, True])
+def test_invalid_output_token_limit_is_rejected(freehand_config, limit):
+    from pydantic import ValidationError
+
+    payload = freehand_config.to_mapping()
+    payload["models"]["default"]["max_tokens"] = limit
+    with pytest.raises(ValidationError):
+        FabricConfig.from_mapping(payload)
+
+
 async def test_real_shell_tool_and_two_sdk_invocations(freehand_config, api_server):
     response = await asyncio.to_thread(
         requests.post,

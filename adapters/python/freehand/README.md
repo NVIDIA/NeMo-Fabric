@@ -60,6 +60,7 @@ Startup initializes the native agent without inference. Each invocation uses `Ag
 | Model `provider` | `openai-responses`, `openai-chat`, or `anthropic`; these values select Freehand's native API protocol. |
 | Model `base_url` | Optional for Responses and Anthropic; required for `openai-chat`. Include the API version expected by the endpoint. |
 | Model `api_key_env` | Required environment-variable name. A missing or empty variable fails startup; saved Freehand credentials are not used. |
+| Model `max_tokens` | Positive output-token limit per model request. Omission preserves native defaults. |
 | `instructions.system` | Replace the bundled prompt or append literal instructions after it. Omission preserves the bundled prompt. |
 | `runtime.max_turns` | Maximum loop iterations per invocation. Omission retains Freehand's 1,000-iteration default. |
 | `runtime.timeout_seconds` | Fabric's total invocation deadline. Expiry aborts native work and requires a new runtime. |
@@ -86,10 +87,16 @@ config.instructions = InstructionsConfig(
 
 Instructions are applied once at startup and remain unchanged across warm invocations. User text is literal, including strings such as `{transcript_path}` and `{image_part}`; those placeholders are expanded only in Freehand's bundled prompt. Each runtime owns its prompt and does not import instructions from the user's global Freehand home or project instruction files. Native interfaces and live configuration updates remain deferred.
 
+## Models (Phase 2.2)
+
+Set `models.<name>.max_tokens` to limit output tokens per model request, including requests after tool execution. The adapter maps it to Freehand’s native `max_output_tokens`; Freehand selects the appropriate Responses, Chat Completions, or Anthropic request field. This is separate from `runtime.max_turns` and is not a total invocation budget. Omission preserves native defaults; endpoint-specific limits are validated by the provider.
+
+The code-review example sets a 4,096-token limit. Temperature, top-p, and additional model settings remain unsupported.
+
 ## Results and Limits
 
 Only native `done` and `replied` statuses count as success. Turn limits, refusal, context exhaustion, and native errors return failed results. Available usage is invocation-local, including on failed runs. Missing counters remain unknown; provider-reported cost is separate from Freehand's price-table estimates and only the former populates normalized cost.
 
 Retained context is bounded at 16 MiB of serialized native messages before each model request. Exceeding the bound fails the invocation and requires a new runtime. Shell output and transcript edits otherwise follow Freehand's native behavior. NeMo Fabric supplies no additional sandbox; use a dedicated workspace and the appropriate process/container boundary for shell execution.
 
-The adapter supports one active invocation per runtime. Phase 1 implements the buffered lifecycle; phase 2.1 adds system-instruction configuration. The remaining phase-2 model controls, harness settings, skills, MCP, and tool controls are planned separately. User-facing cancellation/steering, cold resume, native interfaces, OpenShell deployment qualification, Harbor qualification, Relay, and streaming are deferred. Internal timeout cleanup does not advertise the optional cancellation capability.
+The adapter supports one active invocation per runtime. Phase 1 implements the buffered lifecycle; phase 2.1 adds system-instruction configuration, and phase 2.2 adds output-token limits. The remaining phase-2 sampling controls, harness settings, skills, MCP, and tool controls are planned separately. User-facing cancellation/steering, cold resume, native interfaces, OpenShell deployment qualification, Harbor qualification, Relay, and streaming are deferred. Internal timeout cleanup does not advertise the optional cancellation capability.

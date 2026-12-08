@@ -818,6 +818,7 @@
           "accepts": [
             "models",
             "models.base_url",
+            "models.max_tokens",
             "instructions.system",
             "runtime.max_turns"
           ],
@@ -872,6 +873,10 @@
               "minLength": 1,
               "type": "string"
             },
+            "max_tokens": {
+              "minimum": 1,
+              "type": "integer"
+            },
             "model": {
               "minLength": 1,
               "type": "string"
@@ -918,7 +923,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "1b7f9e92ebb842fa67ca8318d51e4f439178420ebbe23aefc291582b81d59001",
+      "sha256": "fcddd25378669ccbd245b012e1e45586141847c1f4357211855899b7fa9d9578",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {
