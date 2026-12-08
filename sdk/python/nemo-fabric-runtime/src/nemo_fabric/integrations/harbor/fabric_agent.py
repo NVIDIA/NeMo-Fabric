@@ -108,8 +108,10 @@ _BRIDGE_EVIDENCE_KEYS = (
 class FabricTrajectoryError(RuntimeError):
     """A required ATIF trajectory is missing or unusable after a completed run.
 
-    Harbor records the error and skips the verifier, so the attempt is
-    unscored. The completed invocation's usage accounting is kept.
+    In a single-step trial, Harbor records the error and skips the verifier, so
+    the attempt is unscored. Harbor's multi-step trials still run each step's
+    verifier after an agent error; there the error and verdict are recorded but
+    do not prevent scoring. The completed invocation's usage accounting is kept.
     """
 
     def __init__(self, code: str, message: str) -> None:
@@ -250,7 +252,7 @@ else:
         )
         fabric_trajectory: HarborTrajectoryOptions | None = Field(
             default=None,
-            description="Require a valid canonical ATIF trajectory; a trial without one is unscored.",
+            description="Require a valid canonical ATIF trajectory; a single-step trial without one is unscored.",
         )
         fabric_provenance: ProvenanceConfig = Field(
             default_factory=ProvenanceConfig,

@@ -57,7 +57,9 @@ class HarborTrajectoryOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # A trial without a valid canonical ATIF trajectory raises before Harbor
-    # runs the verifier, so the attempt is unscored rather than scored 0.
+    # runs the verifier, so a single-step attempt is unscored rather than
+    # scored 0. Harbor's multi-step trials verify each step even after an
+    # agent error, so there the failure is recorded but not enforced.
     required: StrictBool = False
 
 

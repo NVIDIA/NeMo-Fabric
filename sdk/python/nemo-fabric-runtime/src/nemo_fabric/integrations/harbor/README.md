@@ -113,7 +113,10 @@ task runner writes a `trajectory` verdict into `telemetry-validation.json`.
 After a completed run, the host fetches that verdict and the canonical file,
 checks the hash and Harbor's `Trajectory` model, and raises
 `FabricTrajectoryError` with a `trajectory_*` code when the trajectory is not
-usable. Harbor then skips the verifier, so the attempt is unscored. The
+usable. In a single-step trial Harbor then skips the verifier, so the attempt
+is unscored. Harbor's multi-step trials still run each step's verifier after an
+agent error, so there the error and verdict are recorded but scoring is not
+prevented. The
 completed invocation's accounting is kept, invocation failures take
 precedence, and the verdict is recorded as `metadata.fabric.trajectory_evidence`.
 

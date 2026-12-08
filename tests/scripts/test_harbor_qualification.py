@@ -707,6 +707,30 @@ def test_task_failure_and_usage_limit_do_not_mask_transport_failure(
 
 
 @pytest.mark.usefixtures("requires_harbor")
+def test_required_trajectory_verdict_survives_missing_canonical_file(
+    qualification_job,
+):
+    job, row, identity, _, selection = qualification_job
+    row.update(telemetry=None, trajectory={"required": True})
+    trial = qualify.load(job / "trial/result.json")
+    evidence = {
+        "status": "ambiguous",
+        "code": "trajectory_ambiguous",
+        "reason": "expected at most one ATIF artifact, found 2",
+        "required": True,
+    }
+    trial["agent_result"]["metadata"]["fabric"]["trajectory_evidence"] = evidence
+    qualify.save(job / "trial/result.json", trial)
+    summary = qualify.inspect_results(job, row, identity, selection)
+    assert summary["trajectory_evidence"] == evidence
+    assert summary["checks"]["trajectory_required"] is False
+    assert {f["category"] for f in summary["failures"]} == {
+        "telemetry_export",
+        "transport_runner",
+    }
+
+
+@pytest.mark.usefixtures("requires_harbor")
 def test_admission_compares_normalized_descriptor_not_raw_catalog_hash(
     qualification_job,
 ):
@@ -1142,6 +1166,7 @@ def test_model_settings_and_bound_match_command_selection_and_report(
     assert selected["max_turns"] == 100
 
 
+@pytest.mark.usefixtures("clean_qualification_checkout")
 def test_required_trajectory_row_selects_relay_in_command_and_report(
     qualification_plan, tmp_path
 ):
@@ -1178,6 +1203,7 @@ def test_required_trajectory_row_selects_relay_in_command_and_report(
     assert selected["trajectory"] == {"required": True}
 
 
+@pytest.mark.usefixtures("clean_qualification_checkout")
 @pytest.mark.parametrize(
     ("bridge", "telemetry", "trajectory"),
     [

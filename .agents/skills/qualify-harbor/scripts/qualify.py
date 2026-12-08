@@ -1154,15 +1154,7 @@ def inspect_results(
             summary["limitations"].append(
                 "Harness reported no positive inference usage; accounting does not establish model activity"
             )
-        if effective_telemetry(row) == "relay":
-            validation = load(one(job, "*/agent/telemetry-validation.json"))
-            trajectory = one(job, "*/agent/trajectory.json")
-            from harbor.models.trajectories.trajectory import Trajectory
-
-            Trajectory.model_validate_json(trajectory.read_text())
-            summary["checks"]["telemetry_atif"] = validation["status"] == "succeeded"
-            if not summary["checks"]["telemetry_atif"]:
-                fail("telemetry_export", "Relay export validation failed")
+        # Record the bridge verdict before canonical-file checks that can raise.
         if trajectory_required(row):
             evidence = metadata.get("trajectory_evidence") or {}
             summary["trajectory_evidence"] = evidence
@@ -1174,6 +1166,15 @@ def inspect_results(
                     "telemetry_export",
                     f"required trajectory is not valid: {evidence.get('code')}",
                 )
+        if effective_telemetry(row) == "relay":
+            validation = load(one(job, "*/agent/telemetry-validation.json"))
+            trajectory = one(job, "*/agent/trajectory.json")
+            from harbor.models.trajectories.trajectory import Trajectory
+
+            Trajectory.model_validate_json(trajectory.read_text())
+            summary["checks"]["telemetry_atif"] = validation["status"] == "succeeded"
+            if not summary["checks"]["telemetry_atif"]:
+                fail("telemetry_export", "Relay export validation failed")
     except (
         OSError,
         ValueError,
