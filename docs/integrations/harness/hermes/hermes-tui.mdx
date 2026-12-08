@@ -63,7 +63,9 @@ Terminal clients start independent native conversations by default. Detaching le
 Stopping the runtime does not close attached terminal clients: each client is the user's own process, not one the runtime owns. Before stop returns, it does the following:
 
 - Stops the TUI backend, which ends any turn still in progress. That turn gets no reply.
-- Removes `tui.json` and `tui.token`.
+- Tries to remove `tui.json` and `tui.token`.
+
+Removing these files is best-effort. If a file cannot be removed, for example because the `interfaces` folder is not writable, stop logs the error and still returns. Stopping the same runtime again retries the removal. With `runtime.keep_state`, a later runtime that finds a leftover file it cannot remove fails to start with `hermes_interface_cleanup_failed`. Check the adapter's log output for removal errors, and make the `interfaces` folder writable again before you restart.
 
 An attached terminal stays open, reports that its connection to Hermes was lost, and keeps trying to reconnect. It cannot reach a later runtime, even one on the same port, because each runtime issues a new credential. Close the client, then attach again using the new runtime's `tui.json`.
 
