@@ -10,6 +10,8 @@ set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
 mkdir -p "$root/.tmp"
 run_root="${FREEHAND_RUN_ROOT:-$(mktemp -d "$root/.tmp/freehand-harbor.XXXXXX")}"
+mkdir -p "$run_root/tmp"
+export TMPDIR="$run_root/tmp"
 task_dir="$run_root/task"
 mkdir -p "$task_dir/environment/wheels"
 cp "$root/examples/harbor/calculator/task/instruction.md" "$task_dir/"
@@ -56,4 +58,12 @@ PY
     --ae 'MODEL_API_KEY=${MODEL_API_KEY}' \
     --job-name freehand-live --jobs-dir "$run_root/jobs" \
     --n-concurrent 1 --n-attempts 1
+python3 - "$run_root/jobs/freehand-live/result.json" <<'PYRESULT'
+import json, sys
+from pathlib import Path
+result = json.loads(Path(sys.argv[1]).read_text())
+stats = result["stats"]
+if stats["n_errored_trials"] or stats["n_completed_trials"] != 1:
+    raise SystemExit("Harbor trial failed; inspect the retained result.json and trial logs")
+PYRESULT
 printf 'Evidence: %s\n' "$run_root"
