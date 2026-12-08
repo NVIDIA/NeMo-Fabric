@@ -1290,6 +1290,66 @@
               "minimum": 1,
               "type": "integer"
             },
+            "compaction": {
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "keep_recent_tokens": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "model_overrides": {
+                  "additionalProperties": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "keep_recent_tokens": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "reserve_tokens": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "threshold_tokens": {
+                        "maximum": 9007199254740991,
+                        "minimum": 1,
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "propertyNames": {
+                    "pattern": "/"
+                  },
+                  "type": "object"
+                },
+                "reserve_tokens": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "threshold_tokens": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
             "request_max_retries": {
               "maximum": 100,
               "minimum": 0,
@@ -1378,7 +1438,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "484d8a8eb30e1f17d6b6d4aed77ed1ad0dc6d98d2777029692f9d1a1ba76cfa5",
+      "sha256": "6086d4e3fd16d9e69ef5c7c668008d76ccbcd6b2f186ac6cbf594b4230cee3d3",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {

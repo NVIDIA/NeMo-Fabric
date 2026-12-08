@@ -302,6 +302,38 @@ async def test_context_window_is_native_metadata_without_enabling_compaction(pay
         await runtime.stop()
 
 
+async def test_opt_in_native_compaction_preserves_invocation_accounting(
+    payload, mock_send
+):
+    payload["config"].harness = contract.AgentHarnessConfig(
+        settings={
+            "compaction": {
+                "enabled": True,
+                "threshold_tokens": 1,
+                "keep_recent_tokens": 0,
+            }
+        }
+    )
+    runtime = adapter.FreehandRuntime()
+    context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
+    try:
+        await runtime.start(payload)
+        await runtime.invoke(
+            contract.AgentRunRequest(input="First task evidence."), context
+        )
+        result = await runtime.invoke(
+            contract.AgentRunRequest(input="Continue from evidence."), context
+        )
+        assert result.status == "succeeded"
+        assert mock_send.call_count == 3  # First reply, summary, second reply.
+        assert result.usage.input_tokens == 16
+        assert result.usage.output_tokens == 8
+        assert result.usage.cost_usd is None
+        assert "compacted into" in json.dumps(runtime._agent.items)
+    finally:
+        await runtime.stop()
+
+
 @pytest.mark.parametrize("stream", [None, True, False])
 async def test_native_provider_streaming_is_separate_from_fabric_streaming(
     payload, stream

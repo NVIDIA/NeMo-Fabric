@@ -114,6 +114,22 @@ def model_settings(model):
 def harness_settings(config):
     settings = config.harness.settings if config.harness else {}
     for key, value in settings.items():
+        if key == "compaction":
+            try:
+                from freehand.runtime.compaction import validate
+
+                validate(value)
+            except ImportError:
+                raise LifecycleError(
+                    "freehand_not_installed",
+                    "Install the Freehand harness to use native compaction",
+                ) from None
+            except ValueError:
+                raise LifecycleError(
+                    "freehand_invalid_harness_setting",
+                    "Invalid native compaction configuration",
+                ) from None
+            continue
         if key == "shell_environment_policy":
             shell_policy(value)
             continue
