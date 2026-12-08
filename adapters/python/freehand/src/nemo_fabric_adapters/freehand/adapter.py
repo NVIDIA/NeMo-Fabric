@@ -177,7 +177,10 @@ class FreehandRuntime:
             if value is not None
         }
         if sampling:
-            native_config["request_extra"] = sampling
+            native_config["request_extra"] = {
+                **(native_model.get("request_extra") or {}),
+                **sampling,
+            }
         if model.max_tokens is not None:
             native_config["max_output_tokens"] = model.max_tokens
         (root / "config.json").write_text(json.dumps(native_config), encoding="utf-8")

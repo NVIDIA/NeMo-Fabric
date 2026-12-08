@@ -84,6 +84,37 @@
               "null"
             ],
             "minimum": 1
+          },
+          "request_extra": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "model"
+                  ]
+                },
+                {
+                  "required": [
+                    "messages"
+                  ]
+                },
+                {
+                  "required": [
+                    "tools"
+                  ]
+                },
+                {
+                  "required": [
+                    "stream"
+                  ]
+                }
+              ],
+              "type": "object"
+            }
           }
         }
       },
@@ -214,6 +245,145 @@
                 "required": [
                   "service_tier"
                 ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "provider": {
+              "const": "openai-chat"
+            }
+          },
+          "required": [
+            "provider"
+          ]
+        },
+        "else": {
+          "properties": {
+            "settings": {
+              "not": {
+                "required": [
+                  "request_extra"
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "required": [
+            "temperature"
+          ]
+        },
+        "then": {
+          "properties": {
+            "settings": {
+              "properties": {
+                "request_extra": {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "temperature"
+                        ]
+                      }
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "required": [
+            "top_p"
+          ]
+        },
+        "then": {
+          "properties": {
+            "settings": {
+              "properties": {
+                "request_extra": {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "top_p"
+                        ]
+                      }
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "required": [
+            "max_tokens"
+          ]
+        },
+        "then": {
+          "properties": {
+            "settings": {
+              "properties": {
+                "request_extra": {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "max_tokens"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "max_completion_tokens"
+                        ]
+                      }
+                    ],
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "settings": {
+              "required": [
+                "reasoning_effort"
+              ]
+            }
+          },
+          "required": [
+            "settings"
+          ]
+        },
+        "then": {
+          "properties": {
+            "settings": {
+              "properties": {
+                "request_extra": {
+                  "not": {
+                    "required": [
+                      "reasoning_effort"
+                    ],
+                    "type": "object"
+                  }
+                }
               }
             }
           }

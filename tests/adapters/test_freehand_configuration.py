@@ -9,6 +9,48 @@ from nemo_fabric_adapters.freehand.configuration import harness_settings
 
 
 @pytest.mark.parametrize(
+    "provider,settings",
+    [
+        ("anthropic", {"auth": "none"}),
+        ("openai-chat", {"service_tier": "priority"}),
+        ("openai-responses", {"request_extra": {}}),
+        ("openai-chat", {"request_extra": {"tools": []}}),
+        ("openai-chat", {"request_extra": {"model": "other"}}),
+        ("openai-chat", {"request_extra": {"temperature": 1}}),
+        ("openai-chat", {"request_extra": {"max_tokens": 1}}),
+        ("openai-chat", {"reasoning_effort": ""}),
+        ("openai-chat", {"context_window": True}),
+    ],
+)
+def test_model_setting_rejections_match_descriptor(provider, settings):
+    import json
+    from pathlib import Path
+    from jsonschema import Draft202012Validator
+    from nemo_fabric_adapters.freehand.configuration import model_settings
+
+    value = {
+        "provider": provider,
+        "model": "fixture-model",
+        "base_url": "https://example.test/v1",
+        "api_key_env": "KEY",
+        "temperature": 0.5,
+        "max_tokens": 10,
+        "settings": settings,
+    }
+    # Sampling is Chat-only, so omit it when testing other protocols.
+    if provider != "openai-chat":
+        value.pop("temperature")
+    config = contract.AgentConfig.from_mapping({"models": {"default": value}})
+    with pytest.raises(LifecycleError):
+        model_settings(config.models["default"])
+    root = Path(__file__).resolve().parents[2]
+    descriptor = json.loads(
+        (root / "adapters/python/freehand/freehand.fabric-adapter.json").read_text()
+    )
+    assert not Draft202012Validator(descriptor["model_schema"]).is_valid(value)
+
+
+@pytest.mark.parametrize(
     "settings",
     [
         {},

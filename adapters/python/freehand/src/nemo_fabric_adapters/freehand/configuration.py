@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 from nemo_fabric_adapters.common.lifecycle import LifecycleError
@@ -28,6 +29,7 @@ def model_settings(model):
         "reasoning_effort",
         "service_tier",
         "context_window",
+        "request_extra",
     }:
         raise LifecycleError(
             "freehand_unsupported_model_config", "Unsupported Freehand model setting"
@@ -68,6 +70,39 @@ def model_settings(model):
             "freehand_invalid_model_setting",
             "context_window must be a positive integer or null",
         )
+    extra = settings.get("request_extra")
+    if "request_extra" in settings:
+        if model.provider != "openai-chat" or (
+            extra is not None and not isinstance(extra, dict)
+        ):
+            raise LifecycleError(
+                "freehand_invalid_model_setting",
+                "request_extra requires Chat Completions and an object or null",
+            )
+        reserved = {"model", "messages", "tools", "stream"}
+        if model.max_tokens is not None:
+            reserved.update(("max_tokens", "max_completion_tokens"))
+        reserved.update(
+            key
+            for key, value in {
+                "temperature": model.temperature,
+                "top_p": model.top_p,
+                "reasoning_effort": settings.get("reasoning_effort"),
+            }.items()
+            if value is not None
+        )
+        if extra and reserved.intersection(extra):
+            raise LifecycleError(
+                "freehand_conflicting_model_setting",
+                "request_extra conflicts with configured model fields or native conversation/tool ownership",
+            )
+        try:
+            json.dumps(extra, allow_nan=False)
+        except (TypeError, ValueError):
+            raise LifecycleError(
+                "freehand_invalid_model_setting",
+                "request_extra must contain finite JSON values",
+            ) from None
     return {**settings, "auth": auth}
 
 

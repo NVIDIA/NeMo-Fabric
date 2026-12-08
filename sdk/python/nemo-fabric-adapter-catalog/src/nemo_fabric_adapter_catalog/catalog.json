@@ -1026,6 +1026,145 @@
                   "provider"
                 ]
               }
+            },
+            {
+              "else": {
+                "properties": {
+                  "settings": {
+                    "not": {
+                      "required": [
+                        "request_extra"
+                      ]
+                    }
+                  }
+                }
+              },
+              "if": {
+                "properties": {
+                  "provider": {
+                    "const": "openai-chat"
+                  }
+                },
+                "required": [
+                  "provider"
+                ]
+              }
+            },
+            {
+              "if": {
+                "required": [
+                  "temperature"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "request_extra": {
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "temperature"
+                              ]
+                            }
+                          ],
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "required": [
+                  "top_p"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "request_extra": {
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "top_p"
+                              ]
+                            }
+                          ],
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "required": [
+                  "max_tokens"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "request_extra": {
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "max_tokens"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "max_completion_tokens"
+                              ]
+                            }
+                          ],
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "settings": {
+                    "required": [
+                      "reasoning_effort"
+                    ]
+                  }
+                },
+                "required": [
+                  "settings"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "request_extra": {
+                        "not": {
+                          "required": [
+                            "reasoning_effort"
+                          ],
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
             }
           ],
           "properties": {
@@ -1072,6 +1211,37 @@
                 "reasoning_effort": {
                   "minLength": 1,
                   "type": "string"
+                },
+                "request_extra": {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "model"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "messages"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "tools"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "stream"
+                        ]
+                      }
+                    ],
+                    "type": "object"
+                  },
+                  "type": [
+                    "object",
+                    "null"
+                  ]
                 },
                 "service_tier": {
                   "minLength": 1,
@@ -1158,7 +1328,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "5c1772346a34f389b70b53f95241707f6350a2caadcdfc7a00c31c9397d4a465",
+      "sha256": "7ecaca8ab066e16fb5dd7ee9e3bab22b35886d621d702c8a65c1026477077a18",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {

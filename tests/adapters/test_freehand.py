@@ -273,6 +273,41 @@ async def test_context_window_is_native_metadata_without_enabling_compaction(pay
         await runtime.stop()
 
 
+@pytest.mark.parametrize(
+    "extra", [None, {"chat_template_kwargs": {"enable_thinking": False}}]
+)
+async def test_native_request_extras_combine_with_normalized_sampling(payload, extra):
+    from jsonschema import Draft202012Validator
+
+    model = payload["config"].models["default"]
+    model.provider = "openai-chat"
+    model.temperature = 0.25
+    model.settings = {"request_extra": extra}
+    descriptor = json.loads(
+        (ROOT / "adapters/python/freehand/freehand.fabric-adapter.json").read_text()
+    )
+    Draft202012Validator(descriptor["model_schema"]).validate(
+        {
+            "provider": model.provider,
+            "model": model.model,
+            "base_url": model.base_url,
+            "api_key_env": model.api_key_env,
+            "temperature": model.temperature,
+            "settings": model.settings,
+        }
+    )
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        body = runtime._agent.provider.body(runtime._agent)
+        assert body["temperature"] == 0.25
+        if extra:
+            assert body["chat_template_kwargs"] == extra["chat_template_kwargs"]
+        assert body["model"] == model.model
+    finally:
+        await runtime.stop()
+
+
 async def test_mcp_configuration_is_private_and_removed_at_stop(payload, tmp_path):
     ambient = tmp_path / "ambient-home"
     ambient.mkdir()
