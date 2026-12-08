@@ -45,7 +45,7 @@ The shell timeout is a default that a tool call can override. The output setting
 
 ### 2.4 Skills
 
-`skills.paths` selects a SKILL.md file, a skill directory, or a folder of immediate skill directories. Paths resolve from the configuration base directory. Each skill needs a name and description; missing files, duplicate names, and more than 32 skills fail startup.
+`skills.paths` selects a SKILL.md file, a skill directory, or a folder of immediate skill directories. Paths resolve from the configuration base directory. Skill names fall back to the folder name, descriptions are optional, and later selections replace earlier skills with the same name, matching native behavior. Missing explicit paths fail startup; the adapter adds no skill count or name-length cap.
 
 The adapter lists selected skills in the first user message. Freehand reads their files through bash when needed. Skills provide instructions, not lifecycle hooks. Ambient skill discovery and structured bundled-skill controls are not enabled.
 

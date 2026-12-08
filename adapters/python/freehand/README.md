@@ -103,7 +103,7 @@ The shell timeout is a default; a native bash call can supply its own timeout. T
 
 ## Skills (Phase 2.4)
 
-`skills.paths` selects a SKILL.md file, a skill directory, or a folder of immediate skill directories. Relative paths resolve from the configuration base directory. Each skill must declare a name and description; duplicate names, missing files, and more than 32 skills fail startup. The adapter lists only these skills in the first user message using Freehand's native metadata format; the agent reads the selected file with bash as needed. Skills are instructions, not executable lifecycle hooks. Structured discovery and bundled-skill controls are not advertised.
+`skills.paths` selects a SKILL.md file, a skill directory, or a folder of immediate skill directories. Relative paths resolve from the configuration base directory. Skill metadata follows native Freehand behavior: the folder name supplies a missing name, descriptions are optional, and a later skill with the same name replaces an earlier selection. Missing explicit paths fail startup. The adapter lists only these skills in the first user message using Freehand's native metadata format; the agent reads the selected file with bash as needed. Skills are instructions, not executable lifecycle hooks. Structured discovery and bundled-skill controls are not advertised.
 
 ## MCP (Phase 2.5)
 

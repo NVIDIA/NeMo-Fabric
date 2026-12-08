@@ -36,17 +36,30 @@ def test_missing_skill_fails(tmp_path):
         skill_context(config, tmp_path)
 
 
-def test_duplicate_skill_names_fail(skill, tmp_path):
+def test_later_skill_with_same_name_replaces_earlier(skill, tmp_path):
     other = tmp_path / "other"
     other.mkdir()
     (other / "SKILL.md").write_text(skill.read_text())
-    config = contract.AgentConfig(skills=contract.AgentSkillConfig(paths=[tmp_path]))
-    with pytest.raises(LifecycleError, match="distinct names"):
-        skill_context(config, tmp_path)
+    config = contract.AgentConfig(
+        skills=contract.AgentSkillConfig(paths=[skill, other])
+    )
+    note = skill_context(config, tmp_path)
+    assert note.count("- review:") == 1
+    assert str(other / "SKILL.md") in note
+    assert str(skill) not in note
 
 
-def test_invalid_skill_fails(skill, tmp_path):
+def test_skill_without_metadata_uses_native_folder_name(skill, tmp_path):
     skill.write_text("# A file without skill metadata")
     config = contract.AgentConfig(skills=contract.AgentSkillConfig(paths=[skill]))
-    with pytest.raises(LifecycleError, match="name and description"):
-        skill_context(config, tmp_path)
+    assert f"- review:  ({skill})" in skill_context(config, tmp_path)
+
+
+def test_skill_collection_has_no_adapter_count_or_name_cap(tmp_path):
+    for index in range(40):
+        folder = tmp_path / str(index)
+        folder.mkdir()
+        (folder / "SKILL.md").write_text(f"---\nname: {'a' * 140}{index}\n---\n")
+    config = contract.AgentConfig(skills=contract.AgentSkillConfig(paths=[tmp_path]))
+    note = skill_context(config, tmp_path)
+    assert note.count("- " + "a" * 140) == 40

@@ -42,37 +42,23 @@ def skill_context(config, base_dir):
                 "A configured skill path contains no SKILL.md",
             )
         files.extend(found)
-    files = list(dict.fromkeys(files))
-    if len(files) > 32:
-        raise LifecycleError(
-            "freehand_skill_limit", "At most 32 skills can be configured"
-        )
-    names, rows = set(), []
+    rows = {}
     for path in files:
         try:
-            with path.open(encoding="utf-8") as stream:
+            with path.open(encoding="utf-8", errors="replace") as stream:
                 meta = front_matter(stream.read(8000))
         except (OSError, UnicodeError):
             raise LifecycleError(
                 "freehand_skill_invalid", "A configured skill could not be read"
             ) from None
-        name = meta.get("name", "").strip()
-        description = " ".join(meta.get("description", "").split())[:500]
-        if not name or len(name) > 128 or not description:
-            raise LifecycleError(
-                "freehand_skill_invalid",
-                "Each skill needs a name and description in front matter",
-            )
-        if name in names:
-            raise LifecycleError(
-                "freehand_skill_duplicate", "Configured skills must have distinct names"
-            )
-        names.add(name)
-        rows.append(f"- {name}: {description} ({path})")
+        name = meta.get("name") or path.parent.name
+        description = " ".join((meta.get("description") or "").split())[:500]
+        rows[name] = f"- {name}: {description} ({path})"
     return (
         (
-            "<skills>\nRead the matching SKILL.md with bash before performing its task.\n"
-            + "\n".join(rows)
+            "<skills>\nInstructions the person keeps for particular kinds of task, "
+            "one file each. Read a file when your task matches its description.\n"
+            + "\n".join(rows.values())
             + "\n</skills>"
         )
         if rows
