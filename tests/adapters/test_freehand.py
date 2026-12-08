@@ -255,6 +255,24 @@ async def test_processing_tier_preserves_native_request_value(payload, tier):
         await runtime.stop()
 
 
+async def test_context_window_is_native_metadata_without_enabling_compaction(payload):
+    from freehand.runtime import compaction
+
+    payload["config"].models["default"].settings = {"context_window": 131072}
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        cfg = runtime._agent.cfg
+        assert cfg["context_window"] == 131072
+        assert compaction.settings(cfg)["enabled"] is False
+        assert compaction.threshold(cfg, compaction.settings(cfg)) == 131072 - 16384
+        assert "context_window" not in runtime._agent.provider.body(
+            runtime._agent, False
+        )
+    finally:
+        await runtime.stop()
+
+
 async def test_mcp_configuration_is_private_and_removed_at_stop(payload, tmp_path):
     ambient = tmp_path / "ambient-home"
     ambient.mkdir()

@@ -23,7 +23,12 @@ SETTING_BOUNDS = {
 
 def model_settings(model):
     settings = model.settings or {}
-    if model.extensions or set(settings) - {"auth", "reasoning_effort", "service_tier"}:
+    if model.extensions or set(settings) - {
+        "auth",
+        "reasoning_effort",
+        "service_tier",
+        "context_window",
+    }:
         raise LifecycleError(
             "freehand_unsupported_model_config", "Unsupported Freehand model setting"
         )
@@ -56,6 +61,12 @@ def model_settings(model):
         raise LifecycleError(
             "freehand_invalid_model_setting",
             "service_tier requires Responses and a nonempty string or null",
+        )
+    window = settings.get("context_window")
+    if window is not None and (type(window) is not int or window < 1):
+        raise LifecycleError(
+            "freehand_invalid_model_setting",
+            "context_window must be a positive integer or null",
         )
     return {**settings, "auth": auth}
 

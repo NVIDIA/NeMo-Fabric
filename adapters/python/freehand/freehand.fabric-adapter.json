@@ -77,6 +77,13 @@
               "null"
             ],
             "minLength": 1
+          },
+          "context_window": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
           }
         }
       },
