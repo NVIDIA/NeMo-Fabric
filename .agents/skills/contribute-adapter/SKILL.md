@@ -23,6 +23,10 @@ design, `maintain-packaging` for package or dependency changes,
 `contribute-docs` and `review-doc-style` for public text, `validate-change` for
 the validation matrix, and `prepare-pr` for review handoff.
 
+## Upstream Design Baseline
+
+Before choosing the integration shape or exposed settings, read the target's upstream configuration and usage guides for the pinned release. Record the tag or commit and verify relevant behavior against the installed source; distinguish newer default-branch documentation from the shipped version. Separate native capabilities, adapter policy choices, and unmapped settings. Do not describe a capability as unavailable upstream merely because the adapter does not expose it.
+
 ## Repository Integration
 
 Follow these repository-specific requirements after applying the public skill:

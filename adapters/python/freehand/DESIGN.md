@@ -7,6 +7,14 @@ SPDX-License-Identifier: Apache-2.0
 
 NVIDIA NeMo Fabric 0.8 adds Freehand as an experimental coding harness. Phase 1 provides the buffered lifecycle. Phase 2 adds explicit configuration for instructions, models, harness behavior, skills, MCP, and native tool access. The adapter targets `freehand-ai==0.1.2` on Linux or macOS with bash.
 
+## Upstream Baseline and Fabric Policy
+
+The baseline is Freehand's [v0.1.2 configuration guide](https://github.com/microsoft/FreeHand/blob/v0.1.2/docs/config.md) and [usage guide](https://github.com/microsoft/FreeHand/blob/v0.1.2/docs/usage.md), checked against the installed release source. Current `main` also documents newer behavior, including ACP, which this pin does not imply.
+
+Fabric embeds the pinned native agent to retain a warm conversation. It bypasses the interactive/headless CLI frontends and supplies explicit configuration instead of importing user trust decisions, saved sign-ins, project instructions, or hooks. These are adapter policy choices, rather than missing Freehand capabilities.
+
+The configuration below is a selected Fabric surface. Native controls such as `reasoning_effort`, `service_tier`, `context_window`, compaction, shell-environment filtering, and stream-specific retry controls are not yet exposed as Fabric configuration.
+
 ## Phase 1: Start, Invoke, Stop
 
 - **Start** validates the configuration and creates a private Freehand session. It makes no model calls.
@@ -25,7 +33,7 @@ Instructions are applied at startup and remain stable across invocations. User t
 
 ### 2.2 Models
 
-Exactly one model is required. `provider` selects `openai-responses`, `openai-chat`, or `anthropic`; `model` identifies the served model. `api_key_env` is required. Chat Completions also requires `base_url`; the other protocols have default endpoints.
+Exactly one model is required. `provider` selects `openai-responses`, `openai-chat`, or `anthropic`; `model` identifies the served model. The adapter requires `api_key_env` and uses API-key mode; native Freehand also offers sign-in and unauthenticated compatible connections. Chat Completions also requires `base_url`; the other protocols have default endpoints.
 
 `max_tokens` limits output per model request, including requests after tool execution. It is not a total invocation budget. Omission preserves native defaults. Chat Completions also accepts `temperature` from 0 to 2 and `top_p` from 0 to 1. Sampling overrides for Responses and Anthropic are rejected because pinned Freehand has no equivalent native mapping. Endpoint-specific model restrictions remain subject to provider validation.
 
@@ -43,7 +51,7 @@ The adapter lists selected skills in the first user message. Freehand reads thei
 
 ### 2.5 MCP
 
-`mcp.servers` supports stdio and streamable HTTP. Freehand discovers and calls MCP tools through native commands executed by bash. Server names and command usage appear in the conversation; individual MCP tools are not registered directly with the model API. Startup does not contact servers.
+`mcp.servers` supports stdio and streamable HTTP. Freehand discovers and calls MCP tools through native commands executed by bash. Server names and command usage appear in the conversation; individual MCP tools are not registered directly with the model API. Server configuration is fixed at runtime startup. Connections and tool discovery happen on demand; startup does not contact servers.
 
 Stdio receives the configured command, arguments, environment, and workspace. HTTP receives the URL and headers. Native environment references support existing credentials. Each runtime owns its MCP configuration; stdio clients are scoped to commands, and persistent daemons are disabled.
 
@@ -53,7 +61,7 @@ Managed OAuth/service-account modes and MCP tool filters are rejected. They are 
 
 Freehand exposes one native tool: `bash`. `tools.enabled: ["bash"]` permits it; `tools.enabled: []` or `tools.blocked: ["bash"]` disables it. Disabled bash is hidden from model requests and denied again at execution, including forced calls. Unknown tool names and custom tool definitions are rejected.
 
-Disabling bash also prevents MCP commands and skill-file reads. Allowing bash permits arbitrary shell commands. This policy does not provide command-level filtering or a read-only sandbox; use process or container isolation for workspace security.
+Disabling bash also prevents MCP commands and skill-file reads. Allowing bash permits arbitrary shell commands and inherits the command environment by default. This policy does not provide command-level filtering or a read-only sandbox; use process or container isolation for workspace security.
 
 ## Adapter Descriptor
 
