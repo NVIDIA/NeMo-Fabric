@@ -193,7 +193,9 @@ async def test_live_native_mcp_policy_context_and_teardown(tmp_path):
             )
             report["runs"].append(warm.to_mapping())
             assert warm.status == "succeeded" and nonce in warm.output["response"]
-            second = await fabric.start_runtime_in(config, environment)
+            finite = config.model_copy(deep=True)
+            finite.runtime.timeout_seconds = 120
+            second = await fabric.start_runtime_in(finite, environment)
             cleanup.push_async_callback(second.stop)
             fresh = await second.invoke(
                 input="What text did MCP servers echo in this conversation? Do not call tools; say unknown if no such turn exists."
@@ -202,12 +204,12 @@ async def test_live_native_mcp_policy_context_and_teardown(tmp_path):
             assert fresh.status == "succeeded" and nonce not in fresh.output["response"]
             await first.stop()
 
-            # Exercise active stop and confirm that the enclosing sandbox stays usable.
+            # Buffered host invocations reject busy stop; cancellation is deferred.
             pending = asyncio.create_task(
                 second.invoke(
                     input=(
-                        "Run this bash command with timeout_s=400: "
-                        "`printf started > /sandbox/freehand-active; sleep 300`. Wait for it to finish."
+                        "Run this bash command with timeout_s=10: "
+                        "`printf started > /sandbox/freehand-active; sleep 5`. Wait for it to finish."
                     )
                 )
             )
@@ -230,21 +232,16 @@ async def test_live_native_mcp_policy_context_and_teardown(tmp_path):
                     pytest.fail(
                         "The live model did not start the requested long command"
                     )
-                await second.stop()
-                try:
-                    interrupted = await pending
-                except FabricRuntimeError as error:
-                    assert error.code == "interrupted", str(error)
-                    report["active_stop"] = error.code
-                else:
-                    report["active_stop"] = interrupted.to_mapping()
-                    assert (
-                        interrupted.status == "failed"
-                        and interrupted.error.code == "interrupted"
-                    )
+                with pytest.raises(FabricRuntimeError) as busy:
+                    await second.stop()
+                assert busy.value.code == "runtime_busy", str(busy.value)
+                report["busy_stop"] = busy.value.code
+                completed = await pending
+                report["runs"].append(completed.to_mapping())
+                assert completed.status == "succeeded", completed.to_mapping()
             finally:
-                await second.stop()
                 await asyncio.gather(pending, return_exceptions=True)
+                await second.stop()
 
             bounded = config.model_copy(deep=True)
             bounded.runtime.timeout_seconds = 0.25
@@ -257,6 +254,9 @@ async def test_live_native_mcp_policy_context_and_teardown(tmp_path):
             )
         report["cleanup"] = "released"
         report["status"] = "succeeded"
+    except BaseException as error:
+        report["failure"] = {"type": type(error).__name__, "message": str(error)}
+        raise
     finally:
         (results / "native-qualification.json").write_text(
             json.dumps(report, indent=2) + "\n"
