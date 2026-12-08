@@ -21,6 +21,7 @@ from nemo_fabric import (
     MetadataConfig,
     ModelConfig,
     RuntimeConfig,
+    SkillConfig,
     inspect_adapter,
 )
 
@@ -215,7 +216,7 @@ def test_metadata_only_rejects_unsupported_fields(freehand_config, monkeypatch):
     monkeypatch.setitem(sys.modules, "freehand", None)
     descriptor = get_adapter_descriptor("nvidia.fabric.freehand")
     profile = inspect_adapter(freehand_config, descriptor).capability_profile
-    assert not profile.skills and not profile.mcp and not profile.atif
+    assert profile.skills and not profile.mcp and not profile.atif
     freehand_config.models["default"].provider = "anthropic"
     freehand_config.models["default"].temperature = 0.5
     inspection = inspect_adapter(freehand_config, descriptor)
@@ -337,3 +338,27 @@ async def test_invocation_deadline_survives_public_sdk(freehand_config, api_serv
     assert result.status == "failed"
     assert result.error.code == "timeout"
     assert result.error.metadata["owner"] == "fabric_runtime"
+
+
+async def test_explicit_skill_is_read_and_listed_once(
+    freehand_config, api_server, tmp_path
+):
+    skill = tmp_path / "review" / "SKILL.md"
+    skill.parent.mkdir()
+    skill.write_text(
+        "---\nname: review\ndescription: Read this review policy.\n---\nPOLICY_BODY_MARKER"
+    )
+    freehand_config.skills = SkillConfig(paths=[skill.parent])
+    requests.post(
+        f"{api_server}/_scenario",
+        json={"tool_call": {"name": "bash", "arguments": {"command": f"cat {skill}"}}},
+        timeout=5,
+    ).raise_for_status()
+    async with await Fabric().start_runtime(freehand_config) as runtime:
+        for text in ("Review the file.", "Summarize the review."):
+            result = await runtime.invoke(input=text)
+            assert result.status == "succeeded", result.to_mapping()
+    captured = requests.get(f"{api_server}/_requests", timeout=5).json()
+    last = json.dumps(captured[-1])
+    assert last.count("<skills>") == 1
+    assert "POLICY_BODY_MARKER" in last

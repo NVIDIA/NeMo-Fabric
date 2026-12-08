@@ -66,7 +66,7 @@ Startup initializes the native agent without inference. Each invocation uses `Ag
 | `runtime.timeout_seconds` | Fabric's total invocation deadline. Expiry aborts native work and requires a new runtime. |
 | `environment.workspace` | Existing working directory for native shell commands. |
 
-The adapter rejects skills, MCP, tool policies, and registered workflows. It does not load the user's project instruction files or attach user lifecycle hooks. Calls use API-key authentication; interactive sign-in is outside this adapter's scope.
+The adapter rejects MCP, tool policies, and registered workflows. It does not load the user's project instruction files or attach user lifecycle hooks. Calls use API-key authentication; interactive sign-in is outside this adapter's scope.
 
 ## System Instructions (Phase 2.1)
 
@@ -99,10 +99,14 @@ The code-review example sets a 4,096-token limit. Chat Completions supports `tem
 
 The shell timeout is a default; a native bash call can supply its own timeout. The output setting truncates the transcript view while Freehand saves full output in temporary runtime files. The retry budget limits accumulated retry waits, not request duration. Fabric's invocation deadline remains the overall bound, and unbounded connection retries stay disabled.
 
+## Skills (Phase 2.4)
+
+`skills.paths` selects a SKILL.md file, a skill directory, or a folder of immediate skill directories. Relative paths resolve from the configuration base directory. Each skill must declare a name and description; duplicate names, missing files, and more than 32 skills fail startup. The adapter lists only these skills in the first user message using Freehand's native metadata format; the agent reads the selected file with bash as needed. Skills are instructions, not executable lifecycle hooks. Structured discovery and bundled-skill controls are not advertised.
+
 ## Results and Limits
 
 Only native `done` and `replied` statuses count as success. Turn limits, refusal, context exhaustion, and native errors return failed results. Available usage is invocation-local, including on failed runs. Missing counters remain unknown; provider-reported cost is separate from Freehand's price-table estimates and only the former populates normalized cost.
 
 Retained context is bounded at 16 MiB of serialized native messages before each model request. Exceeding the bound fails the invocation and requires a new runtime. Shell output and transcript edits otherwise follow Freehand's native behavior. NeMo Fabric supplies no additional sandbox; use a dedicated workspace and the appropriate process/container boundary for shell execution.
 
-The adapter supports one active invocation per runtime. Phase 1 implements the buffered lifecycle; phase 2.1 adds system-instruction configuration, and phase 2.2 adds output-token limits. The remaining phase-2 skills, MCP, and tool controls are planned separately. User-facing cancellation/steering, cold resume, native interfaces, OpenShell deployment qualification, Harbor qualification, Relay, and streaming are deferred. Internal timeout cleanup does not advertise the optional cancellation capability.
+The adapter supports one active invocation per runtime. Phase 1 implements the buffered lifecycle; phase 2.1 adds system-instruction configuration, and phase 2.2 adds output-token limits. The remaining phase-2 MCP, and tool controls are planned separately. User-facing cancellation/steering, cold resume, native interfaces, OpenShell deployment qualification, Harbor qualification, Relay, and streaming are deferred. Internal timeout cleanup does not advertise the optional cancellation capability.

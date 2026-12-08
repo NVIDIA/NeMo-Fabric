@@ -21,6 +21,7 @@ from nemo_fabric_adapters.common import instructions as common_instructions
 from nemo_fabric_adapters.common import lifecycle
 from nemo_fabric_adapters.common.utils import normalize_user_input
 from nemo_fabric_adapters.freehand.configuration import harness_settings
+from nemo_fabric_adapters.freehand.skills import skill_context
 
 
 PROVENANCE_PACKAGES = (
@@ -41,6 +42,7 @@ class FreehandRuntime:
         self._directory = None
         self._task = None
         self._failed = False
+        self._pending_context = ""
 
     async def start(self, payload: dict[str, Any]) -> None:
         if os.name != "posix":
@@ -99,7 +101,6 @@ class FreehandRuntime:
             or (config.harness and config.harness.extensions)
             or (config.instructions and config.instructions.extensions)
             or (instruction and instruction.extensions)
-            or config.skills
             or config.mcp
             or config.tools
             or config.workflow
@@ -129,6 +130,10 @@ class FreehandRuntime:
                 "freehand_not_installed",
                 "Install nemo-fabric-adapters-freehand[harness] to run Freehand",
             ) from None
+
+        self._pending_context = skill_context(
+            config, payload.get("base_dir") or Path.cwd()
+        )
 
         # Both the editable transcript and Freehand's sibling call trace belong
         # to this temporary root. Neither survives stop; cold resume is deferred.
@@ -194,10 +199,14 @@ class FreehandRuntime:
 
         self._agent.reset_usage()
         self._agent.reset_cancel()
+        user_input = normalize_user_input(request.input)
+        if self._pending_context:
+            user_input = self._pending_context + "\n\n" + user_input
+            self._pending_context = ""
         task = asyncio.create_task(
             asyncio.to_thread(
                 self._agent.submit,
-                normalize_user_input(request.input),
+                user_input,
                 clear_cancel=False,
             )
         )

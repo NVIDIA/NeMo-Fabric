@@ -822,7 +822,8 @@
             "models.top_p",
             "models.max_tokens",
             "instructions.system",
-            "runtime.max_turns"
+            "runtime.max_turns",
+            "skills"
           ],
           "system_instruction_modes": [
             "replace",
@@ -1005,7 +1006,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "96ab048de881c5120211fb8d49ac4ed905ecd099fd78b30408ffc38b6381d64e",
+      "sha256": "327f4413a36ce4a97c85e421ca7a7903841c4030fd19729391b684981468eb94",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {

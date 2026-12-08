@@ -18,7 +18,8 @@
       "models.top_p",
       "models.max_tokens",
       "instructions.system",
-      "runtime.max_turns"
+      "runtime.max_turns",
+      "skills"
     ],
     "system_instruction_modes": [
       "replace",

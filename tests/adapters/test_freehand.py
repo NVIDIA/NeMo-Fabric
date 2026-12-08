@@ -120,6 +120,7 @@ def test_descriptor_claims_lifecycle_and_system_instructions():
         "models.max_tokens",
         "instructions.system",
         "runtime.max_turns",
+        "skills",
     ]
     assert descriptor["config"]["system_instruction_modes"] == ["replace", "append"]
     assert descriptor["capabilities"] == dict.fromkeys(
@@ -570,8 +571,10 @@ async def test_provider_selection(payload, provider):
             "freehand_unsupported_harness_setting",
         ),
         (
-            lambda c: setattr(c, "skills", contract.AgentSkillConfig()),
-            "freehand_unsupported_config",
+            lambda c: setattr(
+                c, "skills", contract.AgentSkillConfig(extensions={"unsupported": True})
+            ),
+            "freehand_unsupported_skills",
         ),
     ],
 )
