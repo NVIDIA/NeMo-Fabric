@@ -6,7 +6,7 @@ slug: /integrations/harness/freehand
 {/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 SPDX-License-Identifier: Apache-2.0 */}
 
-The Freehand adapter for NVIDIA NeMo Fabric supports start, invoke, and stop with one isolated native conversation per runtime. Successive invocations retain conversation history until stop. Stop removes temporary session state and call traces without deleting the workspace.
+The Freehand adapter for NVIDIA NeMo Fabric supports start, invoke, and stop with one isolated native conversation per runtime. Successive invocations retain conversation history until stop. Stop removes temporary session state while preserving collected artifacts and the workspace.
 
 Install the runtime, adapter, and pinned Freehand 0.1.2 harness together:
 
@@ -14,7 +14,7 @@ Install the runtime, adapter, and pinned Freehand 0.1.2 harness together:
 pip install 'nemo-fabric[freehand]'
 ```
 
-Select `harness.adapter_id="nvidia.fabric.freehand"` and configure exactly one model. The `provider` selects the native protocol: `openai-responses`, `openai-chat`, or `anthropic`. Supply a model ID and `api_key_env`, or explicitly set `models.<name>.settings.auth="none"` for an unauthenticated OpenAI-compatible endpoint. `openai-chat` also requires `base_url`. API-key credentials must be present in the adapter process environment; unauthenticated endpoints need no key. Saved Freehand credentials and interactive sign-in are not used. Explicit `settings.auth="none"` selects an unauthenticated OpenAI-compatible endpoint without reading ambient keys.
+Select `harness.adapter_id="nvidia.fabric.freehand"` and configure exactly one model. The `provider` selects the native protocol: `openai-responses`, `openai-chat`, or `anthropic`. Supply a model ID and `api_key_env`, or explicitly set `models.<name>.settings.auth="none"` for an unauthenticated OpenAI-compatible endpoint. `openai-chat` also requires `base_url`. API-key credentials must be present in the adapter process environment; unauthenticated endpoints need no key. Saved Freehand credentials and interactive sign-in are not used.
 
 `runtime.max_turns` limits loop iterations per invocation; omission retains Freehand's 1,000-iteration default. `runtime.timeout_seconds` controls Fabric's total invocation deadline. Deadline expiry aborts native work and requires a new runtime. Freehand manages its editable transcript without an additional adapter history cap; native model context limits still apply.
 
@@ -22,8 +22,12 @@ Phase 2.1 adds `instructions.system` with explicit `replace` and `append` modes.
 
 Phase 2.2 adds `models.<name>.max_tokens`, a positive output-token limit for each model request. Omission preserves native defaults. The limit also applies to requests after tool execution; it is separate from `runtime.max_turns` and is not a total invocation budget. Chat Completions also supports `temperature` (0–2) and `top_p` (0–1); sampling overrides for Responses and Anthropic are rejected.
 
-Freehand requires Linux or macOS with POSIX bash and executes commands with the adapter user's permissions. The adapter returns buffered results and invocation-local usage. Phase 2 also supports bounded native harness settings, explicit skill paths, stdio and streamable-HTTP MCP through native bash commands, and enable/block policy for bash. MCP tool filters and managed authentication are rejected because the command-based route does not enforce those contracts. Cancellation/steering, cold resume, native interfaces, Relay, streaming, and OpenShell/Harbor qualification remain deferred.
+Freehand requires Linux or macOS with POSIX bash and executes commands with the adapter user's permissions. The adapter returns buffered results and invocation-local usage. Phase 2 also supports native harness settings, explicit skill paths, stdio and streamable-HTTP MCP through native bash commands, and enable/block policy for bash. MCP tool filters and managed authentication are rejected because the command-based route does not enforce those contracts. Cancellation/steering, cold resume, native interfaces, Relay, and Fabric event streaming remain deferred. Phases 3–4 add OpenShell command-bridge deployment and packaged Harbor testing profiles.
 
 Refer to the [Freehand adapter guide](https://github.com/NVIDIA/NeMo-Fabric/tree/main/adapters/python/freehand) for a two-turn Python example and detailed limitations, and [Install a Harness Adapter](../../getting-started/install-adapters.mdx) for separate Python environments.
 
-The [Freehand design spec](https://github.com/NVIDIA/NeMo-Fabric/blob/main/adapters/python/freehand/DESIGN.md) summarizes the implemented phase-1 and phase-2 behavior and later roadmap.
+The [Freehand implementation notes](https://github.com/NVIDIA/NeMo-Fabric/blob/main/adapters/python/freehand/DESIGN.md) summarizes the implemented phase-1 through phase-4 behavior and later roadmap.
+
+Use the [OpenShell code-review variant](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples/code_review_agent#run-freehand-in-openshell) for managed isolation. The same adapter executes inside the sandbox with native defaults. Model settings include reasoning effort, Responses processing tier, context-window metadata, native API streaming and Chat request extras. Native API streaming is separate from buffered Fabric results. Optional native compaction remains disabled by default.
+
+The [calculator](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples/harbor/calculator/freehand) and [SWE-Bench](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples/harbor/swebench#freehand) profiles use Harbor-owned task environments and separate verifiers. Inspect integration status, native artifacts and task reward independently.

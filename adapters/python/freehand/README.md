@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 
 Run Microsoft Freehand 0.1.2 through the buffered NeMo Fabric lifecycle. One runtime owns one temporary native session and retains its conversation across ordered invocations.
 
-The [phase-1 and phase-2 design](./DESIGN.md) describes scope, configuration behavior, and the later roadmap.
+The [phase-1 through phase-4 implementation notes](./DESIGN.md) describes scope, configuration behavior, and the later roadmap.
 
 ## Installation
 
@@ -93,7 +93,7 @@ Instructions are applied once at startup and remain unchanged across warm invoca
 
 Set `models.<name>.max_tokens` to limit output tokens per model request, including requests after tool execution. The adapter maps it to Freehand’s native `max_output_tokens`; Freehand selects the appropriate Responses, Chat Completions, or Anthropic request field. This is separate from `runtime.max_turns` and is not a total invocation budget. Omission preserves native defaults; endpoint-specific limits are validated by the provider.
 
-The code-review example sets a 4,096-token limit. Chat Completions supports `temperature` from 0 to 2 and `top_p` from 0 to 1. Responses and Anthropic sampling overrides are rejected because pinned Freehand has no native mapping. Other model settings remain unsupported.
+The code-review example sets a 4,096-token limit. Chat Completions supports `temperature` from 0 to 2 and `top_p` from 0 to 1. Responses and Anthropic sampling overrides are rejected because pinned Freehand has no native mapping. Supported native model settings are described below; other fields fail validation.
 
 `models.<name>.settings.reasoning_effort` passes a nonempty effort name through Freehand's native protocol mapping. Omission preserves the native default; the selected service validates model support without adapter downgrading. `settings.service_tier` selects a Responses processing tier; null or omission leaves it unspecified. Tier names pass through unchanged, with no fallback if the service rejects them. `settings.context_window` supplies positive token-count metadata to the native status meter and optional compaction; it does not enable compaction or impose an adapter history limit. `settings.stream` controls native model API streaming (enabled by default), while Fabric results remain buffered. Chat-only `settings.request_extra` forwards provider-specific JSON parameters. It cannot replace the model, conversation, tools or transport, or contradict explicitly configured normalized controls.
 
@@ -111,7 +111,7 @@ The shell timeout is a default; a native bash call can supply its own timeout. T
 
 Configure `mcp.servers` with `stdio` or `streamable-http` (`http` is an alias). Freehand reaches servers through its native `mcp tools` and `mcp call` commands from bash, rather than registering each MCP tool with the model API. Server names and command usage are listed once in the conversation. No server is contacted at startup.
 
-Stdio uses the configured executable, arguments, environment, and runtime workspace. HTTP uses the configured URL and headers. Native `${NAME}` references resolve in the command environment. Configuration is private to each runtime and deleted at stop; global Freehand settings are not imported. Stdio clients are scoped to each command, with persistent daemons disabled.
+Stdio uses the configured executable, arguments, environment, and runtime workspace. HTTP uses the configured URL and headers. Native `${NAME}` references resolve in the command environment. Configuration is private to each runtime and deleted at stop; global Freehand settings are not imported. The supplied stdio configuration uses clients scoped to each command, without an adapter-managed persistent daemon. Native commands can modify the runtime-private MCP configuration within the environment policy.
 
 MCP support covers server configuration only. Per-server `allowed_tools` and `blocked_tools` are rejected during planning and direct startup; the descriptor does not advertise `mcp.tool_filters`. Managed OAuth/service-account authentication is also rejected. Use explicit environment/header references for existing credentials. Bash can run arbitrary commands, so the adapter cannot claim to enforce a per-MCP-tool restriction or a shell sandbox.
 
@@ -125,6 +125,13 @@ A disabled tool is removed from model requests and rejected again at execution, 
 
 Only native `done` and `replied` statuses count as success. Turn limits, refusal, context exhaustion, and native errors return failed results. Available usage is invocation-local, including on failed runs. Missing counters remain unknown; provider-reported cost is separate from Freehand's price-table estimates and only the former populates normalized cost.
 
-Freehand manages its editable native transcript without an additional adapter history cap. Native model context limits still apply; shell output and transcript edits follow Freehand's behavior. NeMo Fabric supplies no additional sandbox; use a dedicated workspace and the appropriate process/container boundary for shell execution.
+Freehand manages its editable native transcript without an additional adapter history cap. Native model context limits still apply; shell output and transcript edits follow Freehand's behavior. Local execution uses the adapter user's permissions. Select Fabric's OpenShell environment provider for managed sandbox isolation, or use an appropriate process/container boundary.
 
-When an artifact root is configured, each invocation retains a separate native transcript, journal and available lossless call-trace files before temporary session cleanup. Configuration and credential stores are excluded. Native evidence can contain task data; artifact-transfer budgets remain separate from native context management. The adapter supports one active invocation per runtime. Phase 1 implements the buffered lifecycle; phase 2.1 adds system-instruction configuration, and phase 2.2 adds output-token limits. Phase 2 also adds bounded harness settings, explicit skills, command-based MCP, and native tool policy. User-facing cancellation/steering, cold resume, native interfaces, OpenShell deployment qualification, Harbor qualification, Relay, and streaming are deferred. Internal timeout cleanup does not advertise the optional cancellation capability.
+When an artifact root is configured, each invocation retains a separate native transcript, journal and available lossless call-trace files before temporary session cleanup. Configuration and credential stores are excluded. Native evidence can contain task data; artifact-transfer budgets remain separate from native context management. The adapter supports one active invocation per runtime. Phase 1 implements the buffered lifecycle; phase 2.1 adds system-instruction configuration, and phase 2.2 adds output-token limits. Phase 2 also adds native harness settings, explicit skills, command-based MCP, and native tool policy. User-facing cancellation/steering, cold resume, native interfaces, Relay, and Fabric event streaming are deferred. Phases 3 and 4 provide OpenShell deployment and Harbor testing examples. Internal timeout cleanup does not advertise the optional cancellation capability.
+
+
+## OpenShell and Harbor (Phases 3–4)
+
+The [Freehand OpenShell example](../../../examples/code_review_agent/README.md#run-freehand-in-openshell) runs the adapter, native shell and MCP clients inside a managed sandbox through `fabric-agent-ctl`. It covers both environment ownership modes and collects declared native artifacts on the host. The buffered bridge rejects stop during an active invocation with `runtime_busy`; stop after completion, or configure a total invocation deadline. User-directed cancellation is deferred.
+
+The [calculator profile](../../../examples/harbor/calculator/freehand/README.md) and [SWE-Bench profile](../../../examples/harbor/swebench/README.md#freehand) use packaged installs and unchanged task verifiers. These Harbor profiles run in Harbor's task environment; their results do not establish OpenShell coverage or a dataset-wide benchmark score.

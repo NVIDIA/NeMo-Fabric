@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Freehand Adapter Design
 
-NVIDIA NeMo Fabric 0.8 adds Freehand as an experimental coding harness. Phase 1 provides the buffered lifecycle. Phase 2 adds explicit configuration for instructions, models, harness behavior, skills, MCP, and native tool access. The adapter targets `freehand-ai==0.1.2` on Linux or macOS with bash.
+NVIDIA NeMo Fabric 0.8 adds Freehand as an experimental coding harness. Phase 1 provides the buffered lifecycle. Phase 2 adds explicit configuration for instructions, models, harness behavior, skills, MCP, and native tool access. Phase 3 runs the same adapter inside OpenShell through the command bridge. Phase 4 adds packaged Harbor profiles and qualification. The adapter targets `freehand-ai==0.1.2` on Linux or macOS with bash; the OpenShell launcher currently requires Linux. These implementation notes will receive a separate design review after qualification.
 
 ## Upstream Baseline and Fabric Policy
 
@@ -13,7 +13,7 @@ The baseline is Freehand's [v0.1.2 configuration guide](https://github.com/micro
 
 Fabric embeds the pinned native agent to retain a warm conversation. It bypasses the interactive/headless CLI frontends and supplies explicit configuration instead of importing user trust decisions, saved sign-ins, project instructions, or hooks. These are adapter policy choices, rather than missing Freehand capabilities.
 
-The configuration below is a selected Fabric surface. Native controls such as `reasoning_effort`, `service_tier`, `context_window`, compaction, shell-environment filtering, and stream-specific retry controls are not yet exposed as Fabric configuration.
+The configuration below is a selected Fabric surface. Native model, context, retry and environment controls are mapped explicitly. Frontend account profiles, ambient project discovery and hooks are not imported; other unmapped controls retain their native defaults.
 
 ## Phase 1: Start, Invoke, Stop
 
@@ -53,9 +53,9 @@ The adapter lists selected skills in the first user message. Freehand reads thei
 
 ### 2.5 MCP
 
-`mcp.servers` supports stdio and streamable HTTP. Freehand discovers and calls MCP tools through native commands executed by bash. Server names and command usage appear in the conversation; individual MCP tools are not registered directly with the model API. Server configuration is fixed at runtime startup. Connections and tool discovery happen on demand; startup does not contact servers.
+`mcp.servers` supports stdio and streamable HTTP. Freehand discovers and calls MCP tools through native commands executed by bash. Server names and command usage appear in the conversation; individual MCP tools are not registered directly with the model API. Fabric supplies the initial server configuration at runtime startup. Connections and tool discovery happen on demand; startup does not contact servers. Native commands can change the private server configuration within the environment policy; Fabric does not expose a live configuration-update API.
 
-Stdio receives the configured command, arguments, environment, and workspace. HTTP receives the URL and headers. Native environment references support existing credentials. Each runtime owns its MCP configuration; stdio clients are scoped to commands, and persistent daemons are disabled.
+Stdio receives the configured command, arguments, environment, and workspace. HTTP receives the URL and headers. Native environment references support existing credentials. Each runtime owns its MCP configuration; the supplied stdio configuration uses clients scoped to commands, without an adapter-managed persistent daemon.
 
 MCP scope covers server configuration only. Per-server `allowed_tools` and `blocked_tools` are rejected, and the descriptor does not advertise `mcp.tool_filters`. Managed OAuth/service-account modes are also rejected. They are not advertised as supported behavior through unrestricted command access.
 
@@ -83,7 +83,7 @@ The descriptor advertises the implemented configuration surface:
 }
 ```
 
-Schemas validate the single-model requirement, provider-specific fields, bounded settings, and native tool names. Unsupported combinations fail explicitly. Service mode, cancellation, updates, cold resume, and native streaming remain unadvertised. The [complete descriptor](./freehand.fabric-adapter.json) is the source of truth.
+Schemas validate the single-model requirement, provider-specific fields, native setting types, and native tool names. Unsupported combinations fail explicitly. Service mode, cancellation, updates, cold resume, and Fabric event streaming remain unadvertised. The [complete descriptor](./freehand.fabric-adapter.json) is the source of truth.
 
 ## Validation
 
@@ -91,12 +91,20 @@ Deterministic tests cover configuration admission, provider requests, retained c
 
 Refer to the [adapter guide](./README.md), [code-review example](../../../examples/code_review_agent/README.md), and [Harbor calculator variant](../../../examples/harbor/calculator/README.md#freehand) for runnable configurations.
 
+## Phase 3: OpenShell Command Bridge
+
+The host SDK prepares or attaches to an OpenShell environment and sends start, invoke and stop through `fabric-agent-ctl`. Freehand, bash, MCP clients and the editable transcript stay inside that environment. The task image contains the pinned harness and adapter; skills and MCP paths refer to task-visible files. Environment policy controls filesystem and network access while native task execution stays unchanged.
+
+Fabric-owned release deletes the sandbox; caller-owned release detaches. The buffered host bridge reports `runtime_busy` if stop races an active invocation. Stop can retry after the invocation finishes; explicit total deadlines remain supported. User-directed interruption stays in the later cancellation phase.
+
+## Phase 4: Harbor Testing
+
+The packaged calculator and SWE-Bench profiles exercise Harbor's task environment with the same adapter. The standard qualification gate selects Freehand through the SDK bridge, preserves the catalog denominator and checks installation identity, result transport, usage and verifier evidence. Native execution artifacts survive runtime cleanup. Harbor qualification and OpenShell qualification cover separate environment paths; the agent and verifier must share Harbor's task workspace.
+
 ## Later Phases
 
-- **Phase 3:** cancellation and steering.
-- **Phase 4:** cold resume of persisted native sessions.
-- **Phase 5:** native terminal and browser interfaces.
-- **Phase 6:** deployment through the OpenShell ctl bridge.
-- **Phase 7:** broader Harbor qualification beyond the calculator smoke.
-- **Phase 8:** Relay observability.
-- **Phase 9:** streaming and relay-backed event delivery.
+- **Phase 5:** Relay trajectories, including ATOF and ATIF.
+- **Phase 6:** Fabric event streaming through Relay.
+- **Phase 7:** cancellation and steering.
+- **Phase 8:** cold resume of persisted native sessions.
+- **Phase 9:** native terminal and browser interfaces.
