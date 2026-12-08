@@ -1142,6 +1142,66 @@ def test_model_settings_and_bound_match_command_selection_and_report(
     assert selected["max_turns"] == 100
 
 
+def test_required_trajectory_row_selects_relay_in_command_and_report(
+    qualification_plan, tmp_path
+):
+    qualification_plan["bridge"] = "sdk"
+    row = next(
+        r
+        for r in qualification_plan["adapters"]
+        if r["adapter_id"] == "nvidia.fabric.codex"
+    )
+    row.update(telemetry=None, trajectory={"required": True})
+    qualify.validate_plan(qualification_plan)
+    command = qualify.harbor_command(
+        qualification_plan, row, "python", tmp_path, tmp_path, "trial"
+    )
+    assert 'fabric_trajectory={"required": true}' in command
+    assert not any(arg.startswith("fabric_telemetry=") for arg in command)
+    payload = qualify.selection_payload(qualification_plan, row)
+    assert payload["config"]["relay"]["observability"]["atif"]["enabled"] is True
+    assert (
+        qualify.run(
+            qualification_plan,
+            {"plan": qualification_plan},
+            tmp_path / "out",
+            [row["adapter_id"]],
+        )
+        == 1
+    )
+    report = qualify.load(tmp_path / "out/report.json")
+    selected = next(
+        r["selected"]
+        for r in report["adapters"]
+        if r["adapter_id"] == row["adapter_id"]
+    )
+    assert selected["trajectory"] == {"required": True}
+
+
+@pytest.mark.parametrize(
+    ("bridge", "telemetry", "trajectory"),
+    [
+        ("native", "none", {"required": True}),
+        ("sdk", "none", {"required": "yes"}),
+        ("sdk", "none", {"required": True, "retention": "canonical"}),
+        ("sdk", None, None),
+        ("sdk", None, {"required": False}),
+    ],
+)
+def test_invalid_trajectory_rows_are_rejected(
+    qualification_plan, bridge, telemetry, trajectory
+):
+    qualification_plan["bridge"] = bridge
+    row = next(
+        r
+        for r in qualification_plan["adapters"]
+        if r["adapter_id"] == "nvidia.fabric.codex"
+    )
+    row.update(telemetry=telemetry, trajectory=trajectory)
+    with pytest.raises(ValueError, match="trajectory|telemetry"):
+        qualify.validate_plan(qualification_plan)
+
+
 def pi_model_config(row: dict) -> dict:
     return {
         "provider": "openai",

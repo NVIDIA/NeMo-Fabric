@@ -447,6 +447,22 @@ def validate_plan(plan: dict) -> None:
                     validate_settings(child)
 
         validate_settings(row["harness_settings"])
+        trajectory = row.get("trajectory")
+        if trajectory is not None and (
+            plan["bridge"] != "sdk"
+            or not isinstance(trajectory, dict)
+            or set(trajectory) != {"required"}
+            or not isinstance(trajectory["required"], bool)
+        ):
+            raise ValueError(
+                'trajectory must be {"required": true|false} with the SDK bridge'
+            )
+        if row["telemetry"] not in {"none", "relay"} and not (
+            row["telemetry"] is None and trajectory_required(row)
+        ):
+            raise ValueError(
+                "telemetry must be none or relay; leave it null only with a required trajectory"
+            )
         target_id = row.get("workflow_target_id")
         workflow_settings = row.get("workflow_settings")
         if target_id is None:
@@ -705,6 +721,17 @@ def make_plan(args: argparse.Namespace) -> dict:
     }
 
 
+def trajectory_required(row: dict) -> bool:
+    return bool((row.get("trajectory") or {}).get("required"))
+
+
+def effective_telemetry(row: dict) -> str:
+    """Telemetry the bridge selects: a required trajectory enables Relay when unset."""
+    if row["telemetry"] is None:
+        return "relay" if trajectory_required(row) else "none"
+    return row["telemetry"]
+
+
 def harbor_command(
     plan: dict, row: dict, python: str, task: Path, jobs: Path, name: str
 ) -> list[str]:
@@ -737,8 +764,11 @@ def harbor_command(
         "fabric_harness_settings": row["harness_settings"],
         "fabric_runtime_timeout_seconds": plan["runtime_timeout_seconds"],
         "fabric_timeout_sec": plan["runtime_timeout_seconds"] + 60,
-        "fabric_telemetry": row["telemetry"],
     }
+    if row["telemetry"] is not None:
+        options["fabric_telemetry"] = row["telemetry"]
+    if row.get("trajectory") is not None:
+        options["fabric_trajectory"] = row["trajectory"]
     if row.get("task_python") is not None:
         options["fabric_python"] = row["task_python"]
     if row.get("model_provider") is not None:
@@ -923,7 +953,7 @@ def selection_payload(plan: dict, row: dict) -> dict:
         timeout_seconds=plan["runtime_timeout_seconds"],
         max_turns=row.get("max_turns"),
         enabled_tools=row.get("enabled_tools"),
-        telemetry=row["telemetry"],
+        telemetry=effective_telemetry(row),
         discovery_paths=tuple(paths),
         **provider_options,
     )
@@ -1118,7 +1148,7 @@ def inspect_results(
             summary["limitations"].append(
                 "Harness reported no positive inference usage; accounting does not establish model activity"
             )
-        if row["telemetry"] == "relay":
+        if effective_telemetry(row) == "relay":
             validation = load(one(job, "*/agent/telemetry-validation.json"))
             trajectory = one(job, "*/agent/trajectory.json")
             from harbor.models.trajectories.trajectory import Trajectory
@@ -1127,6 +1157,17 @@ def inspect_results(
             summary["checks"]["telemetry_atif"] = validation["status"] == "succeeded"
             if not summary["checks"]["telemetry_atif"]:
                 fail("telemetry_export", "Relay export validation failed")
+        if trajectory_required(row):
+            evidence = metadata.get("trajectory_evidence") or {}
+            summary["trajectory_evidence"] = evidence
+            summary["checks"]["trajectory_required"] = (
+                evidence.get("status") == "valid" and evidence.get("code") is None
+            )
+            if not summary["checks"]["trajectory_required"]:
+                fail(
+                    "telemetry_export",
+                    f"required trajectory is not valid: {evidence.get('code')}",
+                )
     except (
         OSError,
         ValueError,
@@ -1313,6 +1354,7 @@ def run(plan: dict, environment: dict, output: Path, selected: list[str]) -> int
                     "max_turns": row.get("max_turns"),
                     "task_python": row.get("task_python"),
                     "telemetry": row["telemetry"],
+                    "trajectory": row.get("trajectory"),
                 },
             }
         )
@@ -1521,7 +1563,7 @@ def run(plan: dict, environment: dict, output: Path, selected: list[str]) -> int
             )
             evidence["checks"] = {**result["checks"], **evidence["checks"]}
             result.update(evidence)
-            if row["telemetry"] == "relay":
+            if effective_telemetry(row) == "relay":
                 result["capabilities"]["telemetry_atif"] = (
                     "passed" if result["checks"].get("telemetry_atif") else "failed"
                 )
