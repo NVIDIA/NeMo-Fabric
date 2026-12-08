@@ -755,18 +755,18 @@ async def _control_invocation(state, operation, request):
         accepted = await callback(context)
         if not accepted:
             return result
-        try:
-            finished = await asyncio.wait_for(
-                asyncio.shield(done),
-                max(0.0, deadline - asyncio.get_running_loop().time()),
-            )
-        except TimeoutError:
+        remaining = deadline - loop.time()
+        if not done.done() and remaining > 0:
+            # Waiting observes completion without cancelling the original invocation.
+            await asyncio.wait({done}, timeout=remaining)
+        if not done.done():
             return {
                 **result,
                 "outcome": "pending",
                 "reason_code": "turn_result_pending",
                 "session_readiness": "blocked",
             }
+        finished = done.result()
         if finished is None:
             return {
                 **result,

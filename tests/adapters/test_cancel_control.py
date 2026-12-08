@@ -208,7 +208,9 @@ async def test_cancel_does_not_claim_readiness_without_adapter_evidence(
         await task
 
 
-@pytest.mark.parametrize("clock_resolution", [None, 0.04], ids=["native", "coarse"])
+@pytest.mark.parametrize(
+    "clock_resolution", [None, 0.04, 0.1], ids=["native", "coarse", "coarser"]
+)
 async def test_cancel_health_transport_returns_pending_before_deadline(
     tmp_path, turn_payload, monkeypatch, clock_resolution, wait_for_turn_start
 ):
