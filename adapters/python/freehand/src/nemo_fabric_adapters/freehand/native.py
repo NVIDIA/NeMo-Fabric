@@ -10,7 +10,7 @@ import math
 import os
 
 from freehand.runtime.agent import Agent
-from freehand.runtime.providers import Chat
+from freehand.runtime.providers import Anthropic, Chat, Responses
 
 
 MAX_CONTEXT_BYTES = 16 * 1024 * 1024
@@ -21,6 +21,12 @@ class ContextLimitError(Exception):
 
 
 class ObservedChat(Chat):
+    def body(self, agent):
+        body = super().body(agent)
+        if not body["tools"]:
+            body.pop("tools")
+        return body
+
     @staticmethod
     def usage(value):
         # Freehand substitutes zero for absent Chat Completions counters. Keep
@@ -37,6 +43,22 @@ class ObservedChat(Chat):
         ):
             result["input_tokens_details"]["cached_tokens"] = None
         return result
+
+
+class FabricResponses(Responses):
+    def body(self, agent, plan):
+        body = super().body(agent, plan)
+        if not body["tools"]:
+            body.pop("tools")
+        return body
+
+
+class FabricAnthropic(Anthropic):
+    def params(self, agent):
+        params = super().params(agent)
+        if not params["tools"]:
+            params.pop("tools")
+        return params
 
 
 class FabricAgent(Agent):
@@ -65,6 +87,10 @@ class FabricAgent(Agent):
         resumed = super().start()
         if self.provider.name == "openai-chat":
             self.provider = ObservedChat()
+        elif self.provider.name == "openai-responses":
+            self.provider = FabricResponses()
+        elif self.provider.name == "anthropic":
+            self.provider = FabricAnthropic()
         self.reset_usage()
         return resumed
 

@@ -415,11 +415,13 @@ async def test_native_mcp_command_round_trip(
         assert headers and all(value == "Bearer MCP_RESULT_MARKER" for value in headers)
 
 
+@pytest.mark.parametrize("provider", ["openai-chat", "openai-responses", "anthropic"])
 @pytest.mark.parametrize("policy", [{"enabled": []}, {"blocked": ["bash"]}])
 async def test_disabled_bash_cannot_be_forced(
-    freehand_config, api_server, tmp_path, policy
+    freehand_config, api_server, tmp_path, policy, provider
 ):
     marker = tmp_path / "must-not-exist"
+    freehand_config.models["default"].provider = provider
     freehand_config.tools = ToolsConfig(**policy)
     requests.post(
         f"{api_server}/_scenario",
@@ -436,5 +438,5 @@ async def test_disabled_bash_cannot_be_forced(
     assert result.status == "succeeded", result.to_mapping()
     assert not marker.exists()
     captured = requests.get(f"{api_server}/_requests", timeout=5).json()
-    assert all(request["tools"] == [] for request in captured)
+    assert all("tools" not in request for request in captured)
     assert "blocked by Fabric tool policy" in json.dumps(captured[-1])
