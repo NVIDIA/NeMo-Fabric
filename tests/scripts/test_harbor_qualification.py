@@ -76,9 +76,7 @@ def test_plan_uses_complete_catalog_and_distinguishes_prerequisites(qualificatio
     assert "BYOM is unsupported" in rows["nvidia.fabric.kiro"]["reason"]
     assert rows["nvidia.fabric.remote-agent"]["reason"]
     assert rows["nvidia.fabric.freehand"]["action"] == "blocked"
-    assert (
-        "Harbor qualification is deferred" in rows["nvidia.fabric.freehand"]["reason"]
-    )
+    assert "select --bridge sdk" in rows["nvidia.fabric.freehand"]["reason"]
     assert rows["nvidia.fabric.pi"]["capabilities"]["mcp"] == "untested"
 
 
@@ -1502,3 +1500,37 @@ def test_trial_finalizes_cleanup_scrubbing_and_report(
         assert any(f["category"] == "cancelled" for f in result["failures"])
     artifact = next(output.glob("*/artifact.txt"))
     assert "private-test-credential" not in artifact.read_text()
+
+
+@pytest.mark.usefixtures("clean_qualification_checkout")
+def test_freehand_sdk_plan_preserves_no_auth_and_harness_identity(qualification_plan):
+    args = argparse.Namespace(
+        task=Path(qualification_plan["task"]["path"]),
+        mode="source",
+        version=qualification_plan["version"],
+        harbor_version="0.24.0",
+        bridge="sdk",
+        model="fixture-model",
+        base_url="http://127.0.0.1:8000/v1",
+        api_key_env=None,
+        endpoint_kind="chat-completions",
+        trusted_http_host=[],
+        estimated_cost_usd=0,
+        cost_basis="Existing local inference",
+        timeout=60,
+    )
+    plan = qualify.make_plan(args)
+    qualify.validate_plan(plan)
+    row = next(
+        row for row in plan["adapters"] if row["adapter_id"] == "nvidia.fabric.freehand"
+    )
+    assert row["action"] == "run"
+    assert row["model_provider"] == "openai-chat"
+    assert row["model_settings"] == {"auth": "none"}
+    expected = {"packages": {"freehand-ai": "0.1.2", "task-library": "1.0"}}
+    assert not qualify.unchanged_install(
+        expected, {"packages": {"freehand-ai": "0.1.3", "task-library": "1.0"}}
+    )
+    assert qualify.unchanged_install(
+        expected, {"packages": {"freehand-ai": "0.1.2", "task-library": "2.0"}}
+    )

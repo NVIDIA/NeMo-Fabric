@@ -44,6 +44,8 @@ The image runs `pip check`. Task dependencies such as gRPC/protobuf resolve
 normally; their observed versions remain in the evidence without becoming
 extra pins or integration pass criteria.
 
+Freehand qualification currently uses `--bridge sdk` and its pinned `freehand-ai` harness extra. The plan selects the `openai-chat` protocol. For an explicitly unauthenticated endpoint, pass an empty `--api-key-env`; the Freehand row uses `model_settings.auth="none"` without forwarding a dummy key. The native Harbor bridge remains unqualified for this profile. Native transcript/journal/call-trace artifacts are separate from deferred Relay exports.
+
 ## Serve A Local Checkpoint Or Select A Provider
 
 A filesystem checkpoint path is not an inference API. Start with an existing operator-managed NIM/vLLM or other compatible server for that checkpoint, using an allocated GPU and the server's documented serving command. This gate deliberately does not load checkpoints, install serving infrastructure, allocate GPUs, or modify existing model services. Validate these prerequisites:

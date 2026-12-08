@@ -275,6 +275,7 @@ def unchanged_install(expected: dict, observed: dict) -> bool:
                     "deepagents",
                     "hermes-agent",
                     "mini-swe-agent",
+                    "freehand-ai",
                     "nooa",
                     "nooa-bench",
                     "nooa-cli",
@@ -296,7 +297,9 @@ SENSITIVE_MODEL_KEY = re.compile(
 )
 
 
-def reject_model_credentials(value: object, *, root: bool = True) -> None:
+def reject_model_credentials(
+    value: object, *, root: bool = True, path: tuple[str, ...] = ()
+) -> None:
     """Reject inline credentials anywhere in model_config, as the bridge does.
 
     Only the root api_key_env reference is allowed; nested keys such as
@@ -306,16 +309,22 @@ def reject_model_credentials(value: object, *, root: bool = True) -> None:
     """
     if isinstance(value, dict):
         for name, child in value.items():
-            if not (root and name == "api_key_env") and SENSITIVE_MODEL_KEY.search(
-                str(name)
-            ):
+            auth_mode = (
+                path == ("settings",)
+                and name == "auth"
+                and isinstance(child, str)
+                and child in ("none", "api_key")
+            )
+            if not (
+                (root and name == "api_key_env") or auth_mode
+            ) and SENSITIVE_MODEL_KEY.search(str(name)):
                 raise ValueError(
                     "credentials belong in an environment variable, not model_config"
                 )
-            reject_model_credentials(child, root=False)
+            reject_model_credentials(child, root=False, path=(*path, str(name)))
     elif isinstance(value, list):
         for child in value:
-            reject_model_credentials(child, root=False)
+            reject_model_credentials(child, root=False, path=(*path, "[]"))
 
 
 def validate_plan(plan: dict) -> None:
@@ -587,7 +596,6 @@ def make_plan(args: argparse.Namespace) -> dict:
     catalog = load(getattr(args, "catalog_json", None) or ROOT / CATALOG)
     rows = []
     prerequisites = {
-        "nvidia.fabric.freehand": "Freehand phase 1 covers the local buffered lifecycle; Harbor qualification is deferred.",
         "nvidia.fabric.hermes": "Requires a supported Hermes runtime/source image; select its compatible task_python and record pinned, clean source provenance.",
         "nvidia.fabric.remote-agent": "Requires an explicitly configured compatible HTTP endpoint/profile; workspace/tool execution is separate coverage.",
         "nvidia.fabric.kiro": "Requires Kiro CLI, KIRO_API_KEY, and a Kiro-advertised provider/model. Skip when KIRO_API_KEY is absent; BYOM is unsupported.",
@@ -595,6 +603,8 @@ def make_plan(args: argparse.Namespace) -> dict:
     }
     for adapter_id, record in sorted(catalog["adapters"].items()):
         reason = prerequisites.get(adapter_id, "")
+        if adapter_id == "nvidia.fabric.freehand" and args.bridge != "sdk":
+            reason = "Freehand qualification uses the SDK bridge; select --bridge sdk."
         unsupported = record["descriptor"].get("target_types") == ["workflow"]
         targets = [
             target_id
@@ -647,6 +657,18 @@ def make_plan(args: argparse.Namespace) -> dict:
                 if adapter_id == "nvidia.fabric.kiro"
                 else args.api_key_env,
                 "harness_settings": settings,
+                **(
+                    {
+                        "model_provider": "openai-chat",
+                        **(
+                            {"model_settings": {"auth": "none"}}
+                            if not args.api_key_env
+                            else {}
+                        ),
+                    }
+                    if adapter_id == "nvidia.fabric.freehand" and args.bridge == "sdk"
+                    else {}
+                ),
                 "enabled_tools": [
                     "ls",
                     "read_file",
