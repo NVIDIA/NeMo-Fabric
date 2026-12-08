@@ -545,6 +545,48 @@ async def test_warm_history_and_usage_are_isolated(
         await other.stop()
 
 
+async def test_native_evidence_survives_stop_and_keeps_prior_invocations(
+    payload, tmp_path, mock_send
+):
+    context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
+    context.artifacts.root = tmp_path / "artifacts"
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        first = await runtime.invoke(
+            contract.AgentRunRequest(input="First evidence."), context
+        )
+        paths = [
+            Path(context.artifacts.root) / artifact.path for artifact in first.artifacts
+        ]
+        original = {path: path.read_bytes() for path in paths}
+        second = await runtime.invoke(
+            contract.AgentRunRequest(input="Second evidence."), context
+        )
+        assert {artifact.kind for artifact in first.artifacts} == {
+            "native_transcript",
+            "native_journal",
+        }
+        assert not set(artifact.path for artifact in first.artifacts).intersection(
+            artifact.path for artifact in second.artifacts
+        )
+    finally:
+        await runtime.stop()
+    assert all(path.read_bytes() == data for path, data in original.items())
+    assert all("fixture-key" not in data.decode() for data in original.values())
+
+
+async def test_native_failure_preserves_evidence(runtime, context, tmp_path, mock_send):
+    context.artifacts.root = tmp_path / "artifacts"
+    runtime._agent.cfg["max_turns"] = 1
+    mock_send.side_effect = ValueError("provider failure")
+    result = await runtime.invoke(
+        contract.AgentRunRequest(input="Keep failure evidence."), context
+    )
+    assert result.status == "failed"
+    assert any(artifact.kind == "native_transcript" for artifact in result.artifacts)
+
+
 async def test_native_turn_limit_is_a_failure_with_partial_usage(
     runtime, context, model_reply, mock_send
 ):

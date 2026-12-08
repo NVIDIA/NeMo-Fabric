@@ -22,6 +22,7 @@ from nemo_fabric_adapter_contract import models as contract
 from nemo_fabric_adapters.common import instructions as common_instructions
 from nemo_fabric_adapters.common import lifecycle
 from nemo_fabric_adapters.common.utils import normalize_user_input
+from nemo_fabric_adapters.freehand.artifacts import export_evidence
 from nemo_fabric_adapters.freehand.configuration import (
     bash_enabled,
     harness_settings,
@@ -205,6 +206,15 @@ class FreehandRuntime:
             (root / "prompt.md").write_text(self._agent.prompt, encoding="utf-8")
 
     async def invoke(
+        self,
+        request: contract.AgentRunRequest,
+        context: contract.RuntimeContext,
+    ) -> contract.AgentRunResult:
+        result = await self._invoke(request, context)
+        result.artifacts = export_evidence(self._agent, context)
+        return result
+
+    async def _invoke(
         self,
         request: contract.AgentRunRequest,
         context: contract.RuntimeContext,
