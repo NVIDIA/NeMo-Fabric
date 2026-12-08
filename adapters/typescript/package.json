@@ -56,7 +56,7 @@
       "zod": "4.6.7"
     },
     "@parcel/watcher": "2.6.0",
-    "cross-spawn": "7.1.0",
+    "cross-spawn": "7.1.1",
     "debug": "4.4.3",
     "fast-uri": "3.1.9",
     "@earendil-works/pi-coding-agent@1.0.3": {
