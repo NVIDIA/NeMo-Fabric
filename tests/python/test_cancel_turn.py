@@ -176,3 +176,32 @@ async def test_cancel_does_not_dispatch_after_local_deadline(monkeypatch):
     report = await runtime.cancel(request_id="q", timeout_seconds=0.01)
     assert report.outcome == "unknown"
     native.cancel_runtime.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "request_id, valid",
+    [
+        (" ", False),
+        ("\x00", False),
+        ("a\x00b", False),
+        ("界", True),
+        ("界" * 1024, True),
+        ("界" * 1025, False),
+    ],
+)
+def test_cancel_request_schema_matches_identifier_validation(request_id, valid):
+    import jsonschema
+    from pathlib import Path
+
+    schema = json.loads(
+        (
+            Path(__file__).resolve().parents[2]
+            / "schemas/sdk/cancel-request.schema.json"
+        ).read_text()
+    )
+    request = {"request_id": request_id, "timeout_seconds": 3.0}
+    if valid:
+        jsonschema.validate(request, schema)
+    else:
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(request, schema)

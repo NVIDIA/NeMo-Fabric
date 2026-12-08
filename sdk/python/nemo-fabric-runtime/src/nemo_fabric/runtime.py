@@ -305,7 +305,10 @@ class Runtime:
                     native_result is not None
                     and self._runtime.adapter_id == "nvidia.fabric.hermes"
                     and self._plan.capabilities.cancellation
-                    and self._current_stream is None
+                    and (
+                        self._current_stream is None
+                        or self._current_stream._task is not asyncio.current_task()
+                    )
                     and openai_stream_transport is None
                 ):
                     # The owner has retained the completed result; cancelling a waiter

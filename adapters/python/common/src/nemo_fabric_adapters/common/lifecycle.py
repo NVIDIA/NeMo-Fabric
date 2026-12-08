@@ -778,7 +778,10 @@ async def _control_invocation(state, operation, request):
         inspect_readiness = getattr(state.runtime, "cancel_readiness", None)
         if callable(inspect_readiness):
             try:
-                observed = await inspect_readiness()
+                observed = await asyncio.wait_for(
+                    inspect_readiness(),
+                    max(0.0, deadline - asyncio.get_running_loop().time()),
+                )
                 if observed in ("ready", "blocked", "unknown"):
                     readiness = observed
             except Exception:

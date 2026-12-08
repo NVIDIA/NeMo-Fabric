@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 #[serde(deny_unknown_fields)]
 pub struct CancelRequest {
     /// Original consumer request identifier within this runtime.
-    #[schemars(length(min = 1, max = 1024))]
+    #[schemars(
+        length(min = 1, max = 1024),
+        regex(pattern = r"^[^\u0000]*[^\s\u0000][^\u0000]*$")
+    )]
     pub request_id: String,
     /// Total dispatch and acknowledgement budget in seconds.
     #[serde(default = "default_timeout")]
@@ -112,6 +115,7 @@ pub fn cancel_runtime(
             reason: "a valid target and finite positive deadline are required".into(),
         });
     }
+    super::validate_runtime_handle(plan, runtime)?;
     let started = Instant::now();
     let mut report = CancelReport {
         agent_name: runtime.agent_name.clone(),
@@ -152,7 +156,7 @@ pub fn cancel_runtime(
     let root = artifact_manifest(plan)?
         .root
         .map_or_else(default_artifact_root, Ok)?;
-    let Some(target) = results::invocation_handle(
+    let Some(target) = results::invocation_target(
         &root,
         &runtime.agent_name,
         &runtime.runtime_id,
@@ -161,13 +165,8 @@ pub fn cancel_runtime(
     else {
         return Ok(report);
     };
-    report.invocation_id = Some(target.invocation_id.clone());
-    if let Some(completed) = results::unfinalized_result(
-        &root,
-        &runtime.agent_name,
-        &runtime.runtime_id,
-        &request.request_id,
-    )? {
+    report.invocation_id = Some(target.handle.invocation_id.clone());
+    if let Some(completed) = target.result {
         report.outcome = if completed.status == crate::RunStatus::Cancelled {
             CancelOutcome::Cancelled
         } else {
@@ -183,7 +182,7 @@ pub fn cancel_runtime(
         return Ok(report);
     }
     let payload = json!({"operation":"cancel", "runtime_id":runtime.runtime_id,"request_id":request.request_id,
-        "invocation_id":target.invocation_id,"timeout_seconds":remaining,  });
+        "invocation_id":target.handle.invocation_id,"timeout_seconds":remaining,  });
     match crate::check::adapter_request(&runtime.runtime_id, &payload, Duration::from_secs_f64(remaining)) {
         Ok(value) => {
             // Adapter reports carry only outcome evidence; identity is supplied by the reservation.

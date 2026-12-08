@@ -165,6 +165,8 @@ class RuntimeServer:
                     operation, result.to_mapping() if result is not None else None
                 )
             if operation == "cancel":
+                if self.shutting_down:
+                    raise ProtocolError("host_stopping")
                 owned = self._owned(request)
                 stage = "cancel"
                 if owned.runtime is None or owned.state != "running":

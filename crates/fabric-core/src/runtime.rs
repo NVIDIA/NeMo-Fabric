@@ -9981,6 +9981,34 @@ else:
     }
 
     #[test]
+    fn cancel_rejects_mismatched_runtime_binding_before_routing() {
+        let (root, plan) = local_host_plan("success");
+        let runtime = start_runtime(&plan).unwrap();
+        for provider in ["local", "openshell"] {
+            let mut invalid = runtime.clone();
+            invalid.environment.provider = provider.into();
+            invalid.runtime_binding = "wrong-binding".into();
+            let result = crate::cancel_runtime(
+                &plan,
+                &invalid,
+                &crate::CancelRequest {
+                    request_id: "original".into(),
+                    timeout_seconds: 1.0,
+                },
+            );
+            assert!(matches!(
+                result,
+                Err(FabricError::RuntimeHandleMismatch {
+                    field: "runtime_binding",
+                    ..
+                })
+            ));
+        }
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn steer_rejects_mismatched_runtime_binding_before_routing() {
         let (root, plan) = local_host_plan("success");
         let runtime = start_runtime(&plan).unwrap();

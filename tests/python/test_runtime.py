@@ -2084,7 +2084,10 @@ async def test_failed_result_finalization_retains_runtime_evidence(mock_native):
     assert caught.value.details["runtime_evidence"]["request_id"] == "failed-request"
 
 
-async def test_disconnected_hermes_waiter_preserves_runtime_and_result(mock_native):
+@pytest.mark.parametrize("previous_stream", [False, True])
+async def test_disconnected_hermes_waiter_preserves_runtime_and_result(
+    mock_native, previous_stream
+):
     from nemo_fabric.types import RunPlan, RuntimeHandle
 
     runtime = _runtime_wrapper(mock_native)
@@ -2094,6 +2097,10 @@ async def test_disconnected_hermes_waiter_preserves_runtime_and_result(mock_nati
     handle = runtime._runtime.to_mapping()
     handle["adapter_id"] = "nvidia.fabric.hermes"
     runtime._runtime = RuntimeHandle.from_mapping(handle)
+    if previous_stream:
+        previous_task = asyncio.get_running_loop().create_future()
+        previous_task.set_result(None)
+        runtime._current_stream = MagicMock(_finalized=True, _task=previous_task)
     entered, release = threading.Event(), threading.Event()
     original = mock_native.invoke_runtime.side_effect
 

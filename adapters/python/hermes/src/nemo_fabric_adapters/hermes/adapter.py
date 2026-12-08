@@ -1122,6 +1122,10 @@ class HermesRuntime:
         if self._native_session and self._native_session.recovery_required:
             return "blocked"
         observation = await self.check("ready")
+        if (
+            self._native_session and self._native_session.recovery_required
+        ) or observation.get("activity") in {"busy", "stopping"}:
+            return "blocked"
         return {"passed": "ready", "failed": "blocked"}.get(
             observation["outcome"], "unknown"
         )
@@ -1130,12 +1134,18 @@ class HermesRuntime:
     async def cancel(self, context: RuntimeContext) -> bool:
         """Signal Hermes while the lifecycle host holds the original invocation identity."""
 
+        deadline = (
+            time.monotonic() + max(0.0, context.deadline_millis / 1000 - time.time())
+            if context.deadline_millis is not None
+            else float("inf")
+        )
         abandoned = threading.Event()
 
         def dispatch() -> bool:
             with self._turn_control_lock:
                 if (
                     abandoned.is_set()
+                    or time.monotonic() >= deadline
                     or self._agent is None
                     or self._runtime_id != context.runtime_id
                     or self._control_invocation_id != context.invocation_id

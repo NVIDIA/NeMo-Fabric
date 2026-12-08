@@ -632,7 +632,7 @@ where
         })
         .map_err(FabricError::SerializeJson)?;
         let seconds = remaining()?.as_secs_f64();
-        if is_check || request["command"]["operation"] == "steer" {
+        if is_check || matches!(request["command"]["operation"].as_str(), Some("steer" | "cancel")) {
             request["command"]["timeout_seconds"] = Value::from(seconds);
         }
         request["timeout_seconds"] = Value::from(seconds.ceil().clamp(1.0, 320.0) as u64);
@@ -1871,6 +1871,43 @@ print(json.dumps({'protocol_version': request['protocol_version'], 'request_id':
                 && received <= expiry
         );
         assert_eq!(result["private_field"], false);
+    }
+
+    #[test]
+    fn cancel_provider_receives_remaining_nested_budget() {
+        let (directory, command) = provider_script(
+            r#"
+import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({'protocol_version': request['protocol_version'], 'request_id': request['request_id'], 'status': 'succeeded', 'output': request['command']['timeout_seconds']}), flush=True)
+"#,
+        );
+        let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"budget", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+        let task = TaskCommand::Cancel {
+            agent: "a".into(),
+            runtime_id: "r".into(),
+            request_id: "q".into(),
+            timeout_seconds: 1.5,
+        };
+        let remaining = request_check_provider_process::<Value>(
+            command,
+            ProviderOperation::RuntimeCommand {
+                environment: &environment,
+                command: &task,
+                timeout_seconds: Some(2),
+                response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                deadline_millis: None,
+            },
+            1.5,
+        )
+        .unwrap()
+        .as_f64()
+        .unwrap();
+        fs::remove_dir_all(directory).unwrap();
+        assert!(
+            0.0 < remaining && remaining < 1.5,
+            "provider received {remaining}"
+        );
     }
 
     #[test]

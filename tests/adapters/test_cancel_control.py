@@ -31,7 +31,9 @@ def turn_payload_fixture():
     }
 
 
-async def test_cancel_targets_active_invocation_and_preserves_result(turn_payload):
+async def test_cancel_targets_active_invocation_and_preserves_result(
+    turn_payload, wait_for_turn_start
+):
     started, release = asyncio.Event(), asyncio.Event()
     runtime = MagicMock(spec=["invoke", "cancel"])
 
@@ -51,7 +53,7 @@ async def test_cancel_targets_active_invocation_and_preserves_result(turn_payloa
     runtime.cancel = AsyncMock(side_effect=signal)
     state = lifecycle._HostState(runtime=runtime, runtime_id="r")
     task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
-    await started.wait()
+    await wait_for_turn_start(started, task)
     try:
         bad = await lifecycle._control_invocation(
             state,
@@ -140,7 +142,9 @@ async def test_cancel_channel_rejects_invalid_or_replayed_requests(tmp_path, cas
         await server.close()
 
 
-async def test_cancel_timeout_keeps_original_result_tracking(turn_payload):
+async def test_cancel_timeout_keeps_original_result_tracking(
+    turn_payload, wait_for_turn_start
+):
     started, release = asyncio.Event(), asyncio.Event()
     runtime = MagicMock(spec=["invoke", "cancel"])
 
@@ -155,7 +159,7 @@ async def test_cancel_timeout_keeps_original_result_tracking(turn_payload):
     runtime.cancel = AsyncMock(return_value=True)
     state = lifecycle._HostState(runtime=runtime, runtime_id="r")
     task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
-    await started.wait()
+    await wait_for_turn_start(started, task)
     try:
         report = await lifecycle._control_invocation(
             state,
@@ -174,7 +178,9 @@ async def test_cancel_timeout_keeps_original_result_tracking(turn_payload):
     assert result["outcome"]["output"]["output"] == {"partial": "saved"}
 
 
-async def test_cancel_does_not_claim_readiness_without_adapter_evidence(turn_payload):
+async def test_cancel_does_not_claim_readiness_without_adapter_evidence(
+    turn_payload, wait_for_turn_start
+):
     started, release = asyncio.Event(), asyncio.Event()
     runtime = MagicMock(spec=["invoke", "cancel", "cancel_readiness"])
 
@@ -192,7 +198,7 @@ async def test_cancel_does_not_claim_readiness_without_adapter_evidence(turn_pay
     runtime.cancel_readiness = AsyncMock(return_value="blocked")
     state = lifecycle._HostState(runtime=runtime, runtime_id="r")
     task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
-    await started.wait()
+    await wait_for_turn_start(started, task)
     try:
         report = await lifecycle._control_invocation(
             state,
@@ -206,13 +212,20 @@ async def test_cancel_does_not_claim_readiness_without_adapter_evidence(turn_pay
         await task
 
 
+@pytest.mark.parametrize("clock_resolution", [None, 0.04], ids=["native", "coarse"])
 async def test_cancel_health_transport_returns_pending_before_deadline(
-    tmp_path, turn_payload
+    tmp_path, turn_payload, monkeypatch, clock_resolution, wait_for_turn_start
 ):
     import hashlib
     import hmac
     import json
     from nemo_fabric_adapters.common import health
+
+    if clock_resolution is not None:
+        # Windows timers can wake the nested timeouts in the same event-loop tick.
+        monkeypatch.setattr(
+            asyncio.get_running_loop(), "_clock_resolution", clock_resolution
+        )
 
     started, release = asyncio.Event(), asyncio.Event()
     runtime = MagicMock(spec=["invoke", "cancel"])
@@ -226,7 +239,7 @@ async def test_cancel_health_transport_returns_pending_before_deadline(
     runtime.cancel = AsyncMock(return_value=True)
     state = lifecycle._HostState(runtime=runtime, runtime_id="r")
     task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
-    await started.wait()
+    await wait_for_turn_start(started, task)
     server = await health.serve_health(
         "r",
         tmp_path,
@@ -266,5 +279,49 @@ async def test_cancel_health_transport_returns_pending_before_deadline(
         writer.close()
         await writer.wait_closed()
         await server.close()
+        release.set()
+        await task
+
+
+async def test_slow_readiness_preserves_confirmed_cancelled_outcome(turn_payload):
+    started, release = asyncio.Event(), asyncio.Event()
+    runtime = MagicMock(spec=["invoke", "cancel", "cancel_readiness"])
+
+    async def invoke(request, context):
+        started.set()
+        await release.wait()
+        return AgentRunResult(status=AgentRunStatus.CANCELLED, output={})
+
+    async def cancel(context):
+        release.set()
+        return True
+
+    async def readiness():
+        await asyncio.Future()
+
+    runtime.invoke = AsyncMock(side_effect=invoke)
+    runtime.cancel = AsyncMock(side_effect=cancel)
+    runtime.cancel_readiness = AsyncMock(side_effect=readiness)
+    state = lifecycle._HostState(runtime=runtime, runtime_id="r")
+    task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        report = await asyncio.wait_for(
+            lifecycle._control_invocation(
+                state,
+                "cancel",
+                dict(
+                    runtime_id="r",
+                    request_id="q",
+                    invocation_id="i",
+                    timeout_seconds=0.1,
+                ),
+            ),
+            0.2,
+        )
+        assert report["outcome"] == "cancelled"
+        assert report["session_readiness"] == "unknown"
+        assert not state.active_result or not state.active_result.cancelled()
+    finally:
         release.set()
         await task
