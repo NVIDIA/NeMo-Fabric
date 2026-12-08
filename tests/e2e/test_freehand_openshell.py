@@ -87,6 +87,8 @@ async def test_live_native_mcp_policy_context_and_teardown(tmp_path):
                 "host": "127.0.0.1",
                 "port": 8743,
                 "protocol": "rest",
+                "access": "read-write",
+                "enforcement": "enforce",
                 "allowed_ips": ["127.0.0.1"],
             }
         ],
