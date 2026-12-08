@@ -16,6 +16,12 @@ from nemo_fabric_adapters.freehand.configuration import harness_settings
         {"tool_output_max_chars": 100},
         {"request_max_retries": 0},
         {"retry_budget_s": 0.5},
+        {"retry_budget_s": None},
+        {"retry_budget_s": 100000},
+        {"stream_max_retries": 0},
+        {"stream_idle_timeout_ms": 900000},
+        {"unbounded_connection_retries": True},
+        {"unbounded_connection_retries": False},
     ],
 )
 def test_supported_settings(settings):
@@ -35,7 +41,9 @@ def test_supported_settings(settings):
         {"request_max_retries": 1.5},
         {"retry_budget_s": -1},
         {"unknown": True},
-        {"unbounded_connection_retries": True},
+        {"unbounded_connection_retries": 1},
+        {"stream_idle_timeout_ms": 0},
+        {"stream_max_retries": 101},
     ],
 )
 def test_unsupported_settings(settings):

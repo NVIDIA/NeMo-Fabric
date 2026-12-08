@@ -147,9 +147,23 @@
         "maximum": 100
       },
       "retry_budget_s": {
-        "type": "number",
+        "type": [
+          "number",
+          "null"
+        ],
+        "minimum": 0
+      },
+      "unbounded_connection_retries": {
+        "type": "boolean"
+      },
+      "stream_max_retries": {
+        "type": "integer",
         "minimum": 0,
-        "maximum": 86400
+        "maximum": 100
+      },
+      "stream_idle_timeout_ms": {
+        "type": "integer",
+        "minimum": 1
       }
     }
   },

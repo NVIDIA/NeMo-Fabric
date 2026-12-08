@@ -14,7 +14,10 @@ SETTING_BOUNDS = {
     "bash_timeout_s": (1, 86400, "integer"),
     "tool_output_max_chars": (1, 1000000, "integer"),
     "request_max_retries": (0, 100, "integer"),
-    "retry_budget_s": (0, 86400, "number"),
+    "stream_max_retries": (0, 100, "integer"),
+    "stream_idle_timeout_ms": (1, None, "integer"),
+    "retry_budget_s": (0, None, "number"),
+    "unbounded_connection_retries": (None, None, "boolean"),
 }
 
 
@@ -28,13 +31,26 @@ def harness_settings(config):
                 "Unsupported Freehand harness setting",
             )
         low, high, kind = bounds
+        if value is None and key == "retry_budget_s":
+            continue
         valid_type = (
-            type(value) is int if kind == "integer" else type(value) in (int, float)
+            type(value) is bool
+            if kind == "boolean"
+            else type(value) is int
+            if kind == "integer"
+            else type(value) in (int, float)
         )
-        if not valid_type or not math.isfinite(value) or not low <= value <= high:
+        if not valid_type or (
+            kind != "boolean"
+            and (
+                not math.isfinite(value)
+                or value < low
+                or (high is not None and value > high)
+            )
+        ):
             raise LifecycleError(
                 "freehand_invalid_harness_setting",
-                f"{key} must be a finite {kind} between {low} and {high}",
+                f"Invalid native setting: {key}",
                 metadata={"field": f"harness.settings.{key}"},
             )
     return dict(settings)

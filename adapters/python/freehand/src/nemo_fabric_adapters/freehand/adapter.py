@@ -161,7 +161,6 @@ class FreehandRuntime:
             "auth": "api_key",
             "workdir": str(workspace),
             "stream": False,
-            "unbounded_connection_retries": False,
             "shell_environment_policy": {"set": {"FREEHAND_HOME": str(home)}},
         }
         native_config.update(settings)

@@ -1028,14 +1028,28 @@
               "type": "integer"
             },
             "retry_budget_s": {
-              "maximum": 86400,
               "minimum": 0,
-              "type": "number"
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "stream_idle_timeout_ms": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "stream_max_retries": {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
             },
             "tool_output_max_chars": {
               "maximum": 1000000,
               "minimum": 1,
               "type": "integer"
+            },
+            "unbounded_connection_retries": {
+              "type": "boolean"
             }
           },
           "type": "object"
@@ -1049,7 +1063,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "4c5d1c38efbdd0326e11091459777529e8a74121522e4656390d5289c67c5c87",
+      "sha256": "8f05ee2fcd15251b4f4e18fb15b318ddfab5a22ed038a5732498e50d03956b3d",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {

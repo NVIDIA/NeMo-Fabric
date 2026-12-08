@@ -189,7 +189,7 @@ async def test_harness_settings_control_native_output(payload):
         saved = runtime._agent.out_path(1).read_text()
         assert "0" * 300 in saved
         assert "0" * 300 not in shown
-        assert runtime._agent.cfg["unbounded_connection_retries"] is False
+        assert runtime._agent.cfg["unbounded_connection_retries"] is True
     finally:
         await runtime.stop()
 

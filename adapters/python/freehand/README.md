@@ -97,9 +97,9 @@ The code-review example sets a 4,096-token limit. Chat Completions supports `tem
 
 ## Harness Settings (Phase 2.3)
 
-`harness.settings` accepts `bash_timeout_s` (1–86,400 seconds), `tool_output_max_chars` (1–1,000,000 characters), `request_max_retries` (0–100), and `retry_budget_s` (0–86,400 seconds). Omitted values preserve native defaults. Unknown settings fail before runtime state is created.
+`harness.settings` accepts `bash_timeout_s` (1–86,400 seconds), `tool_output_max_chars` (1–1,000,000 characters), `request_max_retries` (0–100), `stream_max_retries` (0–100), `stream_idle_timeout_ms` (positive milliseconds), `unbounded_connection_retries` (boolean), and `retry_budget_s` (nonnegative seconds or null). Omitted values preserve native defaults. Unknown settings fail before runtime state is created.
 
-The shell timeout is a default; a native bash call can supply its own timeout. The output setting truncates the transcript view while Freehand saves full output in temporary runtime files. The retry budget limits accumulated retry waits, not request duration. Fabric's invocation deadline remains the overall bound, and unbounded connection retries stay disabled.
+The shell timeout is a default; a native bash call can supply its own timeout. The output setting truncates the transcript view while Freehand saves full output in temporary runtime files. The retry budget limits accumulated retry waits, not request duration. Fabric's invocation deadline remains the overall bound, and native unbounded connection retries remain enabled unless explicitly disabled.
 
 ## Skills (Phase 2.4)
 
