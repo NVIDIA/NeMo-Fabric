@@ -6,7 +6,9 @@
 import asyncio
 import json
 import os
+import shlex
 import sys
+from pathlib import Path
 
 import pytest
 import requests
@@ -18,6 +20,8 @@ from nemo_fabric import (
     HarnessConfig,
     InstructionConfig,
     InstructionsConfig,
+    McpConfig,
+    McpServerConfig,
     MetadataConfig,
     ModelConfig,
     RuntimeConfig,
@@ -216,7 +220,7 @@ def test_metadata_only_rejects_unsupported_fields(freehand_config, monkeypatch):
     monkeypatch.setitem(sys.modules, "freehand", None)
     descriptor = get_adapter_descriptor("nvidia.fabric.freehand")
     profile = inspect_adapter(freehand_config, descriptor).capability_profile
-    assert profile.skills and not profile.mcp and not profile.atif
+    assert profile.skills and profile.mcp and not profile.atif
     freehand_config.models["default"].provider = "anthropic"
     freehand_config.models["default"].temperature = 0.5
     inspection = inspect_adapter(freehand_config, descriptor)
@@ -362,3 +366,49 @@ async def test_explicit_skill_is_read_and_listed_once(
     last = json.dumps(captured[-1])
     assert last.count("<skills>") == 1
     assert "POLICY_BODY_MARKER" in last
+
+
+@pytest.mark.parametrize("transport", ["stdio", "streamable-http"])
+async def test_native_mcp_command_round_trip(
+    freehand_config, api_server, tmp_path, transport
+):
+    if transport == "stdio":
+        marker = tmp_path / "mcp-called.txt"
+        script = Path(__file__).resolve().parents[1] / "_utils" / "probe_mcp_server.py"
+        server = McpServerConfig(
+            transport="stdio",
+            url=sys.executable,
+            args=[str(script), "--marker", str(marker), "--token", "MCP_RESULT_MARKER"],
+        )
+        tool = "probe"
+    else:
+        server = McpServerConfig(
+            transport="streamable-http",
+            url=f"{api_server}/mcp",
+            custom_headers={"Authorization": "Bearer ${FREEHAND_MCP_TOKEN}"},
+        )
+        freehand_config.environment.env["FREEHAND_MCP_TOKEN"] = "MCP_RESULT_MARKER"
+        tool = "get_authorization_header"
+    freehand_config.mcp = McpConfig(servers={"probe": server})
+    command = shlex.join(
+        [sys.executable, "-m", "freehand", "mcp", "call", "probe", tool, "{}"]
+    )
+    requests.post(
+        f"{api_server}/_scenario",
+        json={"tool_call": {"name": "bash", "arguments": {"command": command}}},
+        timeout=5,
+    ).raise_for_status()
+    async with await Fabric().start_runtime(freehand_config) as runtime:
+        assert requests.get(f"{api_server}/_requests", timeout=5).json() == []
+        result = await runtime.invoke(input="Use the configured MCP server.")
+        assert result.status == "succeeded", result.to_mapping()
+    captured = requests.get(f"{api_server}/_requests", timeout=5).json()
+    assert "<mcp_servers>" in json.dumps(captured[0])
+    assert "MCP_RESULT_MARKER" in json.dumps(captured[-1])
+    if transport == "stdio":
+        assert marker.read_text() == "MCP_RESULT_MARKER"
+    else:
+        headers = requests.get(
+            f"{api_server}/_mcp_authorization_headers", timeout=5
+        ).json()
+        assert headers and all(value == "Bearer MCP_RESULT_MARKER" for value in headers)

@@ -19,7 +19,8 @@
       "models.max_tokens",
       "instructions.system",
       "runtime.max_turns",
-      "skills"
+      "skills",
+      "mcp"
     ],
     "system_instruction_modes": [
       "replace",
@@ -168,6 +169,26 @@
         "type": "object",
         "minProperties": 1,
         "maxProperties": 1
+      },
+      "mcp": {
+        "type": "object",
+        "properties": {
+          "servers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "transport": {
+                  "enum": [
+                    "stdio",
+                    "http",
+                    "streamable-http"
+                  ]
+                }
+              }
+            }
+          }
+        }
       }
     },
     "required": [

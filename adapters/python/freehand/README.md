@@ -66,7 +66,7 @@ Startup initializes the native agent without inference. Each invocation uses `Ag
 | `runtime.timeout_seconds` | Fabric's total invocation deadline. Expiry aborts native work and requires a new runtime. |
 | `environment.workspace` | Existing working directory for native shell commands. |
 
-The adapter rejects MCP, tool policies, and registered workflows. It does not load the user's project instruction files or attach user lifecycle hooks. Calls use API-key authentication; interactive sign-in is outside this adapter's scope.
+The adapter rejects tool policies and registered workflows. It does not load the user's project instruction files or attach user lifecycle hooks. Calls use API-key authentication; interactive sign-in is outside this adapter's scope.
 
 ## System Instructions (Phase 2.1)
 
@@ -103,10 +103,18 @@ The shell timeout is a default; a native bash call can supply its own timeout. T
 
 `skills.paths` selects a SKILL.md file, a skill directory, or a folder of immediate skill directories. Relative paths resolve from the configuration base directory. Each skill must declare a name and description; duplicate names, missing files, and more than 32 skills fail startup. The adapter lists only these skills in the first user message using Freehand's native metadata format; the agent reads the selected file with bash as needed. Skills are instructions, not executable lifecycle hooks. Structured discovery and bundled-skill controls are not advertised.
 
+## MCP (Phase 2.5)
+
+Configure `mcp.servers` with `stdio` or `streamable-http` (`http` is an alias). Freehand reaches servers through its native `mcp tools` and `mcp call` commands from bash, rather than registering each MCP tool with the model API. Server names and command usage are listed once in the conversation. No server is contacted at startup.
+
+Stdio uses the configured executable, arguments, environment, and runtime workspace. HTTP uses the configured URL and headers. Native `${NAME}` references resolve in the command environment. Configuration is private to each runtime and deleted at stop; global Freehand settings are not imported. Stdio clients are scoped to each command, with persistent daemons disabled.
+
+Managed OAuth/service-account authentication and MCP tool filters are rejected. Use explicit environment/header references for existing credentials. Bash can run arbitrary commands, so the adapter cannot claim to enforce a per-MCP-tool restriction or a shell sandbox.
+
 ## Results and Limits
 
 Only native `done` and `replied` statuses count as success. Turn limits, refusal, context exhaustion, and native errors return failed results. Available usage is invocation-local, including on failed runs. Missing counters remain unknown; provider-reported cost is separate from Freehand's price-table estimates and only the former populates normalized cost.
 
 Retained context is bounded at 16 MiB of serialized native messages before each model request. Exceeding the bound fails the invocation and requires a new runtime. Shell output and transcript edits otherwise follow Freehand's native behavior. NeMo Fabric supplies no additional sandbox; use a dedicated workspace and the appropriate process/container boundary for shell execution.
 
-The adapter supports one active invocation per runtime. Phase 1 implements the buffered lifecycle; phase 2.1 adds system-instruction configuration, and phase 2.2 adds output-token limits. The remaining phase-2 MCP, and tool controls are planned separately. User-facing cancellation/steering, cold resume, native interfaces, OpenShell deployment qualification, Harbor qualification, Relay, and streaming are deferred. Internal timeout cleanup does not advertise the optional cancellation capability.
+The adapter supports one active invocation per runtime. Phase 1 implements the buffered lifecycle; phase 2.1 adds system-instruction configuration, and phase 2.2 adds output-token limits. The remaining phase-2 tool controls are planned separately. User-facing cancellation/steering, cold resume, native interfaces, OpenShell deployment qualification, Harbor qualification, Relay, and streaming are deferred. Internal timeout cleanup does not advertise the optional cancellation capability.

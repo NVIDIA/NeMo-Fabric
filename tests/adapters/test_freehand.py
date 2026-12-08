@@ -121,6 +121,7 @@ def test_descriptor_claims_lifecycle_and_system_instructions():
         "instructions.system",
         "runtime.max_turns",
         "skills",
+        "mcp",
     ]
     assert descriptor["config"]["system_instruction_modes"] == ["replace", "append"]
     assert descriptor["capabilities"] == dict.fromkeys(
@@ -189,6 +190,38 @@ async def test_harness_settings_control_native_output(payload):
         assert runtime._agent.cfg["unbounded_connection_retries"] is False
     finally:
         await runtime.stop()
+
+
+async def test_mcp_configuration_is_private_and_removed_at_stop(payload, tmp_path):
+    ambient = tmp_path / "ambient-home"
+    ambient.mkdir()
+    (ambient / "config.json").write_text(
+        '{"mcp_servers": {"ambient": {"command": "false"}}}'
+    )
+    os.environ["FREEHAND_HOME"] = str(ambient)
+    payload["config"].mcp = contract.AgentMcpConfig(
+        servers={
+            "selected": contract.AgentMcpServerConfig(
+                transport="stdio", url=sys.executable
+            )
+        }
+    )
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        home = Path(
+            runtime._agent.cfg["shell_environment_policy"]["set"]["FREEHAND_HOME"]
+        )
+        assert home != ambient
+        assert set(json.loads((home / "config.json").read_text())["mcp_servers"]) == {
+            "selected"
+        }
+        assert os.environ["FREEHAND_HOME"] == str(ambient)
+        assert "ambient" not in runtime._pending_context
+    finally:
+        await runtime.stop()
+    assert not home.exists()
+    assert (ambient / "config.json").exists()
 
 
 @pytest.mark.parametrize("mode", [None, "replace", "append"])

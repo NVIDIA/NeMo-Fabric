@@ -10,6 +10,8 @@ import json
 import math
 import os
 import shutil
+import shlex
+import sys
 from contextlib import suppress
 from importlib.resources import files
 from pathlib import Path
@@ -22,6 +24,7 @@ from nemo_fabric_adapters.common import lifecycle
 from nemo_fabric_adapters.common.utils import normalize_user_input
 from nemo_fabric_adapters.freehand.configuration import harness_settings
 from nemo_fabric_adapters.freehand.skills import skill_context
+from nemo_fabric_adapters.freehand.mcp import native_servers
 
 
 PROVENANCE_PACKAGES = (
@@ -101,7 +104,6 @@ class FreehandRuntime:
             or (config.harness and config.harness.extensions)
             or (config.instructions and config.instructions.extensions)
             or (instruction and instruction.extensions)
-            or config.mcp
             or config.tools
             or config.workflow
             or (config.runtime and config.runtime.extensions)
@@ -131,6 +133,7 @@ class FreehandRuntime:
                 "Install nemo-fabric-adapters-freehand[harness] to run Freehand",
             ) from None
 
+        servers = native_servers(config, workspace)
         self._pending_context = skill_context(
             config, payload.get("base_dir") or Path.cwd()
         )
@@ -140,6 +143,16 @@ class FreehandRuntime:
         self._directory = TemporaryDirectory(prefix="fabric-freehand-")
         root = Path(self._directory.name) / "session"
         root.mkdir(mode=0o700)
+        home = root.parent / "home"
+        home.mkdir(mode=0o700)
+        (home / "config.json").write_text(
+            json.dumps({"mcp_servers": servers}), encoding="utf-8"
+        )
+        if servers:
+            from freehand.mcp import note
+
+            command = shlex.join([sys.executable, "-m", "freehand", "mcp"])
+            self._pending_context += "\n" + note(list(servers), command)
         native_config = {
             "provider": model.provider,
             "model": model.model,
@@ -149,6 +162,7 @@ class FreehandRuntime:
             "workdir": str(workspace),
             "stream": False,
             "unbounded_connection_retries": False,
+            "shell_environment_policy": {"set": {"FREEHAND_HOME": str(home)}},
         }
         native_config.update(settings)
         if config.runtime and config.runtime.max_turns is not None:

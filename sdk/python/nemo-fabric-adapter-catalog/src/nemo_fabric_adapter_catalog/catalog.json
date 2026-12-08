@@ -823,7 +823,8 @@
             "models.max_tokens",
             "instructions.system",
             "runtime.max_turns",
-            "skills"
+            "skills",
+            "mcp"
           ],
           "system_instruction_modes": [
             "replace",
@@ -833,6 +834,26 @@
         "config_schema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "properties": {
+            "mcp": {
+              "properties": {
+                "servers": {
+                  "additionalProperties": {
+                    "properties": {
+                      "transport": {
+                        "enum": [
+                          "stdio",
+                          "http",
+                          "streamable-http"
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
             "models": {
               "maxProperties": 1,
               "minProperties": 1,
@@ -1006,7 +1027,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "327f4413a36ce4a97c85e421ca7a7903841c4030fd19729391b684981468eb94",
+      "sha256": "87f1e786fb5d61158b1f82eac4490cf5467e91a4982d1de6776f3d81806b195d",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {
