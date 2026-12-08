@@ -13,7 +13,7 @@ from nemo_fabric_adapters.common.lifecycle import LifecycleError
 
 SETTING_BOUNDS = {
     "bash_timeout_s": (1, 86400, "integer"),
-    "tool_output_max_chars": (1, 1000000, "integer"),
+    "tool_output_max_chars": (1, None, "integer"),
     "request_max_retries": (0, 100, "integer"),
     "stream_max_retries": (0, 100, "integer"),
     "stream_idle_timeout_ms": (1, None, "integer"),

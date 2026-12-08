@@ -1312,7 +1312,6 @@
               "type": "integer"
             },
             "tool_output_max_chars": {
-              "maximum": 1000000,
               "minimum": 1,
               "type": "integer"
             },
@@ -1331,7 +1330,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "5743888fc421811f28589b017b77c32620aade58cb0016518c70bfb2b946d047",
+      "sha256": "3084dfea49b955e3231a1e643ce49f4d0d72cb88fe53a29cb549088fd3d71f91",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {

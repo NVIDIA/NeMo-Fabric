@@ -56,6 +56,7 @@ def test_model_setting_rejections_match_descriptor(provider, settings):
         {},
         {"bash_timeout_s": 1},
         {"tool_output_max_chars": 100},
+        {"tool_output_max_chars": 1000001},
         {"request_max_retries": 0},
         {"retry_budget_s": 0.5},
         {"retry_budget_s": None},
@@ -78,7 +79,7 @@ def test_supported_settings(settings):
     [
         {"bash_timeout_s": 0},
         {"bash_timeout_s": True},
-        {"tool_output_max_chars": 1000001},
+        {"tool_output_max_chars": 0},
         {"request_max_retries": 101},
         {"request_max_retries": 1.5},
         {"retry_budget_s": -1},
