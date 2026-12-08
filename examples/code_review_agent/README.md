@@ -486,7 +486,7 @@ for every harness, on the host or inside OpenShell. Increase the per-file and
 aggregate artifact byte budgets together when returning large screenshots.
 Check `result.status` and `result.error` before consuming output or artifact paths.
 
-## Freehand Phase-1 Variant
+## Freehand Variant
 
 Install `nemo-fabric[freehand]`, export `NVIDIA_API_KEY`, and run the buffered variant from the repository root:
 
@@ -494,4 +494,4 @@ Install `nemo-fabric[freehand]`, export `NVIDIA_API_KEY`, and run the buffered v
 python -m examples.code_review_agent --variant freehand
 ```
 
-This variant uses Freehand's native prompt with the shared review request. It does not enable skills, MCP, native interfaces, Relay, or streaming. Refer to the [Freehand adapter guide](../../adapters/python/freehand/README.md) for lifecycle limits.
+This variant appends review instructions, loads the explicit code-review skill, allows native bash, and sets temperature, top-p, output-token and retry limits. Use `--model`, `--base-url`, and `--api-key-env` for a self-hosted endpoint. MCP can be composed through the Python configuration; native interfaces, Relay, and streaming remain deferred. Refer to the [Freehand adapter guide](../../adapters/python/freehand/README.md) for lifecycle limits.

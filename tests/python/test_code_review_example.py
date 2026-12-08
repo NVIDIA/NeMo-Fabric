@@ -312,7 +312,7 @@ def test_variants_plan_from_complete_configs():
         assert plan.base_dir == BASE_DIR
         assert plan.agent_name == "code-review-agent"
         assert plan.adapter.adapter_id == config.harness.adapter_id
-        if config.harness.adapter_id in {"nvidia.fabric.pi", "nvidia.fabric.freehand"}:
+        if config.harness.adapter_id == "nvidia.fabric.pi":
             continue
         github_plan = client.plan(with_github_mcp(config), base_dir=BASE_DIR)
         assert "github" in github_plan["capability_plan"]["native"]["mcp_servers"]

@@ -220,3 +220,18 @@ After the runs, remove the generated build-context copy:
 ```bash
 rm -rf "$TASK_DIR/environment/vendor"
 ```
+
+## Freehand
+
+The dedicated Freehand profile uses noneditable wheels and the existing calculator task and verifier. Build wheels from the committed checkout with `just wheels`, install those same wheels plus Harbor 0.24 in a separate host environment, and select a container-reachable Chat Completions endpoint:
+
+```bash
+export FABRIC_WHEELS_DIR="$PWD/dist"
+export FREEHAND_BASE_URL="http://your-model-host:8000/v1"
+export FREEHAND_MODEL="your-served-model-id"
+export MODEL_API_KEY="unused"  # Only for an explicitly unauthenticated endpoint.
+export HARBOR_BIN="/path/to/isolated/host/bin/harbor"
+bash examples/harbor/calculator/freehand/run.sh
+```
+
+The runner stages its own task copy under `.tmp`, builds the [Freehand task image](./freehand/Dockerfile), and runs one attempt with bounded native settings and explicit bash access. It does not replace the existing vendor tree. The model configuration includes temperature, top-p, and a 4,096-token output limit per request. Source commit, image identity, job logs, normalized result, and verifier reward remain in the run directory. A successful smoke proves the Freehand round trip; it does not qualify other harnesses or the SWE-Bench dataset.
