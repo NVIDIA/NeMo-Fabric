@@ -115,6 +115,7 @@ Omit both settings to run the embedded SDK session. A present `interfaces.termin
 | Results | Normalized `RunResult` | Native terminal output; no normalized invocation result |
 | Relay evidence | ATOF for each invocation, `invoke_stream()` records, and an ATIF trajectory written when the session closes | Each terminal TUI is its own Relay session with its own trajectory |
 | Usage | Per-invocation token usage from Pi's session ledger | Not collected |
+| Conversations | Ordered invocations share one conversation; with `runtime.keep_state`, a saved `SessionRef` resumes it in a new runtime | Each launch starts a new conversation; `--continue`, `--resume`, or `/resume` opens a saved one, without a `SessionRef` |
 | Session artifacts | SDK invocation artifact collection | Collection of terminal TUI conversations is planned |
 
 ## Shared Configuration
@@ -403,7 +404,9 @@ With `runtime.keep_state`, the Pi directory is the agent's state folder,
 `<artifact root>/.fabric/state/nvidia.fabric.pi/<agent name>`, so runtimes of
 the agent share `pi-agent`, `pi-sessions`, and `interfaces`. Conversations
 survive a new runtime, whichever path wrote them. An SDK runtime starts a new
-conversation, and so does each terminal TUI launch. A terminal TUI can open an
+conversation unless it is given a saved `session_ref`; refer to
+[Resume a Saved SDK Conversation](./pi-sdk.mdx#resume-a-saved-sdk-conversation).
+Each terminal TUI launch starts a new conversation. A terminal TUI can open an
 earlier conversation, including one an SDK runtime of the agent wrote, with
 `--resume`, `/resume`, or `--session <path|id>`.
 

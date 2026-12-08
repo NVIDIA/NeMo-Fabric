@@ -359,10 +359,11 @@ directories, as the Hermes adapter uses the state folder as its Hermes home:
 
 - **Conversations are kept, in one session store.** Conversations in
   `pi-sessions` survive a new runtime of the agent, whether an SDK runtime or a
-  terminal TUI wrote them. An SDK runtime starts a new conversation, and so does
-  each terminal TUI launch. A terminal TUI can open an earlier conversation,
-  including one an SDK runtime of the agent wrote, explicitly with `--resume`,
-  `/resume`, or `--session <path|id>`.
+  terminal TUI wrote them. An SDK runtime starts a new conversation unless it
+  is given a saved `session_ref` (see [Cold Resume](#cold-resume)), and each
+  terminal TUI launch starts a new one. A terminal TUI can open an earlier
+  conversation, including one an SDK runtime of the agent wrote, explicitly
+  with `--resume`, `/resume`, or `--session <path|id>`.
 - **`--continue` opens the most recent conversation in `pi-sessions`.** That
   can be the conversation another terminal TUI is still writing. Pi doesn't lock conversation files, so two writers on one
   conversation interleave their entries. To choose a conversation, use

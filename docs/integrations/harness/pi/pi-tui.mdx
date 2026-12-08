@@ -66,6 +66,8 @@ The launcher passes Pi's own arguments through. Its flags reproduce the SDK sess
 
 Each launch starts a new conversation. Pass `--continue`, `--session <path|id>`, or `--resume`, or use `/resume`, to open a saved one. `--continue` opens the most recent conversation in `pi-sessions`, which can be one another terminal TUI is still writing. Pi doesn't lock conversation files, so two writers on one conversation interleave their entries; use `--resume` or `/resume` to pick a conversation. With [`runtime.keep_state`](./pi.mdx#keep-state-across-runtimes), conversations from earlier runtimes of the agent, including SDK runtimes, are listed too.
 
+A terminal TUI runtime returns no `Runtime.session_ref`, and starting one with a `session_ref` fails with `session_resume_unsupported`. `SessionRef` resume is for the SDK session; refer to [Resume a Saved SDK Conversation](./pi-sdk.mdx#resume-a-saved-sdk-conversation).
+
 Quitting a terminal TUI ends only that `pi` process; the runtime and any other terminal TUIs keep running, and the conversation stays in `pi-sessions`.
 
 ### Credentials
