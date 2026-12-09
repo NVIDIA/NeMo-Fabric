@@ -2464,10 +2464,10 @@ class OpenClawRuntime:
                         self._record_gateway_exit(returncode)
                     return
                 try:
-                    response = await asyncio.wait_for(
-                        client.get(f"http://127.0.0.1:{port}/startupz"),
-                        timeout=HEALTH_CHECK_TIMEOUT_SECONDS,
-                    )
+                    # Keep shutdown cancellation on the monitor task. Python
+                    # 3.11 wait_for can lose cancellation as a reply completes.
+                    async with asyncio.timeout(HEALTH_CHECK_TIMEOUT_SECONDS):
+                        response = await client.get(f"http://127.0.0.1:{port}/startupz")
                     healthy = response.status_code == 200
                 except (httpx.RequestError, TimeoutError):
                     healthy = False
