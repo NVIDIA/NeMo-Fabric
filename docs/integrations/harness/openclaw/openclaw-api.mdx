@@ -63,8 +63,8 @@ Each SDK runtime uses its runtime ID as the `user` value. Choose a different val
 
 The Gateway uses the model endpoint and credentials generated from `FabricConfig`. It also supplies the configured system instructions, workspace, tools, MCP servers, skills, and supported generation defaults. Your HTTP client does not need to copy the system instructions into each request.
 
-Responses come directly from OpenClaw in its native HTTP format. If you request streaming, the stream also uses OpenClaw's native format. These calls do not produce SDK `RunResult` objects or NeMo Relay streams.
+Responses come directly from OpenClaw in its native HTTP format. If you request streaming, the stream also uses OpenClaw's native format. These calls do not produce SDK `RunResult` objects or NeMo Relay streams. With [NeMo Relay telemetry](./openclaw.mdx#nemo-relay-telemetry) enabled, the Gateway's Relay plugin records these turns too, because it observes every client of the Gateway.
 
 ## Testing and Boundaries
 
-Follow the [HTTP manual test](../../../../examples/interfaces/openclaw/README.md#2-http-api). Direct requests do not increment SDK invocation accounting. There is no ATIF/ATOF export in this iteration. Fabric runtime shutdown revokes discovery and stops the owned Gateway; a client cannot retain the runtime merely by staying connected.
+Follow the [HTTP manual test](../../../../examples/interfaces/openclaw/README.md#2-http-api). Direct requests do not increment SDK invocation accounting. Fabric runtime shutdown revokes discovery and stops the owned Gateway; a client cannot retain the runtime merely by staying connected.
