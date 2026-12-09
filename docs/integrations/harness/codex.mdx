@@ -226,7 +226,7 @@ in Relay artifacts.
 
 NeMo Fabric wraps Codex `PreToolUse` checks so Relay launch errors, timeouts, and nonzero exits return exit code 2 with a blocking reason. This includes the exit code 1 used by Relay 0.9.x and 0.10.0. The wrapper allows 35 seconds for Relay, within the harness timeout of 45 seconds. Codex 0.154.0 can still continue if the wrapper itself fails to start or reaches the harness timeout.
 
-NeMo Fabric supports the external NeMo Relay CLI in the `>=0.9,<0.12` range.
+NeMo Fabric supports the external NeMo Relay CLI in the `>=1.0,<1.1` range.
 NeMo Fabric's `relay` extra installs only the Relay Python library and does not
 install the CLI. NeMo Fabric owns sidecar supervision and runtime-scoped SDK
 configuration. Relay owns gateway transport behavior,

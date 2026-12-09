@@ -22,7 +22,8 @@ NVIDIA NeMo Fabric 0.7 uses these Relay versions:
 
 | Integration | Relay version | Installation |
 | --- | --- | --- |
-| Claude, Codex, Pi | `>=0.9,<0.12` | CLI and matching Pi extension where required |
+| Claude, Codex | `>=1.0,<1.1` | CLI |
+| Pi | `>=0.9,<0.12` | CLI and matching Pi extension |
 | Deep Agents, mini-SWE-agent, NOOA, NOOA Bench | `>=0.11,<0.12` | Python package |
 | Hermes Agent | `>=0.10,<0.12` | Python package in a separate Hermes environment |
 | Remote Agent | Service-owned | Match the remote service's supported Relay version |
@@ -102,20 +103,27 @@ removed `RelayOtlpConfig` model with `RelayOpenTelemetryConfig` and one or more
 
 Claude and Codex harness extras install their compatible CLI binary without
 the Relay Python package. Pi requires a separate CLI installation alongside
-the npm adapter. Install the `>=0.9,<0.12` range:
+the npm adapter. Claude and Codex require the `>=1.0,<1.1` range:
+
+```bash
+pip install "nemo-relay-cli-bin>=1.0,<1.1"
+```
+
+Pi still requires the `>=0.9,<0.12` range, so install its CLI in a separate
+environment when one application runs Pi alongside Claude or Codex:
 
 ```bash
 pip install "nemo-relay-cli-bin>=0.9,<0.12"
 ```
 
-If `cargo-binstall` is available, install the pinned CLI with Cargo:
+If `cargo-binstall` is available, install the Claude and Codex CLI with Cargo:
 
 ```bash
-cargo binstall nemo-relay-cli --version 0.11.0
+cargo binstall nemo-relay-cli --version 1.0.0
 ```
 
 After installation, run `nemo-relay --version` and confirm the version is in
-the `>=0.9,<0.12` range. When Relay is enabled with
+the range for your adapter. When Relay is enabled with
 `FabricConfig.enable_relay(...)`, the Claude, Codex, and Pi adapters start and
 supervise the CLI gateway automatically.
 

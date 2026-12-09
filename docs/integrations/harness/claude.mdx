@@ -183,7 +183,7 @@ to Relay configuration or artifacts.
 
 Claude `PreToolUse` hooks set `onFailure: "block"` to block tool calls when the Relay hook fails to start, crashes, or times out. This requires Claude Code 2.1.295 or later. The pinned `claude-agent-sdk==0.2.166` bundles Claude Code 2.1.299.
 
-NeMo Fabric supports the external NeMo Relay CLI in the `>=0.9,<0.12` range.
+NeMo Fabric supports the external NeMo Relay CLI in the `>=1.0,<1.1` range.
 NeMo Fabric's `relay` extra installs only the Relay Python library and does not
 install the CLI. NeMo Fabric owns sidecar supervision, Claude configuration,
 and upstream selection. Relay owns the gateway transport and semantic
