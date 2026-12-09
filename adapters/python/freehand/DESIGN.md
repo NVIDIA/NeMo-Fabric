@@ -7,15 +7,19 @@ SPDX-License-Identifier: Apache-2.0
 
 NVIDIA NeMo Fabric 0.8 adds Freehand as an experimental coding harness. Phase 1 provides the buffered lifecycle. Phase 2 adds explicit configuration for instructions, models, harness behavior, skills, MCP, and native tool access. Phase 3 runs the same adapter inside OpenShell through the command bridge. Phase 4 adds packaged Harbor profiles and qualification. The adapter targets `freehand-ai==0.1.2` on Linux or macOS with bash; the OpenShell launcher currently requires Linux. These implementation notes will receive a separate design review after qualification.
 
-## Upstream Baseline and Fabric Policy
+## Upstream Baseline and NeMo Fabric Policy
 
-Fabric packages install the adapter without a FreeHand dependency. Users supply a separately installed harness; startup checks compatibility before creating session state. Only version 0.1.2 is currently qualified. Example OpenShell and Harbor image builds install that release explicitly; their harness installation is separate from Fabric wheel metadata.
+NeMo Fabric packages install the adapter without a FreeHand dependency. Users supply a separately installed harness; startup checks compatibility before creating session state. Only version 0.1.2 is currently qualified. Example OpenShell and Harbor image builds install that release explicitly; their harness installation is separate from NeMo Fabric wheel metadata.
 
 The baseline is Freehand's [v0.1.2 configuration guide](https://github.com/microsoft/FreeHand/blob/v0.1.2/docs/config.md) and [usage guide](https://github.com/microsoft/FreeHand/blob/v0.1.2/docs/usage.md), checked against the installed release source. Current `main` also documents newer behavior, including ACP, which this pin does not imply.
 
-Fabric embeds the pinned native agent to retain a warm conversation. It bypasses the interactive/headless CLI frontends and supplies explicit configuration instead of importing user trust decisions, saved sign-ins, project instructions, or hooks. These are adapter policy choices, rather than missing Freehand capabilities.
+NeMo Fabric embeds the pinned native agent to retain a warm conversation. It bypasses the interactive/headless CLI frontends and supplies explicit configuration instead of importing user trust decisions, saved sign-ins, project instructions, or hooks. These are adapter policy choices, rather than missing Freehand capabilities.
 
-The configuration below is a selected Fabric surface. Native model, context, retry and environment controls are mapped explicitly. Frontend account profiles, ambient project discovery and hooks are not imported; other unmapped controls retain their native defaults.
+The configuration below is a selected NeMo Fabric surface. Native model, context, retry and environment controls are mapped explicitly. Frontend account profiles, ambient project discovery and hooks are not imported; other unmapped controls retain their native defaults.
+
+### Native HTTP Credential Boundary
+
+Model requests and command-based MCP use FreeHand 0.1.2's native HTTP clients. The adapter does not add a transport proxy. Operators must trust the configured endpoints and their redirects: native urllib-based model and MCP clients can forward credential headers across origins, and HTTP sends them without TLS. Environment network policy can restrict destinations but does not replace redirect-safe credential handling. Fixing credential forwarding belongs in the native clients and remains an upstream dependency before broader credentialed-endpoint qualification. The retained live qualification used an explicitly unauthenticated model endpoint and sandbox-local MCP fixtures.
 
 ## Phase 1: Start, Invoke, Stop
 
@@ -23,7 +27,7 @@ The configuration below is a selected Fabric surface. Native model, context, ret
 - **Invoke** submits a request to the retained native agent and returns a buffered result. Later invocations in the same runtime retain conversation history.
 - **Stop** closes the agent and removes temporary configuration, transcripts, and call traces. It preserves the workspace.
 
-Each runtime permits one active invocation. Fabric owns the invocation deadline; expiry aborts native work and requires a new runtime. Freehand owns its editable transcript without an additional adapter history cap; native model context limits still apply. Set `harness.settings.capture_native_artifacts=true` and configure an artifact root to retain a separate native transcript, journal and available lossless call-trace files for each invocation before temporary session cleanup. Capture is disabled by default so optional diagnostic files do not consume artifact-transfer budgets during ordinary execution. Configuration and credential stores are excluded. Native evidence can contain task data; artifact-transfer budgets remain separate from native context management. Usage is reported per invocation, including available usage on failed runs. Missing counters and unreported costs remain unknown.
+Each runtime permits one active invocation. NeMo Fabric owns the invocation deadline; expiry aborts native work and requires a new runtime. Freehand owns its editable transcript without an additional adapter history cap; native model context limits still apply. Set `harness.settings.capture_native_artifacts=true` and configure an artifact root to retain a separate native transcript, journal and available lossless call-trace files for each invocation before temporary session cleanup. Capture is disabled by default so optional diagnostic files do not consume artifact-transfer budgets during ordinary execution. Configuration and credential stores are excluded. Capture failures are reported in the result’s `native_artifact_errors` extension without discarding the model result. Native evidence can contain task data; artifact-transfer budgets remain separate from native context management. Usage is reported per invocation, including available usage on failed runs. Missing counters and unreported costs remain unknown.
 
 ## Phase 2: Configuration
 
@@ -39,13 +43,13 @@ Exactly one model is required. `provider` selects `openai-responses`, `openai-ch
 
 `max_tokens` limits output per model request, including requests after tool execution. It is not a total invocation budget. Omission preserves native defaults. Chat Completions also accepts `temperature` from 0 to 2 and `top_p` from 0 to 1. Sampling overrides for Responses and Anthropic are rejected because pinned Freehand has no equivalent native mapping. Endpoint-specific model restrictions remain subject to provider validation.
 
-`models.<name>.settings.reasoning_effort` passes a nonempty effort name through Freehand's native protocol mapping. Omission preserves the native default; the selected service validates model support without adapter downgrading. `settings.service_tier` selects a Responses processing tier; null or omission leaves it unspecified. Tier names pass through unchanged, with no fallback if the service rejects them. `settings.context_window` supplies positive token-count metadata to the native status meter and optional compaction; it does not enable compaction or impose an adapter history limit. `settings.stream` controls native model API streaming (enabled by default), while Fabric results remain buffered. Chat-only `settings.request_extra` forwards provider-specific JSON parameters. It cannot replace the model, conversation, tools or transport, or contradict explicitly configured normalized controls.
+`models.<name>.settings.reasoning_effort` passes a nonempty effort name through Freehand's native protocol mapping. Omission preserves the native default; the selected service validates model support without adapter downgrading. `settings.service_tier` selects a Responses processing tier; null or omission leaves it unspecified. Tier names pass through unchanged, with no fallback if the service rejects them. `settings.context_window` supplies positive token-count metadata to the native status meter and optional compaction; it does not enable compaction or impose an adapter history limit. `settings.stream` controls native model API streaming (enabled by default), while NeMo Fabric results remain buffered. Chat-only `settings.request_extra` forwards provider-specific JSON parameters. It cannot replace the model, conversation, tools or transport, or contradict explicitly configured normalized controls.
 
 ### 2.3 Harness Settings
 
 `harness.settings` exposes native command/output defaults and retry controls: `bash_timeout_s`, `tool_output_max_chars`, `request_max_retries`, `stream_max_retries`, `stream_idle_timeout_ms`, `unbounded_connection_retries`, and `retry_budget_s`. Omission preserves native defaults; unknown settings fail startup. `shell_environment_policy` supports native inheritance, include/exclude patterns and explicit string assignments. The adapter preserves its private Freehand home; session path variables cannot be reassigned. This optional filter is not a sandbox. `compaction` exposes native opt-in summarization and token budgets, including per-model budget overrides. It is disabled by default; summary requests contribute to invocation usage.
 
-The shell timeout is a default that a tool call can override. The output setting truncates the transcript view while native temporary files retain full output. The retry budget caps retry waits, not request duration. Fabric's deadline remains the overall time bound, and native unbounded connection retries remain enabled unless explicitly disabled.
+The shell timeout is a default that a tool call can override. The output setting truncates the transcript view while native temporary files retain full output. The retry budget caps retry waits, not request duration. NeMo Fabric's deadline remains the overall time bound, and native unbounded connection retries remain enabled unless explicitly disabled.
 
 ### 2.4 Skills
 
@@ -55,7 +59,7 @@ The adapter lists selected skills in the first user message. Freehand reads thei
 
 ### 2.5 MCP
 
-`mcp.servers` supports stdio and streamable HTTP. Freehand discovers and calls MCP tools through native commands executed by bash. Server names and command usage appear in the conversation; individual MCP tools are not registered directly with the model API. Fabric supplies the initial server configuration at runtime startup. Connections and tool discovery happen on demand; startup does not contact servers. Native commands can change the private server configuration within the environment policy; Fabric does not expose a live configuration-update API.
+`mcp.servers` supports stdio and streamable HTTP. Freehand discovers and calls MCP tools through native commands executed by bash. Server names and command usage appear in the conversation; individual MCP tools are not registered directly with the model API. NeMo Fabric supplies the initial server configuration at runtime startup. Connections and tool discovery happen on demand; startup does not contact servers. Native commands can change the private server configuration within the environment policy; NeMo Fabric does not expose a live configuration-update API.
 
 Stdio receives the configured command, arguments, environment, and workspace. HTTP receives the URL and headers. Native environment references support existing credentials. Each runtime owns its MCP configuration; the supplied stdio configuration uses clients scoped to commands, without an adapter-managed persistent daemon.
 
@@ -85,7 +89,7 @@ The descriptor advertises the implemented configuration surface:
 }
 ```
 
-Schemas validate the single-model requirement, provider-specific fields, native setting types, and native tool names. Unsupported combinations fail explicitly. Service mode, cancellation, updates, cold resume, and Fabric event streaming remain unadvertised. The [complete descriptor](./freehand.fabric-adapter.json) is the source of truth.
+Schemas validate the single-model requirement, provider-specific fields, native setting types, and native tool names. Unsupported combinations fail explicitly. Service mode, cancellation, updates, cold resume, and NeMo Fabric event streaming remain unadvertised. The [complete descriptor](./freehand.fabric-adapter.json) is the source of truth.
 
 ## Validation
 
@@ -97,18 +101,18 @@ Refer to the [adapter guide](./README.md), [code-review example](../../../exampl
 
 The host SDK prepares or attaches to an OpenShell environment and sends start, invoke and stop through `fabric-agent-ctl`. Freehand, bash, MCP clients and the editable transcript stay inside that environment. The task image contains the pinned harness and adapter; skills and MCP paths refer to task-visible files. Environment policy controls filesystem and network access while native task execution stays unchanged.
 
-Fabric-owned release deletes the sandbox; caller-owned release detaches. The buffered host bridge reports `runtime_busy` if stop races an active invocation. Stop can retry after the invocation finishes; explicit total deadlines remain supported. User-directed interruption stays in the later cancellation phase.
+NeMo Fabric-owned release deletes the sandbox; caller-owned release detaches. The buffered host bridge reports `runtime_busy` if stop races an active invocation. Stop can retry after the invocation finishes; explicit total deadlines remain supported. User-directed interruption stays in the later cancellation phase.
 
 ## Phase 4: Harbor Testing
 
 The packaged calculator and SWE-Bench profiles exercise Harbor's task environment with the same adapter. The standard qualification gate selects Freehand through the SDK bridge, preserves the catalog denominator and checks installation identity, result transport, usage and verifier evidence. Native execution artifacts survive runtime cleanup. Harbor qualification and OpenShell qualification cover separate environment paths; the agent and verifier must share Harbor's task workspace.
 
-Harbor owns the canonical `FabricAgent`; the copy in Fabric stages integration changes. Current FreeHand qualification uses that staged copy. The narrow allowance for nonsecret `models.<name>.settings.auth` values must be upstreamed to Harbor, and Harbor's `fabric` extra must admit qualified Fabric 0.8 packages. Canonical Harbor qualification remains pending; the staged results do not establish its compatibility.
+Harbor owns the canonical `FabricAgent`; the copy in NeMo Fabric stages integration changes. Current FreeHand qualification uses that staged copy. The narrow allowance for nonsecret `models.<name>.settings.auth` values must be upstreamed to Harbor, and Harbor's `fabric` extra must admit qualified NeMo Fabric 0.8 packages. Canonical Harbor qualification remains pending; the staged results do not establish its compatibility.
 
 ## Later Phases
 
 - **Phase 5:** Relay trajectories, including ATOF and ATIF.
-- **Phase 6:** Fabric event streaming through Relay.
+- **Phase 6:** NeMo Fabric event streaming through Relay.
 - **Phase 7:** cancellation and steering.
 - **Phase 8:** cold resume of persisted native sessions.
 - **Phase 9:** native terminal and browser interfaces.

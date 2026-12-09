@@ -42,7 +42,14 @@ def native_servers(config, workspace):
                 "cwd": str(workspace),
             }
         elif server.transport in {"http", "streamable-http"}:
-            url = urlsplit(server.url)
+            try:
+                url = urlsplit(server.url)
+                url.port
+            except ValueError:
+                raise LifecycleError(
+                    "freehand_invalid_mcp",
+                    "HTTP MCP requires a valid HTTP(S) URL and port",
+                ) from None
             if (
                 url.scheme not in {"http", "https"}
                 or not url.hostname

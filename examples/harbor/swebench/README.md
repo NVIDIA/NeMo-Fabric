@@ -525,11 +525,13 @@ respects model and Docker resource limits.
 
 ## Freehand
 
-The Freehand profile uses the same Django task and verifier with a separate Python 3.12 Fabric environment and `freehand-ai==0.1.2`. Benchmark commands retain the testbed Python on `PATH`. Build portable Fabric wheels from the committed revision first; complete the shared Harbor host setup, using the same noneditable wheel set on the host and task.
+The Freehand profile uses the same Django task and verifier with a separate Python 3.12 NeMo Fabric environment and `freehand-ai==0.1.2`. Benchmark commands retain the testbed Python on `PATH`. Build portable NeMo Fabric wheels from the committed revision first; complete the shared Harbor host setup, using the same noneditable wheel set on the host and task.
 
 ```bash
 export FABRIC_WHEELS_DIR="$PWD/dist"
-export FREEHAND_SWEBENCH_RUN_ROOT="$(mktemp -d "$PWD/.tmp/freehand-swebench.XXXXXX")"
+mkdir -p "$PWD/.tmp"
+FREEHAND_SWEBENCH_RUN_ROOT="$(mktemp -d "$PWD/.tmp/freehand-swebench.XXXXXX")"
+export FREEHAND_SWEBENCH_RUN_ROOT
 # Set HARBOR_BIN to the isolated host environment's Harbor executable if needed.
 bash examples/harbor/swebench/prepare_freehand_swebench.sh
 export TMPDIR="$FREEHAND_SWEBENCH_RUN_ROOT/tmp"
@@ -557,4 +559,4 @@ PY
 
 This example explicitly selects an unauthenticated endpoint. For an authenticated service, use `settings.auth="api_key"`, add `api_key_env="MODEL_API_KEY"`, and pass `--ae 'MODEL_API_KEY=${MODEL_API_KEY}'` using an existing credential source. Freehand's command durations and retry behavior retain their native defaults; the invocation has an explicit total deadline.
 
-Inspect the trial's Fabric result, native artifacts, exception information and verifier output separately. A completed integration with reward zero records an unsuccessful solution, while a missing verifier or failed invocation leaves qualification incomplete. One task does not qualify the SWE-Bench dataset. Harbor owns this task environment; this profile does not exercise OpenShell.
+Inspect the trial's NeMo Fabric result, native artifacts, exception information and verifier output separately. A completed integration with reward zero records an unsuccessful solution, while a missing verifier or failed invocation leaves qualification incomplete. One task does not qualify the SWE-Bench dataset. Harbor owns this task environment; this profile does not exercise OpenShell.

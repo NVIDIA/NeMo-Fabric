@@ -24,7 +24,7 @@ SETTING_BOUNDS = {
 
 
 def model_settings(model):
-    settings = model.settings or {}
+    settings = dict(model.settings or {})
     if model.extensions or set(settings) - {
         "auth",
         "reasoning_effort",
@@ -67,11 +67,18 @@ def model_settings(model):
             "service_tier requires Responses and a nonempty string or null",
         )
     window = settings.get("context_window")
-    if window is not None and (type(window) is not int or window < 1):
+    if window is not None and (
+        type(window) not in (int, float)
+        or not math.isfinite(window)
+        or window != int(window)
+        or window < 1
+    ):
         raise LifecycleError(
             "freehand_invalid_model_setting",
             "context_window must be a positive integer or null",
         )
+    if window is not None:
+        settings["context_window"] = int(window)
     if "stream" in settings and type(settings["stream"]) is not bool:
         raise LifecycleError(
             "freehand_invalid_model_setting", "stream must be a boolean"
@@ -88,6 +95,8 @@ def model_settings(model):
         reserved = {"model", "messages", "tools", "stream"}
         if model.max_tokens is not None:
             reserved.update(("max_tokens", "max_completion_tokens"))
+        if settings.get("reasoning_effort") is not None:
+            reserved.update(("reasoning", "thinking", "enable_thinking"))
         reserved.update(
             key
             for key, value in {
@@ -113,7 +122,7 @@ def model_settings(model):
 
 
 def harness_settings(config):
-    settings = config.harness.settings if config.harness else {}
+    settings = dict(config.harness.settings) if config.harness else {}
     for key, value in settings.items():
         if key == "compaction":
             try:
@@ -146,7 +155,11 @@ def harness_settings(config):
         valid_type = (
             type(value) is bool
             if kind == "boolean"
-            else type(value) is int
+            else (
+                type(value) in (int, float)
+                and math.isfinite(value)
+                and value == int(value)
+            )
             if kind == "integer"
             else type(value) in (int, float)
         )
@@ -163,7 +176,9 @@ def harness_settings(config):
                 f"Invalid native setting: {key}",
                 metadata={"field": f"harness.settings.{key}"},
             )
-    return dict(settings)
+        if kind == "integer":
+            settings[key] = int(value)
+    return settings
 
 
 def shell_policy(value):

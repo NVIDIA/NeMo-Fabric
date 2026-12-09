@@ -72,7 +72,7 @@ commitment.
   exact-version `nemo-fabric-runtime` distribution. Its harness extras normally
   delegate to version-matched leaf adapter `harness` extras. Separately managed
   harnesses delegate to the bare adapter: Hermes Agent is installed from source,
-  and FreeHand installation is explicitly outside Fabric package dependencies.
+  and FreeHand installation is explicitly outside NeMo Fabric package dependencies.
   Do not reintroduce automatic FreeHand installation through another extra.
 - Keep the runtime `streaming` extra pinned to the version-matched
   `nemo-fabric-collector` distribution. The metapackage `streaming` extra must

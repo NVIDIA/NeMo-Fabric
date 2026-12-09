@@ -603,8 +603,15 @@ def make_plan(args: argparse.Namespace) -> dict:
     }
     for adapter_id, record in sorted(catalog["adapters"].items()):
         reason = prerequisites.get(adapter_id, "")
-        if adapter_id == "nvidia.fabric.freehand" and args.bridge != "sdk":
-            reason = "Freehand qualification uses the SDK bridge; select --bridge sdk."
+        if adapter_id == "nvidia.fabric.freehand":
+            if args.bridge != "sdk":
+                reason = (
+                    "Freehand qualification uses the SDK bridge; select --bridge sdk."
+                )
+            elif not args.base_url:
+                reason = "Freehand qualification requires an explicit --base-url."
+            elif args.endpoint_kind == "anthropic-messages" and not args.api_key_env:
+                reason = "Freehand Anthropic qualification requires --api-key-env."
         unsupported = record["descriptor"].get("target_types") == ["workflow"]
         targets = [
             target_id
@@ -661,7 +668,9 @@ def make_plan(args: argparse.Namespace) -> dict:
                 "harness_settings": settings,
                 **(
                     {
-                        "model_provider": "openai-chat",
+                        "model_provider": "anthropic"
+                        if args.endpoint_kind == "anthropic-messages"
+                        else "openai-chat",
                         **(
                             {"model_settings": {"auth": "none"}}
                             if not args.api_key_env

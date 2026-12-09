@@ -25,8 +25,18 @@ from nemo_fabric_adapters.freehand import adapter
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = [
     pytest.mark.skipif(os.name != "posix", reason="Freehand requires POSIX bash"),
-    pytest.mark.usefixtures("requires_freehand"),
 ]
+
+
+@pytest.fixture(autouse=True)
+def native_harness_when_needed(request):
+    if request.node.originalname not in {
+        "test_missing_harness_is_actionable",
+        "test_unsupported_harness_fails_before_native_import",
+        "test_entrypoint_exits_on_eof",
+        "test_descriptor_claims_lifecycle_and_system_instructions",
+    }:
+        request.getfixturevalue("requires_freehand")
 
 
 @pytest.fixture(name="payload")
@@ -951,10 +961,21 @@ async def test_native_exception_timeout_is_not_fabric_deadline(
 async def test_expired_deadline_does_not_clear_native_cancellation(
     runtime, context, mock_send
 ):
+    await runtime.invoke(
+        contract.AgentRunRequest(input="Previous invocation."), context
+    )
+    before = (runtime._agent.h / "transcript.json").read_bytes()
+    mock_send.reset_mock()
+    submit = runtime._agent.submit
+    runtime._agent.submit = MagicMock(wraps=submit)
     context.deadline_millis = 1
     result = await runtime.invoke(contract.AgentRunRequest(input="Finish."), context)
     assert result.error.code == "timeout"
+    assert result.usage is None
     assert runtime._task is None
+    runtime._agent.submit.assert_not_called()
+    mock_send.assert_not_called()
+    assert (runtime._agent.h / "transcript.json").read_bytes() == before
 
 
 async def test_provider_close_failure_still_removes_session(payload, monkeypatch):
@@ -1017,8 +1038,21 @@ async def test_native_transcript_edits_are_used_on_next_invocation(
 
 
 def test_entrypoint_exits_on_eof():
+    code = """
+import sys
+import importlib.abc
+import runpy
+
+class BlockNative(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "freehand" or fullname.startswith("freehand."):
+            raise ImportError("native harness imports blocked")
+
+sys.meta_path.insert(0, BlockNative())
+runpy.run_module("nemo_fabric_adapters.freehand.adapter", run_name="__main__")
+"""
     result = subprocess.run(
-        [sys.executable, "-m", "nemo_fabric_adapters.freehand.adapter"],
+        [sys.executable, "-c", code],
         input="",
         capture_output=True,
         text=True,
@@ -1026,3 +1060,104 @@ def test_entrypoint_exits_on_eof():
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout == ""
+
+
+async def test_requested_capture_failure_keeps_model_result(
+    payload, tmp_path, mock_send
+):
+    payload["config"].harness = contract.AgentHarnessConfig(
+        settings={"capture_native_artifacts": True}
+    )
+    root = tmp_path / "not-a-directory"
+    root.write_text("occupied")
+    payload["runtime_context"]["artifacts"]["root"] = str(root)
+    context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        result = await runtime.invoke(
+            contract.AgentRunRequest(input="Finish."), context
+        )
+        assert result.status == "succeeded"
+        assert result.extensions["native_artifact_errors"] == [
+            "artifact_directory_unavailable"
+        ]
+        assert result.artifacts == []
+    finally:
+        await runtime.stop()
+
+
+async def test_capture_ignores_existing_freehand_symlink(payload, tmp_path, mock_send):
+    root = tmp_path / "artifacts"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (root / "freehand").symlink_to(outside, target_is_directory=True)
+    payload["config"].harness = contract.AgentHarnessConfig(
+        settings={"capture_native_artifacts": True}
+    )
+    payload["runtime_context"]["artifacts"]["root"] = str(root)
+    context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        result = await runtime.invoke(
+            contract.AgentRunRequest(input="Finish."), context
+        )
+        assert result.artifacts
+        assert not list(outside.iterdir())
+        assert all(
+            (root / item.path).resolve().is_relative_to(root)
+            for item in result.artifacts
+        )
+    finally:
+        await runtime.stop()
+
+
+async def test_disabled_bash_keeps_servers_without_command_note(payload):
+    payload["config"].tools = contract.AgentToolsConfig(enabled=[])
+    payload["config"].mcp = contract.AgentMcpConfig(
+        servers={
+            "docs": contract.AgentMcpServerConfig(
+                transport="stdio", url="python", args=["server.py"]
+            )
+        }
+    )
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        assert runtime._pending_context == ""
+        home = Path(runtime._directory.name) / "home" / "config.json"
+        assert "docs" in json.loads(home.read_text())["mcp_servers"]
+    finally:
+        await runtime.stop()
+
+
+async def test_incomplete_evidence_copy_is_removed(
+    payload, tmp_path, mock_send, monkeypatch
+):
+    from nemo_fabric_adapters.freehand import artifacts
+
+    def fail_copy(source, output):
+        output.write(b"incomplete")
+        raise OSError("fixture copy failure")
+
+    monkeypatch.setattr(artifacts.shutil, "copyfileobj", fail_copy)
+    payload["config"].harness = contract.AgentHarnessConfig(
+        settings={"capture_native_artifacts": True}
+    )
+    root = tmp_path / "artifacts"
+    payload["runtime_context"]["artifacts"]["root"] = str(root)
+    context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        result = await runtime.invoke(
+            contract.AgentRunRequest(input="Finish."), context
+        )
+        assert result.status == "succeeded"
+        assert result.artifacts == []
+        assert result.extensions["native_artifact_errors"]
+        assert not [p for p in root.rglob("*") if p.is_file()]
+    finally:
+        await runtime.stop()

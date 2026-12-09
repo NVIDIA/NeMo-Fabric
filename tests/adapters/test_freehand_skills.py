@@ -66,3 +66,11 @@ def test_skill_collection_has_no_adapter_count_or_name_cap(tmp_path):
     config = contract.AgentConfig(skills=contract.AgentSkillConfig(paths=[tmp_path]))
     note = skill_context(config, tmp_path)
     assert note.count("- " + "a" * 140) == 40
+
+
+def test_collection_ignores_directories_named_skill_file(skill, tmp_path):
+    (tmp_path / "malformed" / "SKILL.md").mkdir(parents=True)
+    config = contract.AgentConfig(skills=contract.AgentSkillConfig(paths=[tmp_path]))
+    note = skill_context(config, tmp_path)
+    assert str(skill) in note
+    assert "malformed" not in note

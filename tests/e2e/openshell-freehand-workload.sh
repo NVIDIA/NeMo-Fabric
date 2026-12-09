@@ -13,7 +13,17 @@ MODEL_ENV_ARGS=()
 stage_workload_image() { :; }
 
 run_workload_consumer() {
-  OPENSHELL_FREEHAND_GATEWAY="http://127.0.0.1:${GATEWAY_PORT}" \
+  shift # ownership is fixed to fabric_owned for this workload
+  local sandbox_name=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --sandbox-name) sandbox_name="$2"; shift 2 ;;
+      *) echo "Unexpected qualification option: $1" >&2; return 2 ;;
+    esac
+  done
+  : "${sandbox_name:?Shared launcher must supply --sandbox-name}"
+  OPENSHELL_FREEHAND_SANDBOX_NAME="${sandbox_name}" \
+    OPENSHELL_FREEHAND_GATEWAY="http://127.0.0.1:${GATEWAY_PORT}" \
     OPENSHELL_FREEHAND_IMAGE="${RUNTIME_IMAGE}" \
     OPENSHELL_FREEHAND_CLI="${OPENSHELL_CLI}" \
     OPENSHELL_FREEHAND_RESULTS="${RESULT_DIR}" \

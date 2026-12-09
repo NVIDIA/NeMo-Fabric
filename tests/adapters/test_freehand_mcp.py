@@ -57,3 +57,26 @@ def test_unsupported_mcp_configuration(tmp_path, options):
     config = contract.AgentConfig(mcp=contract.AgentMcpConfig(servers={"test": server}))
     with pytest.raises(LifecycleError):
         native_servers(config, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[invalid/mcp",
+        "http://example.test:invalid/mcp",
+        "http://example.test:65536/mcp",
+    ],
+)
+def test_malformed_http_url_has_actionable_error(tmp_path, url):
+    config = contract.AgentConfig(
+        mcp=contract.AgentMcpConfig(
+            servers={
+                "docs": contract.AgentMcpServerConfig(
+                    transport="streamable-http", url=url
+                )
+            }
+        )
+    )
+    with pytest.raises(LifecycleError) as error:
+        native_servers(config, tmp_path)
+    assert error.value.code == "freehand_invalid_mcp"

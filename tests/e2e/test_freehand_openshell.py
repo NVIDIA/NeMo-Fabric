@@ -75,7 +75,7 @@ def sandbox_json(name, expression):
 
 async def test_live_native_mcp_policy_context_and_teardown(tmp_path):
     nonce = uuid4().hex
-    name = "fh-qual-" + nonce[:8]
+    name = os.environ.get("OPENSHELL_FREEHAND_SANDBOX_NAME") or "fh-qual-" + nonce[:8]
     results = Path(os.environ["OPENSHELL_FREEHAND_RESULTS"])
     results.mkdir(parents=True, exist_ok=True)
     report = {"nonce": nonce, "sandbox_name": name, "runs": []}
@@ -152,6 +152,14 @@ async def test_live_native_mcp_policy_context_and_teardown(tmp_path):
         async with AsyncExitStack() as cleanup:
             environment = await fabric.prepare_environment(config)
             cleanup.push_async_callback(fabric.release_environment, environment)
+            state_file = os.environ.get("OPENSHELL_FABRIC_SANDBOX_STATE_FILE")
+            if state_file:
+                Path(state_file).write_text(
+                    json.dumps(
+                        {"name": name, "id": environment.connection["sandbox_id"]}
+                    )
+                    + "\n"
+                )
             report["environment"] = environment.to_mapping()
             first = await fabric.start_runtime_in(config, environment)
             cleanup.push_async_callback(first.stop)
@@ -208,8 +216,10 @@ async def test_live_native_mcp_policy_context_and_teardown(tmp_path):
             pending = asyncio.create_task(
                 second.invoke(
                     input=(
-                        "Run this bash command with timeout_s=10: "
-                        "`printf started > /sandbox/freehand-active; sleep 5`. Wait for it to finish."
+                        "Run this bash command with timeout_s=110: "
+                        "`printf started > /sandbox/freehand-active; "
+                        "while [ ! -f /sandbox/freehand-release ]; do sleep 0.1; done`. "
+                        "Wait for it to finish; do not create the release file."
                     )
                 )
             )
@@ -236,12 +246,19 @@ async def test_live_native_mcp_policy_context_and_teardown(tmp_path):
                     await second.stop()
                 assert busy.value.code == "runtime_busy", str(busy.value)
                 report["busy_stop"] = busy.value.code
-                completed = await pending
-                report["runs"].append(completed.to_mapping())
-                assert completed.status == "succeeded", completed.to_mapping()
             finally:
-                await asyncio.gather(pending, return_exceptions=True)
-                await second.stop()
+                try:
+                    await asyncio.to_thread(
+                        sandbox_json,
+                        name,
+                        "import pathlib; pathlib.Path('/sandbox/freehand-release').touch(); print('true')",
+                    )
+                finally:
+                    await asyncio.gather(pending, return_exceptions=True)
+                    await second.stop()
+            completed = pending.result()
+            report["runs"].append(completed.to_mapping())
+            assert completed.status == "succeeded", completed.to_mapping()
 
             bounded = config.model_copy(deep=True)
             bounded.runtime.timeout_seconds = 0.25

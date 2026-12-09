@@ -176,7 +176,7 @@ class FreehandRuntime:
         (home / "config.json").write_text(
             json.dumps({"mcp_servers": servers}), encoding="utf-8"
         )
-        if servers:
+        if servers and allow_bash:
             from freehand.mcp import note
 
             command = shlex.join([sys.executable, "-m", "freehand", "mcp"])
@@ -237,7 +237,9 @@ class FreehandRuntime:
     ) -> contract.AgentRunResult:
         result = await self._invoke(request, context)
         if self._capture_artifacts:
-            result.artifacts = export_evidence(self._agent, context)
+            result.artifacts, errors = export_evidence(self._agent, context)
+            if errors:
+                result.extensions["native_artifact_errors"] = errors
         return result
 
     async def _invoke(
@@ -254,6 +256,12 @@ class FreehandRuntime:
                 "runtime_busy", "Freehand permits one active invocation per runtime"
             )
         self._agent.reset_usage()
+        invocation_deadline = lifecycle.invocation_deadline(context)
+        if invocation_deadline <= asyncio.get_running_loop().time():
+            self._failed = True
+            return self._result(
+                "timeout", "The Fabric invocation deadline expired", context=context
+            )
         self._agent.reset_cancel()
         user_input = normalize_user_input(request.input)
         if self._pending_context:
@@ -267,7 +275,7 @@ class FreehandRuntime:
             )
         )
         self._task = task
-        deadline = asyncio.timeout_at(lifecycle.invocation_deadline(context))
+        deadline = asyncio.timeout_at(invocation_deadline)
         try:
             async with deadline:
                 status, answer = await asyncio.shield(task)

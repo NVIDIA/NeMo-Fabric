@@ -23,7 +23,7 @@ fi
 stage_workload_image() {
   if [[ "${FREEHAND_MODEL_AUTH}" == none && -z "${OPENSHELL_CODE_REVIEW_POLICY:-}" ]]; then
     POLICY_FILE="${RESULT_DIR}/freehand-policy.json"
-    python3 -m examples.code_review_agent.openshell_freehand_policy \
+    "${DEMO_PYTHON_ENV}/bin/python" -m examples.code_review_agent.openshell_freehand_policy \
       --base-url "${OPENSHELL_CODE_REVIEW_BASE_URL}" --output "${POLICY_FILE}"
   fi
 }

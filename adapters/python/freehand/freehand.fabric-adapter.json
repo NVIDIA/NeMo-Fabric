@@ -381,10 +381,29 @@
               "properties": {
                 "request_extra": {
                   "not": {
-                    "required": [
-                      "reasoning_effort"
-                    ],
-                    "type": "object"
+                    "type": "object",
+                    "anyOf": [
+                      {
+                        "required": [
+                          "reasoning_effort"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "reasoning"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "thinking"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "enable_thinking"
+                        ]
+                      }
+                    ]
                   }
                 }
               }

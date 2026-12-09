@@ -1534,3 +1534,44 @@ def test_freehand_sdk_plan_preserves_no_auth_and_harness_identity(qualification_
     assert qualify.unchanged_install(
         expected, {"packages": {"freehand-ai": "0.1.2", "task-library": "2.0"}}
     )
+
+
+@pytest.mark.parametrize(
+    "base_url,endpoint_kind,api_key_env,action,provider",
+    [
+        (None, "chat-completions", "MODEL_API_KEY", "blocked", "openai-chat"),
+        (
+            "https://example.test",
+            "anthropic-messages",
+            "MODEL_API_KEY",
+            "run",
+            "anthropic",
+        ),
+        ("https://example.test", "anthropic-messages", None, "blocked", "anthropic"),
+    ],
+)
+def test_freehand_qualification_endpoint_selection(
+    qualification_plan, base_url, endpoint_kind, api_key_env, action, provider
+):
+    args = argparse.Namespace(
+        task=Path(qualification_plan["task"]["path"]),
+        mode="source",
+        version=qualification_plan["version"],
+        harbor_version="0.24.0",
+        bridge="sdk",
+        model="fixture",
+        base_url=base_url,
+        api_key_env=api_key_env,
+        endpoint_kind=endpoint_kind,
+        trusted_http_host=[],
+        estimated_cost_usd=0,
+        cost_basis="local",
+        timeout=60,
+    )
+    row = next(
+        row
+        for row in qualify.make_plan(args)["adapters"]
+        if row["adapter_id"] == "nvidia.fabric.freehand"
+    )
+    assert row["action"] == action
+    assert row["model_provider"] == provider

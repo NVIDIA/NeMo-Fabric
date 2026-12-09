@@ -121,3 +121,50 @@ def test_unknown_tool_is_rejected():
     config = contract.AgentConfig(tools=contract.AgentToolsConfig(enabled=["read"]))
     with pytest.raises(LifecycleError, match="only the bash"):
         bash_enabled(config)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "bash_timeout_s",
+        "tool_output_max_chars",
+        "request_max_retries",
+        "stream_max_retries",
+        "stream_idle_timeout_ms",
+    ],
+)
+def test_integral_json_numbers_are_normalized(key):
+    config = contract.AgentConfig(
+        harness=contract.AgentHarnessConfig(settings={key: 1.0})
+    )
+    result = harness_settings(config)
+    assert type(result[key]) is int
+    assert config.harness.settings[key] == 1.0
+
+
+@pytest.mark.parametrize(
+    "key", ["reasoning", "thinking", "enable_thinking", "reasoning_effort"]
+)
+def test_native_reasoning_aliases_cannot_override_explicit_effort(key):
+    from nemo_fabric_adapters.freehand.configuration import model_settings
+
+    model = contract.AgentModelConfig(
+        provider="openai-chat",
+        model="fixture",
+        settings={
+            "reasoning_effort": "high",
+            "request_extra": {key: {"effort": "none"}},
+        },
+    )
+    with pytest.raises(LifecycleError) as error:
+        model_settings(model)
+    assert error.value.code == "freehand_conflicting_model_setting"
+
+
+def test_integral_context_window_is_normalized():
+    from nemo_fabric_adapters.freehand.configuration import model_settings
+
+    model = contract.AgentModelConfig(
+        provider="openai-chat", model="fixture", settings={"context_window": 4096.0}
+    )
+    assert type(model_settings(model)["context_window"]) is int

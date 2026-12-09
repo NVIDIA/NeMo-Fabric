@@ -1155,8 +1155,27 @@
                     "properties": {
                       "request_extra": {
                         "not": {
-                          "required": [
-                            "reasoning_effort"
+                          "anyOf": [
+                            {
+                              "required": [
+                                "reasoning_effort"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "reasoning"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "thinking"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "enable_thinking"
+                              ]
+                            }
                           ],
                           "type": "object"
                         }
@@ -1442,7 +1461,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "0fe578324a5c0e90330285a35817bac775535178f2395a88c73eafd598849102",
+      "sha256": "72b1f7eaa85741819041d6e927321929dfa585bfc8b4ce13f969cc5566345723",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {

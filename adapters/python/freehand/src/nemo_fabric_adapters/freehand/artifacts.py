@@ -7,20 +7,22 @@ import os
 import shutil
 import stat
 from pathlib import Path
-from uuid import uuid4
+from tempfile import mkdtemp
 
 from nemo_fabric_adapter_contract.models import AgentArtifact
 
 
 def export_evidence(agent, context):
     if context.artifacts.root is None:
-        return []
+        return [], ["artifact_root_missing"]
     root = Path(context.artifacts.root)
-    directory = root / "freehand" / uuid4().hex
     try:
-        directory.mkdir(parents=True, mode=0o700)
+        root.mkdir(parents=True, exist_ok=True)
+        # A fresh direct child avoids following an agent-created `freehand`
+        # symlink. The configured artifact root itself is caller-trusted.
+        directory = Path(mkdtemp(prefix="freehand-", dir=root))
     except OSError:
-        return []
+        return [], ["artifact_directory_unavailable"]
     sources = (
         (agent.h / "transcript.json", "native_transcript"),
         (agent.log_dir / "journal.jsonl", "native_journal"),
@@ -28,6 +30,7 @@ def export_evidence(agent, context):
         (agent.trace.requests, "native_call_trace"),
     )
     artifacts = []
+    errors = []
     for source, kind in sources:
         destination = directory / source.name
         try:
@@ -38,7 +41,18 @@ def export_evidence(agent, context):
                 with destination.open("xb") as output:
                     os.fchmod(output.fileno(), 0o600)
                     shutil.copyfileobj(stream, output)
+        except FileNotFoundError:
+            # Native traces are not created when the provider was never called.
+            if source.exists():
+                errors.append(f"{source.name}:copy_failed")
+            destination.unlink(missing_ok=True)
+            continue
         except OSError:
+            errors.append(f"{source.name}:copy_failed")
+            try:
+                destination.unlink(missing_ok=True)
+            except OSError:
+                errors.append(f"{source.name}:partial_cleanup_failed")
             continue
         artifacts.append(
             AgentArtifact(
@@ -50,4 +64,4 @@ def export_evidence(agent, context):
                 else "application/x-ndjson",
             )
         )
-    return artifacts
+    return artifacts, errors

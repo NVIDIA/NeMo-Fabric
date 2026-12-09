@@ -33,7 +33,7 @@ def skill_context(config, base_dir):
             else (
                 [path / "SKILL.md"]
                 if (path / "SKILL.md").is_file()
-                else sorted(path.glob("*/SKILL.md"))
+                else sorted(p for p in path.glob("*/SKILL.md") if p.is_file())
             )
         )
         if not found:

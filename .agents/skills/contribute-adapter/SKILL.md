@@ -45,7 +45,7 @@ Follow these repository-specific requirements after applying the public skill:
 3. Add one canonical root extra that delegates to the matching leaf adapter
    and its `harness` extra. The Hermes root extra delegates to the bare adapter
    because users install Hermes Agent separately from source. FreeHand also
-   delegates to the bare adapter so Fabric packages do not install the harness. Keep
+   delegates to the bare adapter so NeMo Fabric packages do not install the harness. Keep
    `nemo-fabric-runtime` an exact-version, unconditional root dependency.
 4. Add the package to the root adapter-test dependency group,
    `[tool.uv.sources]`, `python_projects` in `justfile`, applicable catalogs,

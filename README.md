@@ -39,7 +39,7 @@ NeMo Fabric includes adapters for the following harnesses and execution targets.
 | [AWS Strands](adapters/typescript/strands/README.md) | — | ✅ | — | — | — |
 | [LangChain Deep Agents](adapters/python/deepagents/README.md) | ✅ | ✅ | ✅ | ✅ | — |
 | [mini-SWE-agent](adapters/python/mini-swe-agent/README.md) | — | — | — | ✅ | — |
-| [Freehand](adapters/python/freehand/README.md) | — | — | — | — | — |
+| [Freehand](adapters/python/freehand/README.md) | ✅ | ✅ | ✅ | — | — |
 | [NOOA](adapters/python/nooa/README.md) | — | ✅ | ✅ | ✅ | — |
 | [OpenClaw](adapters/python/openclaw/README.md) | ✅ | ✅ | ✅ | — | ✅ |
 | [OpenHands](adapters/python/openhands/README.md) | ✅ | ✅ | ✅ | — | — |

@@ -107,4 +107,4 @@ Start with the shared setup and execution model in the
 
 The [interfaces examples](interfaces/hermes/README.md) exercise the managed Hermes API and provide a manual terminal/browser TUI host. Terminal and browser clients share one runtime-owned TUI service; SDK execution can be disabled explicitly for native-only use.
 
-The [code-review example](code_review_agent/README.md#freehand-phase-1-variant) includes a buffered Freehand variant for the phase-1 adapter lifecycle.
+The [code-review example](code_review_agent/README.md#freehand-variant) includes a buffered Freehand variant for the phase-1 adapter lifecycle.
