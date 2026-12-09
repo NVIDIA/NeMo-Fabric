@@ -4234,13 +4234,44 @@ async def test_steer_worker_rejects_expired_deadline_before_native_dispatch(
     runtime._agent.redirect.assert_not_called()
 
 
-async def test_steer_confirms_new_context_not_old_history(started_hermes_runtime):
+@pytest.fixture(name="steer_scan_checkpoint")
+def steer_scan_checkpoint_fixture(monkeypatch):
+    def checkpoint(observation):
+        first_scan = threading.Event()
+        first_result = []
+        original = observation.observe
+
+        def observe(messages, message):
+            result = original(messages, message)
+            if not first_result:
+                first_result.append(result)
+                first_scan.set()
+            return result
+
+        monkeypatch.setattr(observation, "observe", observe)
+
+        async def wait():
+            assert await asyncio.to_thread(first_scan.wait, 2), (
+                "context scan did not run"
+            )
+            assert first_result[0] is False
+
+        return wait
+
+    return checkpoint
+
+
+async def test_steer_confirms_new_context_not_old_history(
+    started_hermes_runtime, steer_scan_checkpoint
+):
     import time
     from dataclasses import replace
 
     runtime, _ = started_hermes_runtime
-    context = replace(_runtime_context(runtime_id=runtime._runtime_id),
-                      deadline_millis=int(time.time() * 1000) + 1000)
+    context = replace(
+        _runtime_context(runtime_id=runtime._runtime_id),
+        deadline_millis=int(time.time() * 1000) + 5000,
+    )
     runtime._control_invocation_id = context.invocation_id
     old = {
         "role": "user",
@@ -4251,12 +4282,13 @@ async def test_steer_confirms_new_context_not_old_history(started_hermes_runtime
     runtime._agent._session_messages = [old]
     runtime._agent.redirect = MagicMock(return_value=True)
     assert await runtime.steer(context, "Tuesday")
+    wait_for_scan = steer_scan_checkpoint(runtime._steer_observations["Tuesday"])
     confirmation = asyncio.create_task(runtime.steer_applied(context, "Tuesday"))
     try:
-        await asyncio.sleep(0.02)
+        await wait_for_scan()
         assert not confirmation.done()
         runtime._agent._session_messages.append({**old, "message_uid": "new"})
-        assert await asyncio.wait_for(confirmation, 1)
+        assert await asyncio.wait_for(confirmation, 2)
     finally:
         confirmation.cancel()
         await asyncio.gather(confirmation, return_exceptions=True)
@@ -4335,7 +4367,7 @@ async def test_old_steer_observer_cannot_use_a_completed_new_turn(
 
 
 async def test_sequential_identical_steers_require_distinct_context_rows(
-    started_hermes_runtime,
+    started_hermes_runtime, steer_scan_checkpoint
 ):
     import time
     from dataclasses import replace
@@ -4343,7 +4375,7 @@ async def test_sequential_identical_steers_require_distinct_context_rows(
     runtime, _ = started_hermes_runtime
     context = replace(
         _runtime_context(runtime_id=runtime._runtime_id),
-        deadline_millis=int(time.time() * 1000) + 1000,
+        deadline_millis=int(time.time() * 1000) + 5000,
     )
     runtime._control_invocation_id = context.invocation_id
     runtime._agent._session_messages = []
@@ -4358,12 +4390,13 @@ async def test_sequential_identical_steers_require_distinct_context_rows(
     runtime._agent._session_messages.append(row)
     assert await runtime.steer_applied(context, "Tuesday")
     assert await runtime.steer(context, "Tuesday")
+    wait_for_scan = steer_scan_checkpoint(runtime._steer_observations["Tuesday"])
     confirmation = asyncio.create_task(runtime.steer_applied(context, "Tuesday"))
     try:
-        await asyncio.sleep(0.02)
+        await wait_for_scan()
         assert not confirmation.done()
         runtime._agent._session_messages.append({**row, "message_uid": "second"})
-        assert await asyncio.wait_for(confirmation, 1)
+        assert await asyncio.wait_for(confirmation, 2)
     finally:
         confirmation.cancel()
         await asyncio.gather(confirmation, return_exceptions=True)
