@@ -54,6 +54,9 @@ def plugin_lifecycle_fixture():
     native.invoke_runtime.side_effect = [json.dumps(pause), json.dumps(completed)]
     native.stop_runtime.return_value = "[]"
     native.start_runtime.return_value = json.dumps(replacement)
+    native.start_runtime_in.side_effect = lambda plan, environment: (
+        native.start_runtime(plan)
+    )
     request = {
         "request_id": "request-1",
         "input": "Install a plugin and perform an external action once",
@@ -175,14 +178,16 @@ async def test_one_shot_run_cleans_up_the_replacement_runtime(plugin_lifecycle):
     )
 
 
-def test_openshell_replacement_reuses_the_same_prepared_sandbox(plugin_lifecycle):
+@pytest.mark.parametrize("provider", ["local", "openshell"])
+def test_replacement_reuses_the_same_prepared_environment(plugin_lifecycle, provider):
     from nemo_fabric._plugin_resume import invoke_with_resume
 
     native, plan, runtime, request, _ = plugin_lifecycle
     runtime["environment"] = {
-        "provider": "openshell",
+        "provider": provider,
         "environment_id": "sandbox-identity",
     }
+    native.start_runtime_in.side_effect = None
     native.start_runtime_in.return_value = json.dumps(
         {**runtime, "runtime_id": "runtime-2"}
     )
@@ -201,7 +206,12 @@ def test_a_concurrent_shutdown_prevents_a_new_runtime_start(plugin_lifecycle):
 
     native, plan, runtime, request, pause = plugin_lifecycle
     permitted = [True]
-    native.stop_runtime.side_effect = lambda *args: permitted.__setitem__(0, False)
+
+    def stop(*args):
+        permitted[0] = False
+        return "[]"
+
+    native.stop_runtime.side_effect = stop
     result = invoke_with_resume(
         native,
         plan,
@@ -532,3 +542,395 @@ def test_earlier_generation_result_lookup_never_dispatches_work(
     native.invoke_runtime.assert_called_once()
     native.stop_runtime.assert_not_called()
     native.start_runtime.assert_not_called()
+
+
+def test_restart_loop_error_survives_lookup_after_a_later_replacement(plugin_lifecycle):
+    from nemo_fabric._plugin_resume import invoke_with_resume
+
+    native, plan, runtime, request, pause = plugin_lifecycle
+    second = {**runtime, "runtime_id": "runtime-2"}
+    repeated = {**pause, "runtime_id": "runtime-2"}
+    history, attempted = {}, set()
+    native.invoke_runtime.side_effect = [json.dumps(pause), json.dumps(repeated)]
+    expected = invoke_with_resume(
+        native,
+        plan,
+        runtime,
+        request,
+        on_replacement=MagicMock(),
+        logical_requests=history,
+        attempted=attempted,
+    )
+    native.invocation_result.return_value = json.dumps(repeated)
+    actual = invoke_with_resume(
+        native,
+        plan,
+        {**second, "runtime_id": "runtime-3"},
+        request,
+        on_replacement=MagicMock(),
+        logical_requests=history,
+        attempted=attempted,
+    )
+    assert actual == expected
+    assert native.invoke_runtime.call_count == 2
+
+
+async def test_one_shot_each_generation_is_finalized_after_its_stop(plugin_lifecycle):
+    from nemo_fabric.runtime import _run_native_lifecycle
+
+    native, plan, runtime, request, pause = plugin_lifecycle
+    native.start_runtime.side_effect = [
+        json.dumps(runtime),
+        json.dumps({**runtime, "runtime_id": "runtime-2"}),
+    ]
+    pending, finalized = set(), {}
+    invoke = native.invoke_runtime.side_effect
+    responses = iter(invoke)
+
+    def begin(plan_json, handle_json, request_json):
+        pending.add(json.loads(handle_json)["runtime_id"])
+
+    def call(plan_json, handle_json, request_json):
+        identifier = json.loads(handle_json)["runtime_id"]
+        assert identifier in pending, "replacement result exposed before stop"
+        return next(responses)
+
+    def save(plan_json, handle_json, result_json):
+        identifier = json.loads(handle_json)["runtime_id"]
+        pending.remove(identifier)
+        finalized[identifier] = json.loads(result_json)
+
+    def stop(plan_json, handle_json):
+        assert json.loads(handle_json)["runtime_id"] in pending
+        return "[]"
+
+    native._begin_run_result.side_effect = begin
+    native._save_run_result.side_effect = save
+    native.invoke_runtime.side_effect = call
+    native.stop_runtime.side_effect = stop
+    result = await _run_native_lifecycle(native, plan, request)
+    assert not pending
+    assert finalized["runtime-1"] == pause
+    assert finalized["runtime-2"] == result
+
+
+def test_stop_during_replacement_start_does_not_dispatch_continuation(plugin_lifecycle):
+    from nemo_fabric._plugin_resume import invoke_with_resume
+
+    native, plan, runtime, request, pause = plugin_lifecycle
+    permitted = [True]
+    replacement = {**runtime, "runtime_id": "runtime-2"}
+
+    def start(*args):
+        permitted[0] = False
+        return json.dumps(replacement)
+
+    native.start_runtime_in.side_effect = start
+    adopted = MagicMock()
+    result = invoke_with_resume(
+        native,
+        plan,
+        runtime,
+        request,
+        on_replacement=adopted,
+        should_resume=lambda: permitted[0],
+    )
+    assert result == pause
+    adopted.assert_called_once_with(
+        {**plan, "session_ref": runtime["session_ref"]}, replacement
+    )
+    native.invoke_runtime.assert_called_once()
+
+
+def test_large_saved_history_cannot_erase_a_plugin_pause(plugin_lifecycle, monkeypatch):
+    from nemo_fabric_adapters.hermes.adapter import HermesRuntime
+    from nemo_fabric._plugin_resume import invoke_with_resume
+
+    real_native = pytest.importorskip("nemo_fabric._native")
+    native, plan, runtime, request, pause = plugin_lifecycle
+    adapter = HermesRuntime()
+    adapter._conversation_history = [{"role": "assistant", "content": "x" * 100_000}]
+    observation = {"fingerprint": "a" * 64, "plugins": [{"name": "p" * 100_000}]}
+    monkeypatch.setattr(adapter, "_plugin_observation", lambda: observation)
+    observed = adapter._plugin_restart(before_invocation=False)
+    pause.update(
+        agent_name="agent",
+        harness="hermes",
+        adapter_kind="python",
+        invocation_id="invoke-1",
+        output=observed.output,
+    )
+    pause["error"].update(stage="invoke", message="restart")
+    limited = json.loads(real_native.finalize_run_result(json.dumps(pause), 4096))
+    assert limited["error"]["code"] == "hermes_plugin_restart_required"
+    native.invoke_runtime.side_effect = [
+        json.dumps(limited),
+        json.dumps({"status": "succeeded"}),
+    ]
+    assert (
+        invoke_with_resume(native, plan, runtime, request, on_replacement=MagicMock())[
+            "status"
+        ]
+        == "succeeded"
+    )
+    pause.update(status="succeeded", error=None, output=adapter._conversation_history)
+    rejected = json.loads(real_native.finalize_run_result(json.dumps(pause), 4096))
+    assert rejected["error"]["code"] == "response_limit_exceeded"
+
+
+@pytest.mark.parametrize("phase", ["invoke", "start", "before_invoke"])
+async def test_cancelled_one_shot_plugin_turn_does_not_continue(
+    plugin_lifecycle, phase
+):
+    import asyncio
+    import threading
+    from nemo_fabric.runtime import _run_native_lifecycle
+
+    native, plan, runtime, request, pause = plugin_lifecycle
+    native.start_runtime.side_effect = [
+        json.dumps(runtime),
+        json.dumps({**runtime, "runtime_id": "runtime-2"}),
+    ]
+    entered, release = threading.Event(), threading.Event()
+    selected = {
+        "invoke": native.invoke_runtime,
+        "start": native.start_runtime_in,
+        "before_invoke": native._begin_run_result,
+    }[phase]
+    original = iter(selected.side_effect) if phase == "invoke" else selected.side_effect
+
+    def block(*args):
+        if (
+            phase == "before_invoke"
+            and json.loads(args[1])["runtime_id"] == "runtime-1"
+        ):
+            return None
+        entered.set()
+        assert release.wait(5)
+        if phase == "before_invoke":
+            return None
+        return next(original) if phase == "invoke" else original(*args)
+
+    selected.side_effect = block
+    task = asyncio.create_task(_run_native_lifecycle(native, plan, request))
+    try:
+        async with asyncio.timeout(3):
+            while not entered.is_set():
+                await asyncio.sleep(0.01)
+        task.cancel()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    native.invoke_runtime.assert_called_once()
+    assert native.start_runtime_in.call_count == (phase != "invoke")
+    assert json.loads(native.stop_runtime.call_args.args[1])["runtime_id"] == (
+        "runtime-2" if phase != "invoke" else "runtime-1"
+    )
+
+    for call in native._save_run_result.call_args_list:
+        assert (
+            json.loads(call.args[1])["runtime_id"]
+            == json.loads(call.args[2])["runtime_id"]
+        )
+    if phase != "invoke":
+        native._finish_failed_run_result.assert_called_once()
+        assert (
+            json.loads(native._finish_failed_run_result.call_args.args[1])["runtime_id"]
+            == "runtime-2"
+        )
+
+
+def test_budget_rejection_preserves_the_verified_restart_control(plugin_lifecycle):
+    from nemo_fabric._plugin_resume import invoke_with_resume
+
+    native, plan, runtime, request, pause = plugin_lifecycle
+    marker = pause["output"]["plugin_restart"]
+    pause.update(
+        output=None,
+        error={
+            "code": "response_limit_exceeded",
+            "metadata": {
+                "limit": "max_response_bytes",
+                "asset": "RunResult",
+                "hermes_plugin_restart": marker,
+            },
+        },
+    )
+    native.invoke_runtime.side_effect = [
+        json.dumps(pause),
+        json.dumps({"status": "succeeded"}),
+    ]
+    assert (
+        invoke_with_resume(native, plan, runtime, request, on_replacement=MagicMock())[
+            "status"
+        ]
+        == "succeeded"
+    )
+    native.start_runtime_in.assert_called_once()
+
+
+@pytest.mark.parametrize("provider", ["local", "openshell"])
+def test_historical_lookup_failures_are_safe_result_rejections(
+    plugin_lifecycle, provider
+):
+    import hashlib
+    from nemo_fabric._plugin_resume import invoke_with_resume
+    from nemo_fabric import FabricRuntimeError
+
+    native, plan, runtime, request, pause = plugin_lifecycle
+    runtime["environment"]["provider"] = provider
+    key = (runtime["session_ref"]["session_id"], request["request_id"])
+    history = {
+        key: {
+            "fingerprint": hashlib.sha256(
+                json.dumps(request, sort_keys=True).encode()
+            ).hexdigest(),
+            "runtime_id": "older-runtime",
+        }
+    }
+    failure = FabricRuntimeError(
+        "private storage detail", stage="result", code="result_storage_failed"
+    )
+    native.invocation_result.side_effect = failure
+    native.invocation_result_environment.side_effect = failure
+    with pytest.raises(FabricRuntimeError) as caught:
+        invoke_with_resume(
+            native,
+            plan,
+            runtime,
+            request,
+            on_replacement=MagicMock(),
+            logical_requests=history,
+        )
+    assert caught.value.code == "result_unavailable"
+    assert caught.value.stage == "result"
+    assert "private storage detail" not in str(caught.value)
+    native.invoke_runtime.assert_not_called()
+
+
+async def test_one_shot_old_pause_retains_its_shutdown_events(plugin_lifecycle):
+    from nemo_fabric.runtime import _run_native_lifecycle
+
+    native, plan, runtime, request, pause = plugin_lifecycle
+    native.start_runtime.side_effect = [
+        json.dumps(runtime),
+        json.dumps({**runtime, "runtime_id": "runtime-2"}),
+    ]
+
+    def stop(plan_json, handle_json):
+        identifier = json.loads(handle_json)["runtime_id"]
+        return json.dumps(
+            [
+                {
+                    "event_id": "stop-" + identifier,
+                    "timestamp_millis": 0,
+                    "kind": "stop",
+                    "message": "stopped",
+                }
+            ]
+        )
+
+    native.stop_runtime.side_effect = stop
+    await _run_native_lifecycle(native, plan, request)
+    saved = {
+        json.loads(call.args[1])["runtime_id"]: json.loads(call.args[2])
+        for call in native._save_run_result.call_args_list
+    }
+    assert saved["runtime-1"]["events"][0]["event_id"] == "stop-runtime-1"
+    assert saved["runtime-2"]["events"][0]["event_id"] == "stop-runtime-2"
+
+
+async def test_cancelled_one_shot_retains_events_from_its_confirmed_stop(
+    plugin_lifecycle,
+):
+    import asyncio
+    import threading
+    from nemo_fabric.runtime import _run_native_lifecycle
+
+    native, plan, runtime, request, pause = plugin_lifecycle
+    native.start_runtime.return_value = json.dumps(runtime)
+    entered, release = threading.Event(), threading.Event()
+    event = {
+        "event_id": "confirmed-stop",
+        "timestamp_millis": 0,
+        "kind": "stop",
+        "message": "stopped",
+    }
+
+    def stop(*args):
+        if native.stop_runtime.call_count == 1:
+            entered.set()
+            assert release.wait(5)
+            return json.dumps([event])
+        return "[]"
+
+    native.stop_runtime.side_effect = stop
+    task = asyncio.create_task(_run_native_lifecycle(native, plan, request))
+    try:
+        async with asyncio.timeout(3):
+            while not entered.is_set():
+                await asyncio.sleep(0.01)
+        task.cancel()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    saved = json.loads(native._save_run_result.call_args.args[2])
+    assert event in saved["events"]
+    native.start_runtime_in.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    [
+        "keep_state",
+        "capability",
+        "sdk",
+        "inspection",
+        "session_ref",
+        "adapter",
+        "marker",
+    ],
+)
+def test_budget_control_cannot_bypass_restart_prerequisites(plugin_lifecycle, unsafe):
+    from nemo_fabric._plugin_resume import invoke_with_resume
+
+    native, plan, runtime, request, pause = plugin_lifecycle
+    marker = pause["output"]["plugin_restart"]
+    pause.update(
+        output=None,
+        error={
+            "code": "response_limit_exceeded",
+            "metadata": {
+                "limit": "max_response_bytes",
+                "asset": "RunResult",
+                "hermes_plugin_restart": marker,
+            },
+        },
+    )
+    if unsafe == "keep_state":
+        plan["config"]["runtime"]["keep_state"] = False
+    elif unsafe == "capability":
+        plan["capabilities"]["session_resume"] = False
+    elif unsafe == "sdk":
+        plan["config"]["harness"]["settings"] = {"sdk": {"enabled": False}}
+    elif unsafe == "inspection":
+        plan["config"]["harness"]["settings"] = {"plugins": {"auto_inspect": False}}
+    elif unsafe == "session_ref":
+        runtime.pop("session_ref")
+    elif unsafe == "adapter":
+        runtime["adapter_id"] = "other.adapter"
+    else:
+        marker["fingerprint"] = "unverified"
+    native.invoke_runtime.side_effect = [json.dumps(pause)]
+    assert (
+        invoke_with_resume(native, plan, runtime, request, on_replacement=MagicMock())
+        == pause
+    )
+    native.stop_runtime.assert_not_called()
+    native.start_runtime_in.assert_not_called()

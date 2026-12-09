@@ -34,6 +34,47 @@ pub(super) fn reject(
     });
 }
 
+const HERMES_RESTART: &str = "hermes_plugin_restart";
+
+fn hermes_restart_control(result: &RunResult) -> Option<Value> {
+    const ADAPTER: &str = "nvidia.fabric.hermes";
+    if result.status != RunStatus::Failed || result.adapter_id.as_deref() != Some(ADAPTER) {
+        return None;
+    }
+    let session = result.session_ref.as_ref()?;
+    session.validate().ok()?;
+    if session.adapter_id != ADAPTER {
+        return None;
+    }
+    let error = result.error.as_ref()?;
+    let marker = if error.code == "hermes_plugin_restart_required" {
+        result.output.get("plugin_restart")?
+    } else if error.code == "response_limit_exceeded"
+        && error.metadata.get("limit")?.as_str()? == "max_response_bytes"
+        && error.metadata.get("asset")?.as_str()? == "RunResult"
+    {
+        error.metadata.get(HERMES_RESTART)?
+    } else {
+        return None;
+    };
+    let fingerprint = marker.get("fingerprint")?.as_str()?;
+    if fingerprint.len() != 64
+        || !fingerprint
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    let before_invocation = marker.get("before_invocation")?.as_bool()?;
+    Some(serde_json::json!({"fingerprint":fingerprint,"before_invocation":before_invocation}))
+}
+
+fn retain_restart_control(result: &mut RunResult, marker: Option<Value>) {
+    if let (Some(error), Some(marker)) = (&mut result.error, marker) {
+        error.metadata.insert(HERMES_RESTART.into(), marker);
+    }
+}
+
 pub(super) fn enforce_response(result: &mut RunResult, limits: ResponseLimits) -> Result<()> {
     struct Counter(u64);
     impl Write for Counter {
@@ -53,6 +94,9 @@ pub(super) fn enforce_response(result: &mut RunResult, limits: ResponseLimits) -
         return Ok(());
     }
     if counter.0 > u64::from(limits.max_response_bytes) {
+        // A verified, fixed-size lifecycle signal is not user response payload.
+        // Keep it in the existing SDK rejection diagnostic, never preserve output.
+        let restart = hermes_restart_control(result);
         reject(
             result,
             "max_response_bytes",
@@ -60,6 +104,7 @@ pub(super) fn enforce_response(result: &mut RunResult, limits: ResponseLimits) -
             counter.0,
             "RunResult",
         );
+        retain_restart_control(result, restart);
     }
     Ok(())
 }
@@ -98,7 +143,9 @@ fn is_sdk_limit_diagnostic(result: &RunResult) -> bool {
     // Match the complete output of the one SDK rejection constructor, including
     // empty payload fields, exact diagnostic text/metadata and retry semantics.
     let mut canonical = result.clone();
+    let restart = hermes_restart_control(result);
     reject(&mut canonical, limit, configured, observed, asset);
+    retain_restart_control(&mut canonical, restart);
     *result == canonical
 }
 
@@ -198,6 +245,82 @@ mod tests {
             "request_id": "request-test", "status": "succeeded", "output": "é😀"
         }))
         .expect("result fixture")
+    }
+
+    fn hermes_pause() -> RunResult {
+        let mut value = serde_json::to_value(result()).unwrap();
+        value["adapter_id"] = serde_json::json!("nvidia.fabric.hermes");
+        value["session_ref"] = serde_json::json!({"schema_version":"fabric.session_ref/v1alpha1", "adapter_id":"nvidia.fabric.hermes", "session_id":"native-session"});
+        value["status"] = serde_json::json!("failed");
+        value["error"] = serde_json::json!({"stage":"invoke", "code":"hermes_plugin_restart_required", "message":"restart", "retryable":false});
+        value["output"] = serde_json::json!({"plugin_restart":{"fingerprint":"a".repeat(64),"before_invocation":false,"untrusted_extra":"x".repeat(2000)}, "messages":"history".repeat(2000)});
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn hermes_restart_control_survives_a_one_byte_response_budget() {
+        let mut result = hermes_pause();
+        let limits = ResponseLimits {
+            max_response_bytes: 1,
+            ..Default::default()
+        };
+        enforce_response(&mut result, limits).unwrap();
+        assert!(result.output.is_null());
+        let error = result.error.as_ref().unwrap();
+        assert_eq!(error.code, "response_limit_exceeded");
+        assert_eq!(
+            error.metadata["hermes_plugin_restart"],
+            serde_json::json!({"fingerprint":"a".repeat(64),"before_invocation":false})
+        );
+        assert!(serde_json::to_vec(&result).unwrap().len() < 4096);
+        let expected = result.clone();
+        enforce_response(&mut result, limits).unwrap();
+        assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn hermes_restart_control_is_bounded_and_tied_to_its_native_session() {
+        for invalid in [
+            "adapter",
+            "session",
+            "fingerprint",
+            "boundary",
+            "status",
+            "error",
+        ] {
+            let mut result = hermes_pause();
+            match invalid {
+                "adapter" => result.adapter_id = Some("other.adapter".into()),
+                "session" => result.session_ref = None,
+                "fingerprint" => {
+                    result.output["plugin_restart"]["fingerprint"] =
+                        serde_json::json!("x".repeat(100_000))
+                }
+                "boundary" => {
+                    result.output["plugin_restart"]["before_invocation"] =
+                        serde_json::json!("false")
+                }
+                "status" => result.status = RunStatus::Succeeded,
+                "error" => result.error.as_mut().unwrap().code = "other_failure".into(),
+                _ => unreachable!(),
+            }
+            enforce_response(
+                &mut result,
+                ResponseLimits {
+                    max_response_bytes: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(
+                !result
+                    .error
+                    .unwrap()
+                    .metadata
+                    .contains_key("hermes_plugin_restart"),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

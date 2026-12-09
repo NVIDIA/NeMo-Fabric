@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from copy import deepcopy
 from enum import Enum
-from typing import Any, Literal, Protocol
+from typing import Any, Callable, Literal, Protocol
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -257,6 +257,7 @@ class Runtime:
         absorb_result: bool = True,
         invocation_claimed: bool = False,
     ) -> RunResult:
+        cancelled = threading.Event()
         if not invocation_claimed:
             self._ensure_invocable()
             self._current_task = asyncio.current_task()
@@ -290,7 +291,9 @@ class Runtime:
                                 on_replacement=self._adopt_plugin_runtime,
                                 attempted=self._plugin_resume_attempts,
                                 logical_requests=self._plugin_logical_requests,
-                                should_resume=lambda: not self._closing,
+                                should_resume=lambda: (
+                                    not self._closing and not cancelled.is_set()
+                                ),
                                 replacement_lock=self._plugin_resume_lock,
                             )
                             return native_result
@@ -311,12 +314,14 @@ class Runtime:
                     self._current_stream is not None
                     and not self._current_stream._finalized
                 ):
-                    result = await _call_blocking(invoke)
+                    result = await _call_blocking(invoke, on_cancel=cancelled.set)
                 else:
                     with ThreadPoolExecutor(
                         max_workers=1, thread_name_prefix="fabric-invoke"
                     ) as executor:
-                        result = await _call_blocking(invoke, executor=executor)
+                        result = await _call_blocking(
+                            invoke, executor=executor, on_cancel=cancelled.set
+                        )
                 typed_result = RunResult.from_mapping(result)
             except asyncio.CancelledError:
                 if absorb_result and native_result is not None:
@@ -835,12 +840,10 @@ class Runtime:
         native = self._client._require_native_module("resource_snapshot")
 
         def snapshot() -> Any:
-            return json.loads(
-                native.runtime_resource_snapshot(
-                    json.dumps(self._plan.to_mapping()),
-                    json.dumps(self._runtime.to_mapping()),
-                )
-            )
+            with self._client._runtime_records_lock:
+                plan_json = json.dumps(self._plan.to_mapping())
+                runtime_json = json.dumps(self._runtime.to_mapping())
+            return json.loads(native.runtime_resource_snapshot(plan_json, runtime_json))
 
         try:
             return RuntimeResourceSnapshot.from_mapping(await _call_blocking(snapshot))
@@ -1075,11 +1078,14 @@ class Runtime:
         self, plan: dict[str, Any], runtime: dict[str, Any]
     ) -> None:
         """Keep the existing SDK owner attached to its replacement lifecycle."""
-        self._client._record_stopped_runtime(self, replaced=True)
+        next_plan = RunPlan.from_mapping(plan)
+        next_handle = RuntimeHandle.from_mapping(runtime)
         with self._client._runtime_records_lock:
-            self._plan = RunPlan.from_mapping(plan)
-            self._runtime = RuntimeHandle.from_mapping(runtime)
+            self._client._record_stopped_runtime(self, replaced=True)
+            self._plan = next_plan
+            self._runtime = next_handle
             self._client._runtimes[self.runtime_id] = self
+            self._client._evict_stopped_runtime_records()
 
     async def __aenter__(self) -> "Runtime":
         return self
@@ -1182,6 +1188,7 @@ async def _run_native_lifecycle(
     plan: Mapping[str, Any],
     request: Mapping[str, Any],
 ) -> dict[str, Any]:
+    cancelled = threading.Event()
     observations = {"request_id": request.get("request_id")}
     cleanup_runtime_handle: dict[str, Any] | None = None
     cleanup_runtime_plan = dict(plan)
@@ -1220,10 +1227,50 @@ async def _run_native_lifecycle(
         invoke_error: FabricError | None = None
         try:
             try:
-                if runtime.get("environment", {}).get("provider") == "local":
-                    native._begin_run_result(
-                        plan_json, runtime_json, json.dumps(dict(request))
-                    )
+
+                def begin_result(
+                    next_plan: dict, next_runtime: dict, submitted: dict
+                ) -> None:
+                    if next_runtime.get("environment", {}).get("provider") == "local":
+                        native._begin_run_result(
+                            json.dumps(next_plan),
+                            json.dumps(next_runtime),
+                            json.dumps(submitted),
+                        )
+
+                def finalize_pause(
+                    previous_plan: dict,
+                    previous_runtime: dict,
+                    pause: dict,
+                    events: list,
+                ) -> None:
+                    if (
+                        previous_runtime.get("environment", {}).get("provider")
+                        == "local"
+                    ):
+                        saved = deepcopy(pause)
+                        if events:
+                            saved.setdefault("events", []).extend(events)
+                        limits = (
+                            previous_plan.get("config", {})
+                            .get("runtime", {})
+                            .get("response_limits")
+                        )
+                        if limits is not None:
+                            saved = json.loads(
+                                native.finalize_run_result(
+                                    json.dumps(saved),
+                                    limits.get("max_response_bytes", 4 * 1024 * 1024),
+                                )
+                            )
+                        native._save_run_result(
+                            json.dumps(previous_plan),
+                            json.dumps(previous_runtime),
+                            json.dumps(saved),
+                        )
+                        pause.clear()
+                        pause.update(saved)
+
                 if runtime.get("adapter_id") == "nvidia.fabric.hermes":
                     from nemo_fabric._plugin_resume import invoke_with_resume
 
@@ -1233,8 +1280,12 @@ async def _run_native_lifecycle(
                         runtime,
                         dict(request),
                         on_replacement=adopt_plugin_runtime,
+                        before_invoke=begin_result,
+                        on_stopped=finalize_pause,
+                        should_resume=lambda: not cancelled.is_set(),
                     )
                 else:
+                    begin_result(dict(plan), runtime, dict(request))
                     result = json.loads(
                         native.invoke_runtime(
                             plan_json, runtime_json, json.dumps(dict(request))
@@ -1302,9 +1353,19 @@ async def _run_native_lifecycle(
                 observations["partial_result"] = result
                 if runtime.get("environment", {}).get("provider") == "local":
                     try:
-                        native._save_run_result(
-                            plan_json, runtime_json, json.dumps(result)
-                        )
+                        if result.get("runtime_id") == runtime.get("runtime_id"):
+                            native._save_run_result(
+                                plan_json, runtime_json, json.dumps(result)
+                            )
+                        else:
+                            native._finish_failed_run_result(
+                                plan_json,
+                                runtime_json,
+                                json.dumps(dict(request)),
+                                json.dumps(
+                                    stop_events if isinstance(stop_events, list) else []
+                                ),
+                            )
                     except Exception as error:
                         failure = FabricRuntimeError(
                             "The final invocation result could not be saved.",
@@ -1347,7 +1408,7 @@ async def _run_native_lifecycle(
                 _retain_runtime_evidence(invoke_error, observations)
 
     try:
-        return await _call_blocking(run)
+        return await _call_blocking(run, on_cancel=cancelled.set)
     except asyncio.CancelledError as error:
         # _call_blocking waits for native cleanup before propagating cancellation.
         error._fabric_runtime_evidence = dict(observations)
@@ -1385,7 +1446,10 @@ def _resource_snapshot_error(native: Any, error: Exception) -> FabricRuntimeErro
 
 
 async def _call_blocking(
-    func: Any, *, executor: ThreadPoolExecutor | None = None
+    func: Any,
+    *,
+    executor: ThreadPoolExecutor | None = None,
+    on_cancel: Callable[[], None] | None = None,
 ) -> Any:
     def call() -> tuple[Any, TimeoutError | None]:
         try:
@@ -1407,6 +1471,8 @@ async def _call_blocking(
             raise timeout_error
         return result
     except asyncio.CancelledError as cancelled:
+        if on_cancel is not None:
+            on_cancel()
         # Re-awaiting shield in a cancelled task can prevent the worker result
         # from becoming observable, so let the event loop finish it first.
         while not worker.done():

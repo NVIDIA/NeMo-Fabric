@@ -4504,20 +4504,21 @@ async def test_unused_steering_snapshot_expires_without_confirmation(
 async def test_cancelled_preparation_finishes_before_start_cleanup(
     tmp_path, monkeypatch
 ):
-    entered, release = threading.Event(), threading.Event()
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
     runtime = adapter.HermesRuntime()
     original_stop = runtime.stop
     stopped = False
 
     async def stop():
         nonlocal stopped
-        assert release.is_set(), "cleanup overlapped plugin preparation"
+        assert finished.is_set(), "cleanup overlapped plugin preparation"
         stopped = True
         await original_stop()
 
     def prepare(*args, **kwargs):
         entered.set()
         assert release.wait(5)
+        finished.set()
 
     monkeypatch.setattr(adapter.plugin_environment, "prepare", prepare)
     monkeypatch.setattr(runtime, "stop", stop)
@@ -4545,5 +4546,6 @@ async def test_cancelled_preparation_finishes_before_start_cleanup(
         assert not stopped
     finally:
         release.set()
-        await asyncio.gather(task, return_exceptions=True)
+        results = await asyncio.gather(task, return_exceptions=True)
+    assert isinstance(results[0], asyncio.CancelledError)
     assert stopped

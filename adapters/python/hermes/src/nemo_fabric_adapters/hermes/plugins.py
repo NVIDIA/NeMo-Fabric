@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import shlex
 from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -203,6 +204,10 @@ def read_native_section(home: Path) -> dict[str, Any]:
         source = (home / "config.yaml").read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
+    except (OSError, UnicodeError):
+        raise LifecycleError(
+            "hermes_invalid_config", "Retained Hermes plugin settings are unreadable"
+        ) from None
     try:
         import yaml
     except ImportError:
@@ -212,11 +217,29 @@ def read_native_section(home: Path) -> dict[str, Any]:
         section = value.get("plugins", {})
         if not isinstance(section, dict):
             raise ValueError("invalid plugins section")
+        for field in ("enabled", "disabled"):
+            if field in section:
+                selected = section[field]
+                if selected is None:
+                    section[field] = []
+                elif not isinstance(selected, list) or any(
+                    not isinstance(name, str) or not name.strip() for name in selected
+                ):
+                    raise ValueError("invalid plugin selection")
+        if "entries" in section:
+            entries = section["entries"]
+            if entries is None:
+                section["entries"] = {}
+            elif not isinstance(entries, dict) or any(
+                not isinstance(name, str) or not isinstance(entry, dict)
+                for name, entry in entries.items()
+            ):
+                raise ValueError("invalid plugin entries")
         return section
-    except (OSError, ValueError, AttributeError, yaml.YAMLError) as error:
+    except (OSError, ValueError, AttributeError, yaml.YAMLError):
         raise LifecycleError(
             "hermes_invalid_config", "Retained Hermes plugin settings are unreadable"
-        ) from error
+        ) from None
 
 
 SETTINGS_PENDING = ".nemo-fabric-plugin-settings.pending.json"
@@ -260,6 +283,19 @@ def _pending_settings(home: Path) -> dict[str, Any] | None:
         ) from None
 
 
+def write_native_config(home: Path, text: str) -> None:
+    """Publish complete UTF-8 config bytes without changing plugin ownership."""
+    descriptor, temporary = tempfile.mkstemp(prefix="config.yaml.", dir=home)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as output:
+            output.write(text)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, home / "config.yaml")
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 def publish_configuration(home: Path, text: str, settings: Mapping[str, Any]) -> None:
     """Commit native configuration before ownership, with recovery across interruption."""
     previous = _pending_settings(home)
@@ -274,15 +310,7 @@ def publish_configuration(home: Path, text: str, settings: Mapping[str, Any]) ->
         "ownership": ownership,
     }
     _private_json(home / SETTINGS_PENDING, pending)
-    descriptor, temporary = tempfile.mkstemp(prefix="config.yaml.", dir=home)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as output:
-            output.write(text)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, home / "config.yaml")
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    write_native_config(home, text)
     # Retain an empty record too: its presence distinguishes managed homes
     # from legacy configuration whose selections had no ownership tracking.
     _private_json(home / SETTINGS_RECORD, ownership)
@@ -311,7 +339,7 @@ def _legacy_agent_choices(home: Path, current: dict[str, Any]) -> dict[str, Any]
         and not (home / "plugins" / name).is_symlink()
         and any(
             (home / "plugins" / name / manifest).is_file()
-            for manifest in MANIFEST_FILES
+            for manifest in (*MANIFEST_FILES, "plugin.json")
         )
     }
     return {
@@ -413,6 +441,52 @@ def validate_persistence(
         )
 
 
+def _enabling_shell_command(command: str) -> bool:
+    """Inspect literal command boundaries, rather than text in quoted arguments."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
+        lexer.whitespace = " \t\r"
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    commands: list[list[str]] = [[]]
+    for token in tokens:
+        if token in {";", "&&", "||", "|", "&", "(", ")", "\n"}:
+            commands.append([])
+        else:
+            commands[-1].append(token)
+    for words in commands:
+        while words and (
+            re.match(r"^[A-Za-z_][A-Za-z_0-9]*=", words[0])
+            or words[0] in {"env", "command", "exec"}
+        ):
+            words = words[1:]
+        if not words:
+            continue
+        program = re.split(r"[/\\]", words[0])[-1]
+        args = words[1:]
+        if re.fullmatch(r"(?:python(?:[0-9.]+)?|py)(?:\.exe)?", program):
+            if "-m" not in args:
+                continue
+            module = args.index("-m") + 1
+            if module >= len(args) or args[module] not in {
+                "hermes_cli",
+                "hermes_cli.main",
+            }:
+                continue
+            args = args[module + 1 :]
+        elif program not in {"hermes", "hermes.exe"}:
+            continue
+        if (
+            len(args) >= 2
+            and args[0] == "plugins"
+            and args[1] in {"enable", "install", "update"}
+        ):
+            return True
+    return False
+
+
 def validate_enabling_tool(
     config: AgentConfig,
     context: RuntimeContext | None,
@@ -427,7 +501,7 @@ def validate_enabling_tool(
     ) or (
         tool_name == "terminal"
         and isinstance(command, str)
-        and re.search(r"\bplugins\s+(?:enable|install|update)\b", command)
+        and _enabling_shell_command(command)
     )
     if enabling:
         try:

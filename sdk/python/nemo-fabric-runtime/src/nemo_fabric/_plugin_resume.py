@@ -27,13 +27,21 @@ def restart_marker(plan: dict, runtime: dict, result: dict) -> dict | None:
     settings = config.get("harness", {}).get("settings", {})
     reference = runtime.get("session_ref")
     output = result.get("output")
+    error = result.get("error") or {}
     marker = output.get("plugin_restart") if isinstance(output, dict) else None
+    limited = (
+        error.get("code") == "response_limit_exceeded"
+        and error.get("metadata", {}).get("limit") == "max_response_bytes"
+        and error.get("metadata", {}).get("asset") == "RunResult"
+    )
+    if limited:
+        marker = error["metadata"].get("hermes_plugin_restart")
     if (
         runtime.get("adapter_id") != ADAPTER_ID
         or result.get("adapter_id") != ADAPTER_ID
         or result.get("runtime_id") != runtime.get("runtime_id")
         or result.get("status") != "failed"
-        or (result.get("error") or {}).get("code") != RESTART_CODE
+        or (error.get("code") != RESTART_CODE and not limited)
         or not config.get("runtime", {}).get("keep_state")
         or not plan.get("capabilities", {}).get("session_resume")
         or not settings.get("sdk", {}).get("enabled", True)
@@ -61,6 +69,8 @@ def invoke_with_resume(
     logical_requests: dict | None = None,
     should_resume: Callable[[], bool] = lambda: True,
     replacement_lock: Any = None,
+    before_invoke: Callable[[dict, dict, dict], None] | None = None,
+    on_stopped: Callable[[dict, dict, dict, list], None] | None = None,
 ) -> dict:
     """Cold resume once per session/change; never resubmit a completed tool batch."""
     attempted = attempted if attempted is not None else set()
@@ -89,23 +99,30 @@ def invoke_with_resume(
         if owner != runtime["runtime_id"]:
             environment = runtime.get("environment", {})
             agent = plan["agent_name"]
-            if environment.get("provider") == "openshell":
-                encoded = native.invocation_result_environment(
-                    json.dumps(environment), agent, owner, request["request_id"]
-                )
-            else:
-                artifacts = plan.get("config", {}).get("runtime", {}).get(
-                    "artifacts"
-                ) or environment.get("artifacts")
-                root = (
-                    str(Path(plan.get("base_dir", ".")) / artifacts)
-                    if artifacts
-                    else None
-                )
-                encoded = native.invocation_result(
-                    root, agent, owner, request["request_id"]
-                )
-            saved = json.loads(encoded)
+            try:
+                if environment.get("provider") == "openshell":
+                    encoded = native.invocation_result_environment(
+                        json.dumps(environment), agent, owner, request["request_id"]
+                    )
+                else:
+                    artifacts = plan.get("config", {}).get("runtime", {}).get(
+                        "artifacts"
+                    ) or environment.get("artifacts")
+                    root = (
+                        str(Path(plan.get("base_dir", ".")) / artifacts)
+                        if artifacts
+                        else None
+                    )
+                    encoded = native.invocation_result(
+                        root, agent, owner, request["request_id"]
+                    )
+                saved = json.loads(encoded)
+            except Exception:
+                raise FabricRuntimeError(
+                    "The earlier request result is unavailable; completed work will not be replayed",
+                    stage="result",
+                    code="result_unavailable",
+                ) from None
             if saved is None:
                 raise FabricRuntimeError(
                     "The earlier request result is unavailable; completed work will not be replayed",
@@ -121,6 +138,8 @@ def invoke_with_resume(
                     stage="result",
                     code="invalid_result_target",
                 )
+            if "terminal_error" in previous:
+                saved["error"] = deepcopy(previous["terminal_error"])
             return saved
         if previous.get("continued"):
             current_request.update(input=CONTINUATION, acknowledge_recovery=True)
@@ -138,10 +157,19 @@ def invoke_with_resume(
     def finish(result: dict) -> dict:
         # Core owns the full persisted result. Keep only the original request's
         # fingerprint and owning runtime, so later replacements cannot replay it.
-        remember()
+        record = remember()
+        if (result.get("error") or {}).get("code") == "hermes_plugin_restart_loop":
+            record["terminal_error"] = deepcopy(result["error"])
         return result
 
+    result = None
     for _ in range(32):
+        if result is not None and not should_resume():
+            return finish(result)
+        if before_invoke is not None:
+            before_invoke(current_plan, current_runtime, current_request)
+        if result is not None and not should_resume():
+            return finish(result)
         result = json.loads(
             native.invoke_runtime(
                 json.dumps(current_plan),
@@ -166,18 +194,21 @@ def invoke_with_resume(
                 return finish(result)
             attempted.add(key)
             # A failed or unconfirmed stop must never be followed by another writer.
-            native.stop_runtime(json.dumps(current_plan), json.dumps(current_runtime))
+            stop_events = json.loads(
+                native.stop_runtime(
+                    json.dumps(current_plan), json.dumps(current_runtime)
+                )
+            )
+            if on_stopped is not None:
+                on_stopped(current_plan, current_runtime, result, stop_events)
             if not should_resume():
                 return finish(result)
             current_plan["session_ref"] = current_runtime["session_ref"]
             environment = current_runtime.get("environment", {})
             try:
-                if environment.get("provider") == "openshell":
-                    started = native.start_runtime_in(
-                        json.dumps(current_plan), json.dumps(environment)
-                    )
-                else:
-                    started = native.start_runtime(json.dumps(current_plan))
+                started = native.start_runtime_in(
+                    json.dumps(current_plan), json.dumps(environment)
+                )
             except Exception as error:
                 cleanup = getattr(error, "_fabric_cleanup_runtime_handle", None)
                 if cleanup is not None:

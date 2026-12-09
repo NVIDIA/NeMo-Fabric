@@ -895,9 +895,17 @@ def test_hermes_explicit_plugins_require_durable_sdk_at_admission(
     from nemo_fabric.capabilities import inspect_adapter
 
     config = _config(selection, adapter_id="nvidia.fabric.hermes")
-    config.runtime = RuntimeConfig(
-        keep_state=missing != "keep_state", artifacts=tmp_path / "artifacts"
-    )
+    config.runtime = RuntimeConfig(keep_state=True, artifacts=tmp_path / "artifacts")
+    descriptor = json.loads(ADAPTER_DESCRIPTORS["nvidia.fabric.hermes"].read_text())
+
+    def admit():
+        if operation == "plan":
+            return Fabric().plan(config, base_dir=tmp_path)
+        return inspect_adapter(config, descriptor, diagnostics=False)
+
+    admit()
+    if missing == "keep_state":
+        config.runtime.keep_state = False
     if missing == "sdk":
         config.harness.settings.update(
             {
@@ -905,9 +913,7 @@ def test_hermes_explicit_plugins_require_durable_sdk_at_admission(
                 "interfaces": {"api": {"enabled": True, "port": 8755}},
             }
         )
-    descriptor = json.loads(ADAPTER_DESCRIPTORS["nvidia.fabric.hermes"].read_text())
-    with pytest.raises(FabricConfigError):
-        if operation == "plan":
-            Fabric().plan(config, base_dir=tmp_path)
-        else:
-            inspect_adapter(config, descriptor, diagnostics=False)
+    with pytest.raises(
+        FabricConfigError, match="keep_state" if missing == "keep_state" else "sdk"
+    ):
+        admit()

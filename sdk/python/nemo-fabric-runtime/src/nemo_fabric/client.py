@@ -13,7 +13,7 @@ import math
 import os
 import re
 import time
-from threading import Lock
+from threading import Lock, RLock
 from collections import OrderedDict
 from collections.abc import Mapping
 from contextlib import AsyncExitStack
@@ -58,6 +58,7 @@ from nemo_fabric.types import (
     ServiceHandle,
     ServiceReference,
     RuntimeStatusReport,
+    RuntimeHandle,
 )
 
 try:
@@ -101,7 +102,7 @@ class Fabric:
         self._execution_participant = "caller_sdk"
         self._software_snapshot = None
         self._software_snapshot_lock = Lock()
-        self._runtime_records_lock = Lock()
+        self._runtime_records_lock = RLock()
         self._pending_runtime_starts: set[object] = set()
         self._runtimes: dict[str, Runtime] = {}
         self._stopped_status: OrderedDict[
@@ -307,33 +308,35 @@ class Fabric:
                 raise FabricConfigError(
                     "Runtime status supports local and OpenShell environments."
                 )
-        runtime = self._runtimes.get(runtime_id)
-        if runtime is not None:
-            handle = runtime.handle
-            environment_identity = (
-                handle.environment["provider"],
-                handle.environment["environment_id"],
-            )
-            report = RuntimeStatusReport.from_mapping(
-                {
-                    "runtime_id": runtime_id,
-                    "agent_name": handle.agent_name,
-                    "status": runtime.status.value,
-                    "handle": None
-                    if runtime.status is RuntimeStatus.STOPPED
-                    else handle.to_mapping(),
-                    "server_state": None,
-                }
-            )
-        else:
-            record = self._stopped_status.get(runtime_id)
-            if record is None:
-                raise FabricStateError(
-                    "The selected runtime is unavailable.",
-                    stage="status",
-                    code="runtime_unavailable",
+        with self._runtime_records_lock:
+            runtime = self._runtimes.get(runtime_id)
+            if runtime is not None:
+                handle = runtime.handle
+                environment_identity = (
+                    handle.environment["provider"],
+                    handle.environment["environment_id"],
                 )
-            environment_identity, report, _ = record
+                status = runtime.status
+                report = RuntimeStatusReport.from_mapping(
+                    {
+                        "runtime_id": runtime_id,
+                        "agent_name": handle.agent_name,
+                        "status": status.value,
+                        "handle": None
+                        if status is RuntimeStatus.STOPPED
+                        else handle.to_mapping(),
+                        "server_state": None,
+                    }
+                )
+            else:
+                record = self._stopped_status.get(runtime_id)
+                if record is None:
+                    raise FabricStateError(
+                        "The selected runtime is unavailable.",
+                        stage="status",
+                        code="runtime_unavailable",
+                    )
+                environment_identity, report, _ = record
         if report.agent_name != agent_name:
             raise FabricStateError(
                 "The request does not identify this agent.",
@@ -363,6 +366,18 @@ class Fabric:
         from pathlib import Path
 
         return str(Path(mapping["base_dir"]) / configured)
+
+    def _evict_stopped_runtime_records(self, *, reserve: int = 0) -> int:
+        """Caller holds the registry lock through admission or replacement."""
+        occupied = (
+            len(self._runtimes)
+            + len(self._stopped_status)
+            + len(self._pending_runtime_starts)
+        )
+        while occupied + reserve > _MAX_RUNTIME_RECORDS and self._stopped_status:
+            self._stopped_status.popitem(last=False)
+            occupied -= 1
+        return occupied
 
     def _record_stopped_runtime(
         self, runtime: Runtime, *, replaced: bool = False
@@ -697,7 +712,16 @@ class Fabric:
         cleanup = getattr(error, "_fabric_cleanup_runtime_handle", None)
         if cleanup is not None:
             cleanup_plan = getattr(error, "_fabric_cleanup_runtime_plan", None)
-            recovery = Runtime(client=self, plan=cleanup_plan or plan, runtime=cleanup)
+            with self._runtime_records_lock:
+                existing = self._runtimes.get(cleanup["runtime_id"])
+                recovery = (
+                    existing
+                    if existing is not None
+                    and existing.handle == RuntimeHandle.from_mapping(cleanup)
+                    else Runtime(
+                        client=self, plan=cleanup_plan or plan, runtime=cleanup
+                    )
+                )
             if cleanup_plan is not None:
                 del error._fabric_cleanup_runtime_plan
             recovery._status = RuntimeStatus.FAILED
@@ -1031,14 +1055,7 @@ class Fabric:
     ) -> Runtime:
         reservation = object()
         with self._runtime_records_lock:
-            occupied = (
-                len(self._runtimes)
-                + len(self._stopped_status)
-                + len(self._pending_runtime_starts)
-            )
-            while occupied >= _MAX_RUNTIME_RECORDS and self._stopped_status:
-                self._stopped_status.popitem(last=False)
-                occupied -= 1
+            occupied = self._evict_stopped_runtime_records(reserve=1)
             if occupied >= _MAX_RUNTIME_RECORDS:
                 raise FabricStateError(
                     "The client runtime limit has been reached; stop an owned runtime before starting another.",

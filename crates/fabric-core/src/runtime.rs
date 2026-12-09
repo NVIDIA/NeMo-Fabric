@@ -1394,6 +1394,15 @@ pub fn finish_failed_run_result(
         )? {
             result.events.extend(events);
             save_run_result(plan, runtime, &result)?;
+        } else if !local_runtime_is_retained(&runtime.runtime_id) {
+            // A stopped generation may have prepared finalization without ever
+            // dispatching its first invocation. Do not retain an orphan marker.
+            results::abort_finalization(
+                &root,
+                &runtime.agent_name,
+                &runtime.runtime_id,
+                &request.request_id,
+            )?;
         }
     }
     Ok(())
@@ -7813,6 +7822,46 @@ else:
             )
             .unwrap(),
             Some(result)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn one_shot_uninvoked_finalization_is_aborted_only_after_stop() {
+        let (root, plan) = local_host_plan("success");
+        let runtime = start_runtime(&plan).unwrap();
+        let request = RunRequest::text("not dispatched");
+        begin_run_result(&plan, &runtime, &request).unwrap();
+        let requests = root
+            .join("artifacts/.fabric")
+            .join(&runtime.runtime_id)
+            .join("requests");
+        let markers = || {
+            fs::read_dir(&requests)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| {
+                    path.extension()
+                        .is_some_and(|extension| extension == "finalizing")
+                })
+                .count()
+        };
+        assert_eq!(markers(), 1);
+        finish_failed_run_result(&plan, &runtime, &request, Vec::new()).unwrap();
+        assert_eq!(markers(), 1);
+        stop_runtime(&plan, &runtime).unwrap();
+        finish_failed_run_result(&plan, &runtime, &request, Vec::new()).unwrap();
+        assert_eq!(markers(), 0);
+        finish_failed_run_result(&plan, &runtime, &request, Vec::new()).unwrap();
+        assert!(
+            invocation_result(
+                &root.join("artifacts"),
+                &plan.agent_name,
+                &runtime.runtime_id,
+                &request.request_id
+            )
+            .unwrap()
+            .is_none()
         );
         fs::remove_dir_all(root).unwrap();
     }

@@ -300,3 +300,35 @@ async def test_resource_snapshot_on_unsupported_platform_raises_unsupported(
     assert result.system_stats.before.status == "unsupported"
     assert result.system_stats.after.status == "unsupported"
     assert result.system_stats.cpu_time_seconds_estimate is None
+
+
+async def test_snapshot_captures_one_generation_under_the_registry_lock(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import json
+
+    module = MagicMock()
+    runtime = _runtime_with_native(module)
+    lock = runtime._client._runtime_records_lock
+
+    def can_acquire():
+        acquired = lock.acquire(blocking=False)
+        if acquired:
+            lock.release()
+        return acquired
+
+    original = type(runtime._plan).to_mapping
+
+    def mapping(plan):
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            assert not executor.submit(can_acquire).result(timeout=2)
+        return original(plan)
+
+    monkeypatch.setattr(type(runtime._plan), "to_mapping", mapping)
+
+    def snapshot(*args):
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            assert executor.submit(can_acquire).result(timeout=2)
+        return json.dumps(_SNAPSHOT)
+
+    module.runtime_resource_snapshot.side_effect = snapshot
+    assert (await runtime.resource_snapshot()).runtime_id == "runtime-1"

@@ -24,7 +24,7 @@ from nemo_fabric_adapters.hermes import plugins
 
 
 def _environment_api() -> Any:
-    from pm.environments import committed_venv, site_packages
+    from pm.environments import committed_venv, site_packages, venv_command
     from pm.paths import repo_root
     import pm
 
@@ -33,6 +33,7 @@ def _environment_api() -> Any:
         root=root,
         committed_venv=lambda: committed_venv(root),
         site_packages=site_packages,
+        venv_command=lambda selected, options: venv_command(root, selected, options),
         sync_venv=lambda: _sync_environment(root),
     )
 
@@ -73,10 +74,19 @@ def prepare(home: Path, *, relay_enabled: bool) -> None:
             "nemo_fabric_adapters.hermes.runtime_support"
         )
         target = home / "plugins" / plugins.SUPPORT_PLUGIN
+        marker = target / ".fabric-owned"
         if target.is_symlink() or (
-            target.exists() and not (target / ".fabric-owned").is_file()
+            target.exists()
+            and (
+                marker.is_symlink()
+                or not marker.is_file()
+                or marker.read_text(encoding="utf-8") != "nvidia.fabric.hermes\n"
+            )
         ):
-            raise _support_error()
+            raise LifecycleError(
+                "hermes_support_environment_failed",
+                "The reserved fabric-runtime-support plugin path is not Fabric-owned; rename that existing entry before starting Hermes. Its files have not been changed.",
+            )
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(
@@ -87,7 +97,6 @@ def prepare(home: Path, *, relay_enabled: bool) -> None:
                     "nvidia.fabric.hermes\n", encoding="utf-8"
                 )
                 stage.rename(target)
-        changed = False
         for name, text in {
             "plugin.yaml": definition.joinpath("plugin.yaml")
             .read_text(encoding="utf-8")
@@ -102,7 +111,6 @@ def prepare(home: Path, *, relay_enabled: bool) -> None:
                 raise _support_error()
             if not path.exists() or path.read_text(encoding="utf-8") != text:
                 path.write_text(text, encoding="utf-8")
-                changed = True
         section = plugins.read_native_section(home)
         if plugins.SUPPORT_PLUGIN not in section.get(
             "enabled", []
@@ -123,10 +131,7 @@ def prepare(home: Path, *, relay_enabled: bool) -> None:
                 if name != plugins.SUPPORT_PLUGIN
             ]
             config["plugins"] = section
-            config_path.write_text(
-                yaml.safe_dump(config, sort_keys=False), encoding="utf-8"
-            )
-            changed = True
+            plugins.write_native_config(home, yaml.safe_dump(config, sort_keys=False))
 
         expected = {
             "nemo-fabric-adapters-hermes": version,
@@ -165,8 +170,7 @@ def prepare(home: Path, *, relay_enabled: bool) -> None:
             try:
                 subprocess.run(
                     [
-                        str(selected / "bin" / "python"),
-                        "-I",
+                        *api.venv_command(selected, ["-I"]),
                         "-c",
                         code,
                         json.dumps(expected),
@@ -180,7 +184,7 @@ def prepare(home: Path, *, relay_enabled: bool) -> None:
                 return False
             return True
 
-        if changed or installed != expected or not verify():
+        if installed != expected or not verify():
             api.sync_venv()
             selected = api.committed_venv()
             if not verify():
@@ -238,6 +242,7 @@ def inspect_state(home: Path) -> dict[str, Any]:
         plugins_loader, "installed_in_selected_environment", None
     )
     from hermes_cli.plugins_manifest import manifest_key
+    from hermes_cli.plugins_discovery import resolve_manifest_winners
 
     section = plugins.read_native_section(home)
     enabled = [
@@ -248,7 +253,7 @@ def inspect_state(home: Path) -> dict[str, Any]:
     manager = get_plugin_manager()
     listed = manager.list_plugins()
     observed = plugins.observed_plugins(enabled, listed)
-    manifests = collect_directory_manifests()
+    manifests = list(resolve_manifest_winners(collect_directory_manifests()).values())
     restart = False
     for name in enabled:
         matches = [
@@ -309,16 +314,30 @@ class PluginMonitor:
         ]
         paths.extend(self.home.glob("installs/*/facts.json"))
         paths.extend(self.home.glob("installs/*/publication.json"))
-        for directory in self.home.glob("plugins/*"):
-            paths.extend(
-                directory / name
-                for name in (
-                    "plugin.yaml",
-                    "plugin.yml",
-                    "pyproject.toml",
-                    "__init__.py",
-                )
-            )
+        roots = [self.home / "plugins"]
+        try:
+            from hermes_cli.plugins import get_bundled_plugins_dir, _env_enabled
+        except ImportError:
+            pass
+        else:
+            roots.append(get_bundled_plugins_dir())
+            if _env_enabled("HERMES_ENABLE_PROJECT_PLUGINS"):
+                roots.append(Path.cwd() / ".hermes/plugins")
+        for root in roots:
+            paths.append(root)
+            for pattern in ("*", "*/*"):
+                for directory in root.glob(pattern):
+                    if directory.is_dir():
+                        paths.extend(
+                            directory / name
+                            for name in (
+                                "plugin.yaml",
+                                "plugin.yml",
+                                "plugin.json",
+                                "pyproject.toml",
+                                "__init__.py",
+                            )
+                        )
         result = []
         for path in sorted(set(paths)):
             try:

@@ -76,6 +76,10 @@ def managed_environment_fixture(tmp_path, monkeypatch):
     api = MagicMock()
     api.committed_venv.return_value = selected
     api.site_packages.return_value = site
+    api.venv_command.side_effect = lambda selected, options: [
+        str(selected / "bin/python"),
+        *options,
+    ]
     monkeypatch.setattr(plugin_environment, "_environment_api", lambda: api)
     verify = MagicMock()
     monkeypatch.setattr(plugin_environment.subprocess, "run", verify)
@@ -187,7 +191,7 @@ def test_support_preparation_preserves_agent_choices_and_reuses_the_environment(
     assert (
         "[relay]==" in (home / "plugins/fabric-runtime-support/plugin.yaml").read_text()
     )
-    api.sync_venv.assert_called_once()
+    api.sync_venv.assert_not_called()
     api.sync_venv.reset_mock()
     plugin_environment.prepare(home, relay_enabled=True)
     api.sync_venv.assert_not_called()
@@ -220,6 +224,7 @@ def test_support_failures_are_explicit_and_do_not_expose_package_source_secrets(
 
     home, api, verify = managed_environment
     if failure == "resolver":
+        verify.side_effect = subprocess.CalledProcessError(1, ["python"])
         api.sync_venv.side_effect = RuntimeError(
             "https://credential:secret@package-source.invalid"
         )
@@ -534,14 +539,15 @@ def test_plugin_ownership_recovers_interrupted_publication(
     assert "owned" not in resumed.get("plugins", {}).get("enabled", [])
 
 
+@pytest.mark.parametrize("manifest", ["plugin.yaml", "plugin.json"])
 def test_legacy_selection_is_removed_but_verified_agent_install_survives(
-    tmp_path, plugin_config
+    tmp_path, plugin_config, manifest
 ):
     home = tmp_path
     (home / "config.yaml").write_text("plugins: {enabled: [old-mounted, installed]}\n")
     target = home / "plugins/installed"
     target.mkdir(parents=True)
-    (target / "plugin.yaml").write_text("name: installed\nversion: '1'\n")
+    (target / manifest).write_text(json.dumps({"name": "installed", "version": "1"}))
     (home / "plugins/.install-metadata.json").write_text(
         json.dumps(
             {
@@ -593,7 +599,7 @@ def test_support_preparation_can_retry_after_a_support_file_write_fails(
     with pytest.raises(LifecycleError):
         plugin_environment.prepare(home, relay_enabled=False)
     plugin_environment.prepare(home, relay_enabled=False)
-    api.sync_venv.assert_called_once()
+    api.sync_venv.assert_not_called()
 
 
 def test_support_retries_missing_extras_after_failed_sync(managed_environment):
@@ -601,7 +607,11 @@ def test_support_retries_missing_extras_after_failed_sync(managed_environment):
 
     home, api, verify = managed_environment
     api.sync_venv.side_effect = [RuntimeError("failed sync"), None]
-    verify.side_effect = [subprocess.CalledProcessError(1, ["python"]), None]
+    verify.side_effect = [
+        subprocess.CalledProcessError(1, ["python"]),
+        subprocess.CalledProcessError(1, ["python"]),
+        None,
+    ]
     with pytest.raises(LifecycleError):
         plugin_environment.prepare(home, relay_enabled=True)
     plugin_environment.prepare(home, relay_enabled=True)
@@ -655,3 +665,232 @@ def test_internal_support_plugin_does_not_require_sdk_execution(
     plugins.validate_persistence(
         plugin_config, plugin_context, [plugins.SUPPORT_PLUGIN]
     )
+
+
+def test_interrupted_support_config_write_keeps_published_config_and_ownership(
+    managed_environment, monkeypatch
+):
+    import io
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    home, api, verify = managed_environment
+    record = home / plugins.SETTINGS_RECORD
+    record.write_text('{"enabled": ["owned"]}')
+    before, ownership = (home / "config.yaml").read_bytes(), record.read_bytes()
+    original = io.open
+
+    def open_file(file, mode="r", *args, **kwargs):
+        stream = original(file, mode, *args, **kwargs)
+        if "w" not in mode or not (
+            isinstance(file, int) or Path(file) == home / "config.yaml"
+        ):
+            return stream
+        wrapped = MagicMock(wraps=stream)
+        wrapped.__enter__.return_value = wrapped
+        wrapped.__exit__.side_effect = stream.__exit__
+
+        def write(text):
+            stream.write(text[:12])
+            stream.flush()
+            raise OSError("interrupted config write")
+
+        wrapped.write.side_effect = write
+        return wrapped
+
+    with monkeypatch.context() as patch:
+        patch.setattr(io, "open", open_file)
+        with pytest.raises(LifecycleError):
+            plugin_environment.prepare(home, relay_enabled=False)
+    assert (home / "config.yaml").read_bytes() == before
+    assert record.read_bytes() == ownership
+    plugin_environment.prepare(home, relay_enabled=False)
+    assert plugins.SUPPORT_PLUGIN in plugins.read_native_section(home)["enabled"]
+    assert record.read_bytes() == ownership
+
+
+@pytest.mark.parametrize("failure", ["utf8", "read"])
+def test_retained_config_read_failures_have_a_structured_code(
+    tmp_path, monkeypatch, failure
+):
+    path = tmp_path / "config.yaml"
+    path.write_bytes(b"\xff")
+    if failure == "read":
+        original = Path.read_text
+
+        def read(selected, *args, **kwargs):
+            if selected == path:
+                raise PermissionError("private native path")
+            return original(selected, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read)
+    with pytest.raises(LifecycleError) as caught:
+        plugins.read_native_section(tmp_path)
+    assert caught.value.code == "hermes_invalid_config"
+    assert "private native path" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        {"enabled": "plugin"},
+        {"disabled": 1},
+        {"enabled": [{}]},
+        {"entries": []},
+        {"entries": {"plugin": None}},
+    ],
+)
+def test_retained_config_rejects_invalid_plugin_field_shapes(tmp_path, section):
+    (tmp_path / "config.yaml").write_text(json.dumps({"plugins": section}))
+    with pytest.raises(LifecycleError) as caught:
+        plugins.read_native_section(tmp_path)
+    assert caught.value.code == "hermes_invalid_config"
+
+
+def test_empty_retained_selections_can_be_merged_and_inspected(tmp_path, plugin_config):
+    (tmp_path / "config.yaml").write_text(
+        "plugins: {enabled: null, disabled: null, entries: null}\n"
+    )
+    section = plugins.read_native_section(tmp_path)
+    assert section == {"enabled": [], "disabled": [], "entries": {}}
+    assert plugins.merge_native_section(tmp_path, {}) == {}
+
+
+def test_plugin_free_start_can_bootstrap_support_offline(managed_environment):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    home, api, verify = managed_environment
+    (home / "config.yaml").write_text("{}")
+    api.sync_venv.side_effect = RuntimeError("package sources unavailable")
+    plugin_environment.prepare(home, relay_enabled=False)
+    api.sync_venv.assert_not_called()
+    verify.assert_called_once()
+    assert plugins.SUPPORT_PLUGIN in plugins.read_native_section(home)["enabled"]
+
+
+@pytest.mark.parametrize("manifest", ["plugin.yaml", "plugin.yml", "plugin.json"])
+@pytest.mark.parametrize("category", [False, True])
+def test_portable_and_category_manifest_edits_invalidate_inspection(
+    tmp_path, monkeypatch, manifest, category
+):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    directory = tmp_path / "plugins" / ("category/probe" if category else "probe")
+    directory.mkdir(parents=True)
+    path = directory / manifest
+    path.write_text('{"name":"probe","version":"1"}')
+    inspect = MagicMock(return_value={"plugins": [], "restart_required": False})
+    monkeypatch.setattr(plugin_environment, "inspect_state", inspect)
+    monitor = plugin_environment.PluginMonitor(tmp_path, enabled=True)
+    monitor.check()
+    monitor.check()
+    inspect.assert_called_once()
+    path.write_text('{"name":"probe","version":"2.0"}')
+    inspect.return_value = {"plugins": [], "restart_required": True}
+    assert monitor.check()["restart_required"] is True
+    assert inspect.call_count == 2
+
+
+@pytest.mark.parametrize("genuine", [False, True])
+def test_inspection_uses_native_manifest_winners(tmp_path, monkeypatch, genuine):
+    pytest.importorskip("run_agent")
+    from hermes_cli import plugins as native, plugins_loader
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    (tmp_path / "config.yaml").write_text("plugins: {enabled: [kanban]}\n")
+    bundled, user = MagicMock(), MagicMock()
+    for manifest, source, path, version in [
+        (bundled, "bundled", "/bundled/kanban", "1"),
+        (user, "user", "/user/kanban" if genuine else "/user/impostor", "2"),
+    ]:
+        manifest.name = manifest.key = "kanban"
+        manifest.source, manifest.path, manifest.version = source, path, version
+    manager = MagicMock()
+    manager.list_plugins.return_value = [
+        {
+            "name": "kanban",
+            "key": "kanban",
+            "enabled": True,
+            "version": "1",
+            "error": None,
+        }
+    ]
+    manager._plugins = {"kanban": MagicMock(manifest=bundled)}
+    monkeypatch.setattr(native, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(native, "collect_directory_manifests", lambda: [bundled, user])
+    monkeypatch.setattr(
+        plugins_loader,
+        "missing_python_dependencies",
+        lambda manifest: [],
+        raising=False,
+    )
+    assert plugin_environment.inspect_state(tmp_path)["restart_required"] is genuine
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf '%s\n' 'hermes plugins enable example'",
+        "echo 'plugins install example'",
+        "python -c 'print(\"hermes plugins update x\")'",
+    ],
+)
+def test_mentioning_a_plugin_command_does_not_require_persistence(
+    plugin_config, plugin_context, command
+):
+    plugin_context.state_dir = None
+    assert (
+        plugins.validate_enabling_tool(
+            plugin_config, plugin_context, "terminal", {"command": command}
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo ready && hermes plugins enable example",
+        "env X=1 python -m hermes_cli.main plugins install example",
+        "/opt/bin/hermes plugins update example",
+    ],
+)
+def test_actual_shell_plugin_commands_still_require_persistence(
+    plugin_config, plugin_context, command
+):
+    plugin_context.state_dir = None
+    refusal = plugins.validate_enabling_tool(
+        plugin_config, plugin_context, "terminal", {"command": command}
+    )
+    assert refusal["action"] == "block"
+
+
+def test_support_verification_uses_the_native_environment_command(managed_environment):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    home, api, verify = managed_environment
+    command = ["payload-python.exe", "-I", "venv-entry.py", "selected-site-packages"]
+    api.venv_command.side_effect = None
+    api.venv_command.return_value = command
+    plugin_environment.prepare(home, relay_enabled=False)
+    assert verify.call_args.args[0][: len(command)] == command
+    api.venv_command.assert_called_once_with(api.committed_venv.return_value, ["-I"])
+    api.sync_venv.assert_not_called()
+
+
+@pytest.mark.parametrize("marker", [None, "other-adapter\n"])
+def test_unowned_support_conflict_gives_a_migration_path_without_overwriting(
+    managed_environment, marker
+):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    home, api, verify = managed_environment
+    conflict = home / "plugins" / plugins.SUPPORT_PLUGIN
+    conflict.mkdir(parents=True)
+    content = conflict / "mine.txt"
+    content.write_text("retained user files")
+    if marker is not None:
+        (conflict / ".fabric-owned").write_text(marker)
+    with pytest.raises(LifecycleError, match="rename"):
+        plugin_environment.prepare(home, relay_enabled=False)
+    assert content.read_text() == "retained user files"
+    api.sync_venv.assert_not_called()

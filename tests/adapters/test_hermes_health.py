@@ -364,3 +364,30 @@ async def test_health_obtains_fresh_evidence_after_an_older_probe_fails(
     finally:
         release.set()
         await asyncio.gather(pending, checking, return_exceptions=True)
+
+
+async def test_readiness_observes_plugin_enablement_committed_during_diagnostics(
+    hermes_health, monkeypatch
+):
+    runtime, agent = hermes_health
+    entered, release = threading.Event(), threading.Event()
+    original = agent.get_activity_summary.return_value
+
+    def diagnostic():
+        entered.set()
+        assert release.wait(5)
+        return original
+
+    agent.get_activity_summary.side_effect = diagnostic
+    observed = [True]
+    monkeypatch.setattr(runtime, "_observed_plugins", lambda: [{"loaded": observed[0]}])
+    task = asyncio.create_task(runtime.check("ready"))
+    try:
+        async with asyncio.timeout(3):
+            while not entered.is_set():
+                await asyncio.sleep(0.01)
+        observed[0] = False
+    finally:
+        release.set()
+    result = await task
+    assert (result["outcome"], result["reason_code"]) == ("failed", "health_failed")

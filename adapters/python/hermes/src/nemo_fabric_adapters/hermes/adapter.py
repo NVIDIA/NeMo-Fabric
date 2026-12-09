@@ -717,9 +717,7 @@ class HermesRuntime:
         if isinstance(messages, list):
             self._conversation_history = messages
         if pause := result.get("_fabric_plugin_pause"):
-            return self._plugin_pause_result(
-                pause, before_invocation=False, messages=messages
-            )
+            return self._plugin_pause_result(pause, before_invocation=False)
         unavailable_mcp_servers = await self._refresh_unavailable_mcp_servers()
         reported_error = result.get("error")
         failed = (
@@ -888,7 +886,6 @@ class HermesRuntime:
         observation: dict[str, Any],
         *,
         before_invocation: bool,
-        messages: list[Any],
     ) -> AgentRunResult:
         return AgentRunResult(
             status=AgentRunStatus.FAILED,
@@ -896,8 +893,8 @@ class HermesRuntime:
             if self._native_session
             else None,
             output={
-                "plugins": observation["plugins"],
-                "messages": messages,
+                # Conversation and plugin inventories remain in native storage.
+                # Keep the lifecycle signal independent of user-output size.
                 "plugin_restart": {
                     "fingerprint": observation["fingerprint"],
                     "before_invocation": before_invocation,
@@ -916,7 +913,6 @@ class HermesRuntime:
         return self._plugin_pause_result(
             observation,
             before_invocation=before_invocation,
-            messages=self._conversation_history or [],
         )
 
     async def _stage_bundled_skills(self, plan: skills.SkillPlan) -> None:
@@ -1395,12 +1391,6 @@ class HermesRuntime:
             return observed("failed", "session_closed")
         if level != "live" and not callable(agent.run_conversation):
             return observed("failed", "endpoint_unavailable")
-        if level == "ready":
-            try:
-                if any(not row["loaded"] for row in self._observed_plugins()):
-                    return observed("failed", "health_failed")
-            except Exception:
-                return result
         try:
             async with self._health_lock:
                 pending = self._health_task
@@ -1437,6 +1427,12 @@ class HermesRuntime:
             if getattr(agent, "_memory_provider_shutdown", False):
                 return observed("failed", "session_closed")
             return result
+        if level == "ready":
+            try:
+                if any(not row["loaded"] for row in self._observed_plugins()):
+                    return observed("failed", "health_failed")
+            except Exception:
+                return result
         return observed("passed", None)
 
     async def stop(self) -> None:

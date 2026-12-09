@@ -103,6 +103,9 @@ def mock_native_fixture() -> MagicMock:
         _plan()
     )
     mock_native.start_runtime.return_value = json.dumps(_runtime())
+    mock_native.start_runtime_in.side_effect = lambda plan, environment: (
+        mock_native.start_runtime(plan)
+    )
 
     def invoke(plan_json: str, runtime_json: str, request_json: str) -> str:
         request = json.loads(request_json)
@@ -221,6 +224,7 @@ async def test_plugin_cold_resume_updates_the_handle_and_client_registry(
         mock_native.start_runtime.side_effect = error
         with pytest.raises(FabricRuntimeError) as caught:
             await runtime.invoke(input="original task")
+        assert caught.value.cleanup_runtime is runtime
         assert caught.value.cleanup_runtime.runtime_id == "runtime-2"
         assert runtime._plan.session_ref.session_id == "native-1"
     else:
@@ -2183,3 +2187,201 @@ def test_cleanup_runtime_retains_the_replacement_binding_plan(native_client):
     )
     assert failure.cleanup_runtime._plan.session_ref.session_id == "restored"
     assert not hasattr(failure, "_fabric_cleanup_runtime_plan")
+
+
+def test_replacement_keeps_the_admission_slot_locked(
+    native_client, mock_native, monkeypatch
+):
+    runtime = _runtime_wrapper(mock_native)
+    runtime._client = native_client
+    native_client._runtimes[runtime.runtime_id] = runtime
+    original = native_client._record_stopped_runtime
+
+    def can_acquire():
+        acquired = native_client._runtime_records_lock.acquire(blocking=False)
+        if acquired:
+            native_client._runtime_records_lock.release()
+        return acquired
+
+    def record(*args, **kwargs):
+        original(*args, **kwargs)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            assert not executor.submit(can_acquire).result(timeout=2), (
+                "admission slot released during replacement"
+            )
+
+    monkeypatch.setattr(native_client, "_record_stopped_runtime", record)
+    runtime._adopt_plugin_runtime(_plan(), _runtime("runtime-2"))
+
+
+async def test_status_snapshots_are_captured_under_the_registry_lock(
+    native_client, mock_native, monkeypatch
+):
+    runtime = await native_client.start_runtime(_config())
+    entries = dict(native_client._runtimes)
+    registry = MagicMock(wraps=entries)
+
+    def can_acquire():
+        acquired = native_client._runtime_records_lock.acquire(blocking=False)
+        if acquired:
+            native_client._runtime_records_lock.release()
+        return acquired
+
+    def get(identifier):
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            assert not executor.submit(can_acquire).result(timeout=2), (
+                "status read can race with replacement"
+            )
+        return entries.get(identifier)
+
+    registry.get.side_effect = get
+    monkeypatch.setattr(native_client, "_runtimes", registry)
+    report = await native_client.runtime_status(
+        runtime_id=runtime.runtime_id, agent_name="demo"
+    )
+    assert report.runtime_id == report.handle.runtime_id == runtime.runtime_id
+
+
+def test_replacements_evict_only_stopped_records_and_preserve_pending_slots(
+    native_client, mock_native, monkeypatch
+):
+    monkeypatch.setattr(client_mod, "_MAX_RUNTIME_RECORDS", 3)
+    owner = Runtime(client=native_client, plan=_plan(), runtime=_runtime())
+    other = Runtime(client=native_client, plan=_plan(), runtime=_runtime("other"))
+    native_client._runtimes.update({owner.runtime_id: owner, other.runtime_id: other})
+    reservation = object()
+    native_client._pending_runtime_starts.add(reservation)
+    for index in range(5):
+        owner._adopt_plugin_runtime(_plan(), _runtime(f"replacement-{index}"))
+        assert (
+            len(native_client._runtimes)
+            + len(native_client._stopped_status)
+            + len(native_client._pending_runtime_starts)
+            <= 3
+        )
+        assert native_client._runtimes["other"] is other
+        assert reservation in native_client._pending_runtime_starts
+
+
+@pytest.fixture(name="plugin_runtime")
+def plugin_runtime_fixture(native_client, mock_native):
+    plan = _plan()
+    plan["config"]["runtime"] = {"keep_state": True, "artifacts": "/artifacts"}
+    plan["capabilities"]["session_resume"] = True
+    plan["adapter_descriptor"]["descriptor"]["adapter_id"] = "nvidia.fabric.hermes"
+    ref = {
+        "schema_version": "fabric.session_ref/v1alpha1",
+        "adapter_id": "nvidia.fabric.hermes",
+        "session_id": "native-1",
+    }
+    handle = {**_runtime(), "adapter_id": "nvidia.fabric.hermes", "session_ref": ref}
+    original = mock_native.invoke_runtime.side_effect
+
+    def invoke(*args):
+        result = json.loads(original(*args))
+        result.update(
+            adapter_id="nvidia.fabric.hermes",
+            session_ref=ref,
+            status="failed",
+            error={
+                "stage": "invoke",
+                "code": "hermes_plugin_restart_required",
+                "message": "restart",
+            },
+            output={
+                "plugin_restart": {"fingerprint": "a" * 64, "before_invocation": False}
+            },
+        )
+        return json.dumps(result)
+
+    mock_native.invoke_runtime.side_effect = invoke
+    mock_native.start_runtime_in.side_effect = None
+    mock_native.start_runtime_in.return_value = json.dumps(
+        {**handle, "runtime_id": "runtime-2"}
+    )
+    runtime = Runtime(client=native_client, plan=plan, runtime=handle)
+    native_client._runtimes[runtime.runtime_id] = runtime
+    return runtime
+
+
+@pytest.mark.parametrize("phase", ["invoke", "start"])
+async def test_cancelled_plugin_turn_never_dispatches_a_continuation(
+    plugin_runtime, mock_native, phase
+):
+    runtime = plugin_runtime
+    entered, release = threading.Event(), threading.Event()
+    selected = (
+        mock_native.invoke_runtime
+        if phase == "invoke"
+        else mock_native.start_runtime_in
+    )
+    original = (
+        selected.side_effect
+        if phase == "invoke"
+        else lambda *args: selected.return_value
+    )
+
+    def block(*args):
+        entered.set()
+        assert release.wait(5)
+        return original(*args)
+
+    selected.side_effect = block
+    task = asyncio.create_task(runtime.invoke(input="install plugin"))
+    try:
+        assert await _wait_for(entered)
+        task.cancel()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    mock_native.invoke_runtime.assert_called_once()
+    assert mock_native.start_runtime_in.call_count == (phase == "start")
+    assert json.loads(mock_native.stop_runtime.call_args.args[1])["runtime_id"] == (
+        "runtime-2" if phase == "start" else "runtime-1"
+    )
+    assert runtime.status is RuntimeStatus.STOPPED
+
+
+async def test_historical_read_failure_does_not_fail_the_current_runtime(
+    plugin_runtime, mock_native
+):
+    runtime = plugin_runtime
+
+    def complete(plan, handle, request):
+        handle, request = json.loads(handle), json.loads(request)
+        return json.dumps(
+            {
+                "agent_name": "demo",
+                "harness": "hermes",
+                "adapter_kind": "python",
+                "adapter_id": "nvidia.fabric.hermes",
+                "runtime_id": handle["runtime_id"],
+                "session_ref": handle["session_ref"],
+                "invocation_id": "invocation-" + request["request_id"],
+                "request_id": request["request_id"],
+                "status": "succeeded",
+                "output": "done",
+            }
+        )
+
+    mock_native.invoke_runtime.side_effect = complete
+    request = RunRequest(request_id="older-request", input="completed work")
+    await runtime.invoke(request=request)
+    plan = runtime._plan.to_mapping()
+    plan["session_ref"] = runtime.session_ref.to_mapping()
+    runtime._adopt_plugin_runtime(
+        plan, {**runtime.handle.to_mapping(), "runtime_id": "runtime-2"}
+    )
+    mock_native.invocation_result.side_effect = FabricRuntimeError(
+        "storage unavailable", stage="result", code="result_storage_failed"
+    )
+    with pytest.raises(FabricRuntimeError) as caught:
+        await runtime.invoke(request=request)
+    assert caught.value.code == "result_unavailable"
+    assert runtime.status is RuntimeStatus.ACTIVE
+    assert mock_native.invoke_runtime.call_count == 1
+    assert (await runtime.invoke(input="new turn")).status == "succeeded"
+    assert mock_native.invoke_runtime.call_count == 2

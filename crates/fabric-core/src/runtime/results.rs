@@ -270,6 +270,44 @@ fn finalization_path(requests: &Path, request_id: &str) -> PathBuf {
     requests.join(format!("{}.finalizing", index_name(request_id)))
 }
 
+pub(super) fn abort_finalization(
+    root: &Path,
+    agent: &str,
+    runtime_id: &str,
+    request_id: &str,
+) -> Result<()> {
+    if !leaf(runtime_id)
+        || [agent, request_id]
+            .iter()
+            .any(|value| value.trim().is_empty() || value.contains('\0'))
+    {
+        return Err(failure(runtime_id, "invalid_result_target"));
+    }
+    if !root.join(".fabric").join(runtime_id).exists() {
+        return Ok(());
+    }
+    let runtime = runtime_directory(root, runtime_id, false)?;
+    if !runtime.join("requests").exists() {
+        return Ok(());
+    }
+    let requests = directory(&runtime, "requests", false, runtime_id)?;
+    let path = finalization_path(&requests, request_id);
+    let Some(marker) = read::<Finalization>(&path, runtime_id)? else {
+        return Ok(());
+    };
+    if marker.agent_name != agent
+        || marker.runtime_id != runtime_id
+        || marker.request_id != request_id
+    {
+        return Err(failure(runtime_id, "invalid_result_target"));
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(failure(runtime_id, "result_storage_failed")),
+    }
+}
+
 pub(super) fn begin_finalization(
     root: &Path,
     agent: &str,
