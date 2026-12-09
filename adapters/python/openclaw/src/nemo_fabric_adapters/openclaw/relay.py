@@ -35,9 +35,9 @@ SETTING = "relay_plugin_path"
 FIELD = f"harness.settings.{SETTING}"
 EMITTER = "openclaw/nemo-relay"
 STATUS_METHOD = "nemoRelay.status"
-# Stable plugin releases matching the Relay lines NeMo Fabric supports.
-SUPPORTED_VERSION = re.compile(r"(0\.11|1\.0)\.(0|[1-9]\d*)")
-SUPPORTED_VERSIONS = "0.11.x or 1.0.x"
+# Stable plugin releases on the Relay line NeMo Fabric supports (nemo-relay <0.12).
+SUPPORTED_VERSION = re.compile(r"0\.11\.(0|[1-9]\d*)")
+SUPPORTED_VERSIONS = "0.11.x"
 # The plugin starts its Relay host as a Gateway service; wait briefly for it.
 STATUS_POLL_SECONDS = 0.25
 

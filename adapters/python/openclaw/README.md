@@ -158,7 +158,7 @@ The following settings are specific to the OpenClaw adapter:
 | `shutdown_timeout_seconds` | `15` | Graceful Gateway shutdown timeout. OpenClaw's descriptor allows 30 seconds for the complete adapter stop. Overrides must leave time for cleanup within that limit. Stop reports an error if the Gateway process is still running after cleanup. |
 | `connect_timeout_seconds` | `10` | Local HTTP connection timeout. |
 | `read_timeout_seconds` | None | Local HTTP response timeout. When unset, the invocation timeout bounds the response. |
-| `relay_plugin_path` | None | Folder of an installed `nemo-relay-openclaw` 0.11.x or 1.0.x package. Required when NeMo Relay telemetry is enabled; refer to [NeMo Relay Telemetry](#nemo-relay-telemetry). |
+| `relay_plugin_path` | None | Folder of an installed `nemo-relay-openclaw` 0.11.x package. Required when NeMo Relay telemetry is enabled; refer to [NeMo Relay Telemetry](#nemo-relay-telemetry). |
 | `agents.defaults.compaction.memoryFlush.enabled` | OpenClaw native default | Pre-compaction memory flush turn. Compaction itself still runs. |
 | `tools.exec.notifyOnExit` | OpenClaw native default | Notification when a backgrounded `exec` process exits. |
 | `tools.toolSearch` | OpenClaw native default | Tool search for large tool catalogs. |
@@ -192,11 +192,11 @@ With native browser or terminal access enabled, runtime activity is `unknown`; h
 
 The adapter records NeMo Relay telemetry through Relay's own OpenClaw plugin, the
 `nemo-relay-openclaw` npm package with plugin ID `nemo-relay`. Install a 0.11.x
-or 1.0.x release, then point `relay_plugin_path` at the installed package
-folder. Relative paths are resolved from the NeMo Fabric base directory.
+release, then point `relay_plugin_path` at the installed package folder.
+Relative paths are resolved from the NeMo Fabric base directory.
 
 ```bash
-npm install --prefix ./openclaw-relay nemo-relay-openclaw@0.11.1
+npm install --prefix ./openclaw-relay nemo-relay-openclaw@0.11
 ```
 
 ```python

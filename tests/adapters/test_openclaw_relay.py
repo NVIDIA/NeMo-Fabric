@@ -41,7 +41,7 @@ def mock_openclaw_fixture(repo_root: Path) -> Path:
 @pytest.fixture(name="plugin_dir")
 def plugin_dir_fixture(tmp_path: Path) -> Path:
     """A stand-in for an installed nemo-relay-openclaw package folder."""
-    return _plugin(tmp_path / "node_modules/nemo-relay-openclaw", "1.0.0")
+    return _plugin(tmp_path / "node_modules/nemo-relay-openclaw", "0.11.3")
 
 
 @pytest.fixture(name="relay_env", autouse=True)
@@ -226,7 +226,7 @@ def test_relay_loads_plugin_with_fabric_relay_config(
     }
     # An allowlist would block every other plugin, so none is written.
     assert "allow" not in generated["plugins"]
-    assert plugin.version == "1.0.0"
+    assert plugin.version == "0.11.3"
 
 
 def test_relay_keeps_shared_config_plugin(mock_openclaw, plugin_dir, tmp_path):
@@ -322,7 +322,7 @@ def test_retained_state_drops_relay_when_a_later_runtime_turns_it_off(
 # Plugin and configuration checks
 
 
-@pytest.mark.parametrize("version", ["0.11.0", "0.11.1", "1.0.0", "1.0.3"])
+@pytest.mark.parametrize("version", ["0.11.0", "0.11.1", "0.11.3", "0.11.12"])
 def test_relay_accepts_supported_plugin_versions(mock_openclaw, tmp_path, version):
     plugin_dir = _plugin(tmp_path / "plugin", version)
     config = _config(mock_openclaw, plugin_dir)
@@ -333,7 +333,9 @@ def test_relay_accepts_supported_plugin_versions(mock_openclaw, tmp_path, versio
     assert plugin.version == version
 
 
-@pytest.mark.parametrize("version", ["0.10.4", "0.12.0", "1.1.0", "1.0.0-rc.1", None])
+@pytest.mark.parametrize(
+    "version", ["0.10.4", "0.12.0", "1.0.0", "1.0.0-rc.6", "0.11.4-beta.1", None]
+)
 def test_relay_rejects_unsupported_plugin_versions(mock_openclaw, tmp_path, version):
     plugin_dir = _plugin(tmp_path / "plugin", version)
     config = _config(mock_openclaw, plugin_dir)
@@ -347,7 +349,7 @@ def test_relay_rejects_unsupported_plugin_versions(mock_openclaw, tmp_path, vers
 
 
 def test_relay_rejects_a_folder_that_is_not_the_plugin(mock_openclaw, tmp_path):
-    plugin_dir = _plugin(tmp_path / "plugin", "1.0.0", name="other-plugin")
+    plugin_dir = _plugin(tmp_path / "plugin", "0.11.3", name="other-plugin")
     config = _config(mock_openclaw, plugin_dir)
     context = _context(tmp_path)
 
@@ -634,7 +636,7 @@ async def test_relay_runtime_reports_artifacts_and_writes_atif_at_stop(
         "enabled": True,
         "emitter": "openclaw/nemo-relay",
         "plugin_path": str(plugin_dir.resolve()),
-        "plugin_version": "1.0.0",
+        "plugin_version": "0.11.3",
     }
     assert result.output["relay_artifacts"] == [
         {"kind": "atof", "path": str((output / "events.atof.jsonl").resolve())}

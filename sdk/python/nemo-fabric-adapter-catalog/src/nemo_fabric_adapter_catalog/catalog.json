@@ -2968,7 +2968,7 @@
               "type": "number"
             },
             "relay_plugin_path": {
-              "description": "Folder of an installed nemo-relay-openclaw 0.11.x or 1.0.x package, loaded into a NeMo Fabric-owned Gateway when Relay telemetry is enabled. Relative paths are resolved from the NeMo Fabric base directory. Attached Gateways reject it.",
+              "description": "Folder of an installed nemo-relay-openclaw 0.11.x package, loaded into a NeMo Fabric-owned Gateway when Relay telemetry is enabled. Relative paths are resolved from the NeMo Fabric base directory. Attached Gateways reject it.",
               "minLength": 1,
               "type": "string"
             },
@@ -3095,7 +3095,7 @@
         "name": "nemo-fabric-adapters-openclaw",
         "version": "0.8.0"
       },
-      "sha256": "8520deaa1790cc9d2d91440427788640f3bfa7f73e1c9aa616e8fd036b202a66",
+      "sha256": "cffda0bbe7f43c8573176d80adde09c4568e9d481379d8783215d3378ba8607d",
       "source": "adapters/python/openclaw/openclaw.fabric-adapter.json"
     },
     "nvidia.fabric.opencode": {

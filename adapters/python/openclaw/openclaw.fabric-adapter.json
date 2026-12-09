@@ -166,7 +166,7 @@
       "relay_plugin_path": {
         "type": "string",
         "minLength": 1,
-        "description": "Folder of an installed nemo-relay-openclaw 0.11.x or 1.0.x package, loaded into a NeMo Fabric-owned Gateway when Relay telemetry is enabled. Relative paths are resolved from the NeMo Fabric base directory. Attached Gateways reject it."
+        "description": "Folder of an installed nemo-relay-openclaw 0.11.x package, loaded into a NeMo Fabric-owned Gateway when Relay telemetry is enabled. Relative paths are resolved from the NeMo Fabric base directory. Attached Gateways reject it."
       },
       "agents": {
         "type": "object",
