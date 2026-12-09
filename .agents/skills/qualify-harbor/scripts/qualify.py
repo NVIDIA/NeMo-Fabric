@@ -942,6 +942,7 @@ def valid_selection(selected: dict, row: dict, target: dict | None = None) -> bo
 
 def selection_payload(plan: dict, row: dict) -> dict:
     from nemo_fabric.integrations.harbor.fabric_agent import build_harbor_config
+    from nemo_fabric.integrations.harbor.models import HarborRelayExportOptions
 
     paths = (
         [
@@ -975,6 +976,12 @@ def selection_payload(plan: dict, row: dict) -> dict:
         max_turns=row.get("max_turns"),
         enabled_tools=row.get("enabled_tools"),
         telemetry=effective_telemetry(row),
+        # The bridge keeps raw ATOF off when it selects Relay for a trajectory.
+        relay_export=(
+            HarborRelayExportOptions.model_validate({"atof": {"enabled": False}})
+            if row["telemetry"] is None and effective_telemetry(row) == "relay"
+            else None
+        ),
         discovery_paths=tuple(paths),
         **provider_options,
     )

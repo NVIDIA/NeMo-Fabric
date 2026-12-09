@@ -108,7 +108,7 @@ The task runner validates telemetry after the one-shot NeMo Fabric runtime shuts
 `--ak 'fabric_trajectory={"required": true}'` requires a valid canonical ATIF
 trajectory for each trial. Host construction selects Relay ATIF from the
 adapter descriptor, enabling Relay when `fabric_telemetry` is unset, and fails
-with `trajectory_unsupported` or `trajectory_source_disabled` otherwise. The
+with `trajectory_unsupported` or `trajectory_source_disabled` otherwise. When it enables Relay this way, raw ATOF export stays off unless `fabric_relay_export` sets `atof.enabled`. The
 task runner writes a `trajectory` verdict into `telemetry-validation.json`.
 After a completed run, the host fetches that verdict and the canonical file,
 checks the hash and Harbor's `Trajectory` model, and raises
