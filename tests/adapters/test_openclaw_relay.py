@@ -399,6 +399,20 @@ def test_relay_rejects_another_copy_under_a_plugin_folder(
     assert caught.value.metadata["path"] == str(other.resolve())
 
 
+@pytest.mark.parametrize(
+    "name", ["relay.bak", "relay.backup-2026", "relay.disabled", "node_modules", "Dist"]
+)
+def test_relay_ignores_copies_in_child_folders_openclaw_skips(
+    mock_openclaw, plugin_dir, tmp_path, name
+):
+    # OpenClaw skips backup, disabled and build folders when it scans children.
+    _plugin(tmp_path / "plugins" / name, "0.11.1")
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+    section["load"]["paths"].insert(0, str(tmp_path / "plugins"))
+
+    relay.check_effective_plugins(section, plugin)
+
+
 def test_relay_accepts_a_plugin_folder_holding_only_its_own_copy(
     mock_openclaw, plugin_dir, tmp_path
 ):

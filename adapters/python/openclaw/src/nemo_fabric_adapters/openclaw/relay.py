@@ -41,6 +41,21 @@ SUPPORTED_VERSION = re.compile(r"0\.11\.(0|[1-9]\d*)")
 SUPPORTED_VERSIONS = "0.11.x"
 # The plugin starts its Relay host as a Gateway service; wait briefly for it.
 STATUS_POLL_SECONDS = 0.25
+# Child folder names OpenClaw skips when it scans a load path for plugins.
+SKIPPED_CHILD_FOLDERS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".turbo",
+        ".yarn",
+        ".yarn-cache",
+        "build",
+        "coverage",
+        "dist",
+        "node_modules",
+    }
+)
 
 
 logger = logging.getLogger(__name__)
@@ -233,7 +248,8 @@ def _plugin_roots(path: Path) -> list[Path]:
     """Return the plugin folders OpenClaw discovers from one load path.
 
     A folder with a plugin manifest is a plugin; otherwise OpenClaw scans its
-    child folders, one level deep.
+    child folders, one level deep, skipping the ones it treats as backups,
+    disabled copies or build and tool folders.
     """
     try:
         resolved = path.resolve()
@@ -241,9 +257,24 @@ def _plugin_roots(path: Path) -> list[Path]:
             return [resolved]
         if not resolved.is_dir():
             return []
-        return [child.resolve() for child in resolved.iterdir() if child.is_dir()]
+        return [
+            child.resolve()
+            for child in resolved.iterdir()
+            if child.is_dir() and not _skipped_child_folder(child.name)
+        ]
     except OSError:
         return []
+
+
+def _skipped_child_folder(name: str) -> bool:
+    normalized = name.strip().lower()
+    return (
+        not normalized
+        or normalized in SKIPPED_CHILD_FOLDERS
+        or normalized.endswith(".bak")
+        or ".backup-" in normalized
+        or ".disabled" in normalized
+    )
 
 
 async def verify(call: Any, *, timeout: float) -> None:
