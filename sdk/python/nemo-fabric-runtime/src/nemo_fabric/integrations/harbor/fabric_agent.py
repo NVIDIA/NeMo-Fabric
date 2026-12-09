@@ -1485,7 +1485,10 @@ def trajectory_evidence(
 
     if trajectory_path is None or not trajectory_path.is_file():
         return invalid("canonical trajectory.json could not be retrieved")
-    data = trajectory_path.read_bytes()
+    try:
+        data = trajectory_path.read_bytes()
+    except OSError as error:
+        return invalid(f"canonical trajectory.json could not be read: {error}")
     canonical = evidence.get("canonical")
     expected = canonical.get("sha256") if isinstance(canonical, Mapping) else None
     if hashlib.sha256(data).hexdigest() != expected:
