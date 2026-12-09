@@ -14,6 +14,7 @@ import tomllib
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Any
 from typing import Literal
 from uuid import UUID
@@ -481,10 +482,11 @@ def _sha256(path: Path) -> str:
 def _task_path(path: Path, logs_dir: Path) -> str:
     """Express a host-side path in the task's /logs/agent namespace."""
 
-    task_logs = Path("/logs/agent")
-    if logs_dir == task_logs:
-        return str(path)
-    return str(task_logs / path.relative_to(logs_dir))
+    # Task paths are POSIX inside the environment, whatever the host platform.
+    task_logs = PurePosixPath("/logs/agent")
+    if logs_dir == Path(task_logs):
+        return path.as_posix()
+    return str(task_logs.joinpath(*path.relative_to(logs_dir).parts))
 
 
 def _validate_atif_structure(value: Any, path: Path) -> dict[str, Any]:
