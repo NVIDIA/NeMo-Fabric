@@ -173,3 +173,52 @@ async def test_steer_channel_validates_authenticated_requests(tmp_path, case):
             control.assert_not_awaited()
     finally:
         await server.close()
+
+
+@pytest.mark.parametrize("confirmation", ["applied", "timeout", "error"])
+async def test_steer_control_reports_only_observed_application(
+    turn_payload, wait_for_turn_start, confirmation
+):
+    started, release = asyncio.Event(), asyncio.Event()
+    runtime = MagicMock(spec=["invoke", "steer", "steer_applied"])
+
+    async def invoke(request, context):
+        started.set()
+        await release.wait()
+        return AgentRunResult(status=AgentRunStatus.SUCCEEDED, output={})
+
+    async def confirm(context, message):
+        if confirmation == "timeout":
+            await asyncio.Event().wait()
+        if confirmation == "error":
+            raise RuntimeError("private native context detail")
+        return True
+
+    runtime.invoke = AsyncMock(side_effect=invoke)
+    runtime.steer = AsyncMock(return_value=True)
+    runtime.steer_applied = AsyncMock(side_effect=confirm)
+    state = lifecycle._HostState(runtime=runtime, runtime_id="r")
+    invocation = asyncio.create_task(
+        lifecycle._handle_invoke(state, runtime, turn_payload)
+    )
+    await wait_for_turn_start(started, invocation)
+    try:
+        report = await lifecycle._control_invocation(
+            state,
+            "steer",
+            dict(
+                runtime_id="r",
+                invocation_id="i",
+                timeout_seconds=0.1,
+                message="Tuesday",
+            ),
+        )
+        assert report == {
+            "outcome": "applied" if confirmation == "applied" else "accepted",
+            "reason_code": None,
+        }
+        runtime.steer_applied.assert_awaited_once()
+        assert not invocation.done()
+    finally:
+        release.set()
+        await invocation

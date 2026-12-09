@@ -9,8 +9,9 @@ from nemo_fabric import SteerReport
 from nemo_fabric.runtime_server import transport
 
 
+@pytest.mark.parametrize("outcome", ["accepted", "applied"])
 async def test_steer_bridge_does_not_wait_for_invocation_lock(
-    host, host_request, mock_runtime
+    host, host_request, mock_runtime, outcome
 ):
     await host.handle(host_request("start"))
     report = SteerReport.from_mapping(
@@ -20,7 +21,7 @@ async def test_steer_bridge_does_not_wait_for_invocation_lock(
             request_id="q",
             invocation_id="i",
             reason_code=None,
-            outcome="accepted",
+            outcome=outcome,
         )
     )
     mock_runtime.steer = AsyncMock(return_value=report)

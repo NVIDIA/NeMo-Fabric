@@ -38,6 +38,7 @@ from nemo_fabric_adapter_contract.models import AgentRunStatus
 from nemo_fabric_adapter_contract.models import RuntimeContext
 from nemo_fabric_adapters.common import instructions as common_instructions
 from nemo_fabric_adapters.hermes import sessions
+from nemo_fabric_adapters.hermes.steering import ContextObservation
 from nemo_fabric_adapters.common.relay_version import RelayAtifOptionsUnsupported
 from nemo_fabric_adapters.common import lifecycle
 from nemo_fabric_adapters.common import mcp_availability
@@ -175,6 +176,8 @@ class HermesRuntime:
         self._stopping = False
         self._turn_control_lock = threading.Lock()
         self._control_invocation_id: str | None = None
+        self._steer_observations: dict[str, ContextObservation] = {}
+        self._steer_observation_invocation_id: str | None = None
         self._health_lock = asyncio.Lock()
         self._health_task: asyncio.Task[Any] | None = None
         self._agent_config: AgentConfig | None = None
@@ -591,6 +594,8 @@ class HermesRuntime:
             try:
                 with self._turn_control_lock:
                     self._control_invocation_id = runtime_context.invocation_id
+                    self._steer_observations.clear()
+                    self._steer_observation_invocation_id = runtime_context.invocation_id
                 try:
                     result = _invoke_hermes_turn(
                         agent=self._agent,
@@ -1007,7 +1012,30 @@ class HermesRuntime:
                     or self._control_invocation_id != context.invocation_id
                 ):
                     return False
-                return bool(self._agent.redirect(message))
+                cleaned = message.strip()
+                observation = ContextObservation.capture(
+                    getattr(self._agent, "_session_messages", None)
+                )
+                if abandoned.is_set() or time.monotonic() >= deadline:
+                    return False
+                if not self._agent.redirect(message):
+                    return False
+                # This dictionary observes submissions; Hermes still owns all
+                # buffering and delivery order. Overlapping text is not proof
+                # of which submission entered context.
+                lines = set(cleaned.split("\n")) - {""}
+                for text, previous in self._steer_observations.items():
+                    overlaps = (
+                        text in cleaned
+                        or cleaned in text
+                        or bool(lines.intersection(text.split("\n")))
+                    )
+                    if not previous.applied and overlaps:
+                        previous.ambiguous = True
+                        observation.ambiguous = True
+                self._steer_observations[cleaned] = observation
+                self._steer_observation_invocation_id = context.invocation_id
+                return True
 
         try:
             return await asyncio.to_thread(dispatch)
@@ -1015,6 +1043,42 @@ class HermesRuntime:
             # A timed-out coroutine cannot remove a thread already waiting at the gate.
             abandoned.set()
             raise
+
+    async def steer_applied(self, context: RuntimeContext, message: str) -> bool:
+        """Confirm new native user context for the same invocation, within its budget."""
+        deadline = (
+            time.monotonic() + max(0.0, context.deadline_millis / 1000 - time.time())
+            if context.deadline_millis is not None
+            else time.monotonic() + 3.0
+        )
+        cleaned = message.strip()
+
+        def observe() -> tuple[bool, bool]:
+            with self._turn_control_lock:
+                observation = self._steer_observations.get(cleaned)
+                if (
+                    observation is None
+                    or self._agent is None
+                    or self._steer_observation_invocation_id != context.invocation_id
+                    or self._runtime_id != context.runtime_id
+                    or self._control_invocation_id not in (None, context.invocation_id)
+                ):
+                    return False, False
+                applied = observation.observe(
+                    getattr(self._agent, "_session_messages", None), cleaned
+                )
+                active = (
+                    self._control_invocation_id == context.invocation_id
+                    and not observation.ambiguous
+                )
+                return applied, active
+
+        while time.monotonic() < deadline:
+            applied, active = await asyncio.to_thread(observe)
+            if applied or not active:
+                return applied
+            await asyncio.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
+        return False
 
     async def check(self, level: str) -> dict[str, Any]:
         """Observe SDK health when enabled, otherwise the native backends."""

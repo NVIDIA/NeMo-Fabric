@@ -110,7 +110,7 @@ async def test_steer_native_model_request_and_trajectory(
                 message="Check Tuesday instead.",
                 timeout_seconds=5,
             )
-            assert report.outcome in ("accepted", "applied")
+            assert report.outcome == "applied"
             release.set()
             result = await asyncio.wait_for(asyncio.shield(invocation), 15)
             assert result.status == "succeeded"
@@ -190,13 +190,13 @@ async def test_steer_native_terminal_tool_and_follow_up(api_server, tmp_path):
                     await asyncio.sleep(0.01)
             first = await runtime.steer(request_id="tool-1", message="Tuesday")
             second = await runtime.steer(request_id="tool-1", message="Wednesday")
-            assert first.outcome == "accepted"
-            assert second.outcome in ("accepted", "rejected")
+            assert first.outcome == "applied"
+            assert second.outcome in ("accepted", "applied", "rejected")
             result = await asyncio.wait_for(asyncio.shield(invocation), 15)
             assert result.status == "succeeded"
             messages = json.dumps(result.output["messages"])
             assert "Tuesday" in messages
-            if second.outcome == "accepted":
+            if second.outcome in ("accepted", "applied"):
                 assert messages.index("Tuesday") < messages.index("Wednesday")
             release.touch()
             followup = await runtime.invoke(

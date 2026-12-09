@@ -694,9 +694,25 @@ async def _control_invocation(state, operation, request):
         return result
     context = replace(context, deadline_millis=expires)
     try:
+        loop = asyncio.get_running_loop()
+        # Reserve time for the signed reply after observing native context.
+        reply_margin = max(0.05, 4 * getattr(loop, "_clock_resolution", 0.0))
+        deadline = loop.time() + max(0.0, expires / 1000 - time.time() - reply_margin)
         accepted = await callback(context, request["message"])
         if not accepted:
             return result
+        confirm = getattr(state.runtime, "steer_applied", None)
+        remaining = deadline - loop.time()
+        if callable(confirm) and remaining > 0:
+            try:
+                applied = await asyncio.wait_for(
+                    confirm(context, request["message"]), remaining
+                )
+                if applied is True:
+                    return {"outcome": "applied", "reason_code": None}
+            except Exception:
+                # Native acceptance remains known when observation is unavailable.
+                pass
         return {"outcome": "accepted", "reason_code": None}
     except Exception:
         return {**result, "outcome": "unknown", "reason_code": "control_unconfirmed"}
