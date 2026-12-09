@@ -3095,6 +3095,30 @@ fn run_local_host_invocation_with_timeout(
         .runtime
         .response_limits
         .map(|limits| limits.max_response_bytes);
+    // Completed retries and pending/conflicting requests need no host lock or writes.
+    if let Some(result) = results::existing_request(
+        &root,
+        runtime,
+        &request,
+        matches!(&invocation_kind, LocalHostInvocation::OpenAiStream(_)),
+        max_result_bytes,
+    )? {
+        return Ok(result);
+    }
+    let host = local_hosts()
+        .get(&runtime.runtime_id)
+        .cloned()
+        .ok_or_else(|| {
+            lifecycle_error(
+                invocation_kind.operation(),
+                &runtime.runtime_id,
+                "host_unavailable",
+                "persistent local adapter host is not active",
+                "",
+            )
+        })?;
+    let host_guard = host.lock().unwrap_or_else(|error| error.into_inner());
+    // reserve rechecks the request after acquiring the single-writer lock.
     let mut reservation = match results::reserve(
         &root,
         runtime,
@@ -3114,6 +3138,8 @@ fn run_local_host_invocation_with_timeout(
         invoke_timeout,
         invocation.clone(),
         &mut reservation,
+        &host,
+        host_guard,
     )
     .and_then(|mut result| {
         if let Some(limits) = plan.config.runtime.response_limits {
@@ -3182,6 +3208,7 @@ fn run_local_host_invocation_with_timeout(
     outcome
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_local_host_invocation(
     plan: &RunPlan,
     runtime: &RuntimeHandle,
@@ -3190,23 +3217,11 @@ fn execute_local_host_invocation(
     invoke_timeout: Option<Duration>,
     invocation: InvocationHandle,
     reservation: &mut results::PendingReservation,
+    host: &Arc<Mutex<LocalAdapterHost>>,
+    mut host_guard: std::sync::MutexGuard<'_, LocalAdapterHost>,
 ) -> Result<RunResult> {
     let operation = invocation_kind.operation();
-    let host = local_hosts()
-        .get(&runtime.runtime_id)
-        .cloned()
-        .ok_or_else(|| {
-            lifecycle_error(
-                operation,
-                &runtime.runtime_id,
-                "host_unavailable",
-                "persistent local adapter host is not active",
-                "",
-            )
-        })?;
-
     let exchange_result = {
-        let mut host_guard = host.lock().unwrap_or_else(|error| error.into_inner());
         if host_guard.session_invalidated {
             return Err(session_error(
                 "session_identity_changed",
@@ -3437,12 +3452,14 @@ fn execute_local_host_invocation(
                     &error,
                     FabricError::AdapterLifecycleOperation { code, .. } if code == "host_timeout"
                 ) {
-                    invalidate_timed_out_local_host(&runtime.runtime_id, &host, &mut host_guard);
+                    invalidate_timed_out_local_host(&runtime.runtime_id, host, &mut host_guard);
                 }
                 Err(error)
             }
         }
     };
+    // Preserve the existing release boundary before result normalization and storage.
+    drop(host_guard);
     let (
         adapter_output,
         resource_snapshot,
@@ -7931,14 +7948,86 @@ else:
     }
 
     #[test]
+    fn cached_retry_returns_while_another_invocation_holds_the_host_lock() {
+        let (root, plan) = local_host_plan("success");
+        let runtime = start_runtime(&plan).unwrap();
+        let request = RunRequest::text("completed");
+        let first = invoke_runtime(&plan, &runtime, request.clone()).unwrap();
+        let host = local_hosts().get(&runtime.runtime_id).unwrap().clone();
+        let guard = host.lock().unwrap();
+        let retry_plan = plan.clone();
+        let retry_runtime = runtime.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            sender
+                .send(invoke_runtime(&retry_plan, &retry_runtime, request))
+                .unwrap();
+        });
+        let received = receiver.recv_timeout(Duration::from_secs(2));
+        drop(guard);
+        worker.join().unwrap();
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            received
+                .expect("cached retry waited for the host lock")
+                .unwrap(),
+            first
+        );
+    }
+
+    #[test]
+    fn concurrent_invoke_calls_keep_one_execution_for_the_original_request() {
+        let (root, plan) = local_host_plan("success");
+        let runtime = start_runtime(&plan).unwrap();
+        let request = RunRequest::text("one logical request");
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let plan = plan.clone();
+                let runtime = runtime.clone();
+                let request = request.clone();
+                let barrier = barrier.clone();
+                thread::spawn(move || {
+                    barrier.wait();
+                    invoke_runtime(&plan, &runtime, request)
+                })
+            })
+            .collect();
+        let results: Vec<_> = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect();
+        let mut invocation_ids = std::collections::BTreeSet::new();
+        for result in results {
+            match result {
+                Ok(result) => {
+                    invocation_ids.insert(result.invocation_id);
+                }
+                Err(FabricError::AdapterLifecycleOperation { code, .. }) => {
+                    assert_eq!(code, "invocation_pending")
+                }
+                Err(error) => panic!("unexpected invoke error: {error:?}"),
+            }
+        }
+        let next = invoke_runtime(&plan, &runtime, RunRequest::text("next request")).unwrap();
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(invocation_ids.len(), 1);
+        assert_eq!(next.output["invocation_count"], 2);
+    }
+
+    #[test]
     fn concurrent_reservations_never_replace_the_winner() {
         let (root, plan) = local_host_plan("success");
         let runtime = start_runtime(&plan).unwrap();
         let artifacts = root.join("artifacts");
+        let host = local_hosts().get(&runtime.runtime_id).unwrap().clone();
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
         let workers: Vec<_> = (0..8)
             .map(|_| {
                 let barrier = barrier.clone();
+                let host = host.clone();
                 let runtime = runtime.clone();
                 let artifacts = artifacts.clone();
                 std::thread::spawn(move || {
@@ -7950,6 +8039,7 @@ else:
                         request_id: request.request_id.clone(),
                     };
                     barrier.wait();
+                    let _guard = host.lock().unwrap();
                     results::reserve(&artifacts, &runtime, &request, &handle, false, None)
                 })
             })

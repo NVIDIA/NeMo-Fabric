@@ -61,8 +61,8 @@ impl PendingReservation {
 impl Drop for PendingReservation {
     fn drop(&mut self) {
         if !self.dispatched {
-            // This guard owns the file created with create_new. Other requests
-            // cannot acquire this request ID until the file has been removed.
+            // Remove only this undispatched reservation. Other attempts must
+            // observe the existing record until its owner removes the record.
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -362,16 +362,18 @@ pub(super) fn check_storage(root: &Path, runtime_id: &str) -> Result<()> {
         let runtime = runtime_directory(root, runtime_id, true)?;
         let requests = directory(&runtime, "requests", true, runtime_id)?;
         check_publication(&requests, runtime_id, |source, destination| {
-            fs::hard_link(source, destination)
+            fs::rename(source, destination)
         })
     };
-    probe().map_err(|_| lifecycle_error(
-        AdapterLifecycleOperation::Start,
-        runtime_id,
-        "invocation_storage_unavailable",
-        "Invocation storage must support atomic hard-link publication before the runtime starts.",
-        "",
-    ))
+    probe().map_err(|_| {
+        lifecycle_error(
+            AdapterLifecycleOperation::Start,
+            runtime_id,
+            "invocation_storage_unavailable",
+            "Invocation storage must allow private files to be written and renamed.",
+            "",
+        )
+    })
 }
 
 fn check_publication(
@@ -393,15 +395,18 @@ fn check_publication(
         let _ = fs::remove_file(&destination);
     }
     let _ = fs::remove_file(&source);
-    result.map_err(|_| lifecycle_error(
-        AdapterLifecycleOperation::Start,
-        runtime_id,
-        "result_storage_failed",
-        "Invocation storage must support atomic hard-link publication before the runtime starts.",
-        "",
-    ))
+    result.map_err(|_| {
+        lifecycle_error(
+            AdapterLifecycleOperation::Start,
+            runtime_id,
+            "result_storage_failed",
+            "Invocation storage must allow private files to be written and renamed.",
+            "",
+        )
+    })
 }
 
+// The caller holds the owning runtime host's invocation lock.
 pub(super) fn reserve(
     root: &Path,
     runtime: &RuntimeHandle,
@@ -430,7 +435,15 @@ pub(super) fn reserve(
         return Err(failure(&runtime.runtime_id, "result_storage_failed"));
     }
     if let Some(previous) = read::<Reservation>(&path, &runtime.runtime_id)? {
-        return cached_reservation(&runtime_dir, &previous, &record);
+        return cached_reservation(
+            &runtime_dir,
+            &previous,
+            runtime,
+            request,
+            streaming,
+            max_result_bytes,
+        )
+        .map(|result| RequestReservation::Cached(Box::new(result)));
     }
     let temporary = path.with_extension(format!("{}.tmp", super::new_id("reservation")));
     let mut file = options()
@@ -438,47 +451,75 @@ pub(super) fn reserve(
         .create_new(true)
         .open(&temporary)
         .map_err(|_| failure(&runtime.runtime_id, "result_storage_failed"))?;
-    // Publish complete JSON without replacing another attempt's reservation.
-    let published = file
-        .write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .and_then(|_| fs::hard_link(&temporary, &path));
+    // The host lock excludes other writers; rename exposes complete JSON to readers.
+    let written = file.write_all(&bytes).and_then(|_| file.sync_all());
     drop(file);
-    let _ = fs::remove_file(&temporary);
-    match published {
-        Ok(()) => Ok(RequestReservation::Pending(PendingReservation {
-            path,
-            dispatched: false,
-        })),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let previous: Reservation = read(&path, &runtime.runtime_id)?
-                .ok_or_else(|| failure(&runtime.runtime_id, "result_storage_failed"))?;
-            cached_reservation(&runtime_dir, &previous, &record)
-        }
-        Err(_) => Err(failure(&runtime.runtime_id, "result_storage_failed")),
+    let published = written.and_then(|_| fs::rename(&temporary, &path));
+    if published.is_err() {
+        let _ = fs::remove_file(&temporary);
+        return Err(failure(&runtime.runtime_id, "result_storage_failed"));
     }
+    Ok(RequestReservation::Pending(PendingReservation {
+        path,
+        dispatched: false,
+    }))
+}
+
+pub(super) fn existing_request(
+    root: &Path,
+    runtime: &RuntimeHandle,
+    request: &RunRequest,
+    streaming: bool,
+    max_result_bytes: Option<u32>,
+) -> Result<Option<RunResult>> {
+    let Some((runtime_dir, previous)) = read_reservation(
+        root,
+        &runtime.agent_name,
+        &runtime.runtime_id,
+        &request.request_id,
+    )?
+    else {
+        return Ok(None);
+    };
+    cached_reservation(
+        &runtime_dir,
+        &previous,
+        runtime,
+        request,
+        streaming,
+        max_result_bytes,
+    )
+    .map(Some)
 }
 
 fn cached_reservation(
     runtime_dir: &Path,
     previous: &Reservation,
-    record: &Reservation,
-) -> Result<RequestReservation> {
-    if previous.agent_name != record.agent_name
-        || previous.runtime_id != record.runtime_id
-        || previous.request_id != record.request_id
-        || previous.fingerprint != record.fingerprint
-        || previous.streaming != record.streaming
-        || previous.max_result_bytes != record.max_result_bytes
+    runtime: &RuntimeHandle,
+    request: &RunRequest,
+    streaming: bool,
+    max_result_bytes: Option<u32>,
+) -> Result<RunResult> {
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(request).map_err(crate::FabricError::SerializeJson)?)
+    );
+    if previous.agent_name != runtime.agent_name
+        || previous.runtime_id != runtime.runtime_id
+        || previous.request_id != request.request_id
+        || previous.fingerprint != fingerprint
+        || previous.streaming != Some(streaming)
+        || previous.max_result_bytes
+            != max_result_bytes.filter(|limit| u64::from(*limit) > MAX_RESULT_BYTES)
     {
-        return Err(failure(&record.runtime_id, "request_conflict"));
+        return Err(failure(&runtime.runtime_id, "request_conflict"));
     }
     let result = completed(runtime_dir, previous)?
-        .ok_or_else(|| failure(&record.runtime_id, "invocation_pending"))?;
-    if record.streaming == Some(true) {
-        return Err(failure(&record.runtime_id, "stream_replay_unsupported"));
+        .ok_or_else(|| failure(&runtime.runtime_id, "invocation_pending"))?;
+    if streaming {
+        return Err(failure(&runtime.runtime_id, "stream_replay_unsupported"));
     }
-    Ok(RequestReservation::Cached(Box::new(result)))
+    Ok(result)
 }
 
 pub(super) fn save(root: &Path, result: &RunResult, max_result_bytes: Option<u32>) -> Result<()> {
@@ -556,6 +597,22 @@ fn lookup(
     request_id: &str,
     finalized: bool,
 ) -> Result<Option<RunResult>> {
+    let Some((runtime, record)) = read_reservation(root, agent, runtime_id, request_id)? else {
+        return Ok(None);
+    };
+    if finalized {
+        completed(&runtime, &record)
+    } else {
+        completed_result(&runtime, &record)
+    }
+}
+
+fn read_reservation(
+    root: &Path,
+    agent: &str,
+    runtime_id: &str,
+    request_id: &str,
+) -> Result<Option<(PathBuf, Reservation)>> {
     if [request_id, agent]
         .iter()
         .any(|value| value.trim().is_empty() || value.contains('\0'))
@@ -593,11 +650,7 @@ fn lookup(
     {
         return Err(failure(runtime_id, "invalid_result_target"));
     }
-    if finalized {
-        completed(&runtime, &record)
-    } else {
-        completed_result(&runtime, &record)
-    }
+    Ok(Some((runtime, record)))
 }
 
 pub(super) struct InvocationTarget {
@@ -611,43 +664,9 @@ pub(super) fn invocation_target(
     runtime_id: &str,
     request_id: &str,
 ) -> Result<Option<InvocationTarget>> {
-    if [request_id, agent]
-        .iter()
-        .any(|value| value.trim().is_empty() || value.contains('\0'))
-    {
-        return Err(failure(runtime_id, "invalid_result_target"));
-    }
-    if !leaf(runtime_id) {
-        return Err(failure(runtime_id, "invalid_result_target"));
-    }
-    let root = match fs::canonicalize(root) {
-        Ok(root) => root,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(failure(runtime_id, "result_storage_failed")),
-    };
-    let fabric = root.join(".fabric");
-    let runtime = fabric.join(runtime_id);
-    let requests = runtime.join("requests");
-    for path in [&fabric, &runtime, &requests] {
-        match fs::symlink_metadata(path) {
-            Ok(metadata)
-                if metadata.is_dir()
-                    && !metadata.file_type().is_symlink()
-                    && owned_metadata(&metadata, false) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            _ => return Err(failure(runtime_id, "result_storage_failed")),
-        }
-    }
-    let record: Option<Reservation> = read(&requests.join(index_name(request_id)), runtime_id)?;
-    let Some(record) = record else {
+    let Some((runtime, record)) = read_reservation(root, agent, runtime_id, request_id)? else {
         return Ok(None);
     };
-    if record.agent_name != agent
-        || record.runtime_id != runtime_id
-        || record.request_id != request_id
-    {
-        return Err(failure(runtime_id, "invalid_result_target"));
-    }
 
     let result = completed_result(&runtime, &record)?;
     Ok(Some(InvocationTarget {
@@ -669,7 +688,7 @@ mod storage_tests {
         let root = std::env::temp_dir().join(super::super::new_id("storage-test"));
         fs::create_dir(&root).unwrap();
         check_publication(&root, "r", |source, destination| {
-            fs::hard_link(source, destination)
+            fs::rename(source, destination)
         })
         .unwrap();
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
