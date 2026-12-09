@@ -32,6 +32,7 @@ RELAY_HOOK_EVENTS: dict[RelayHookAgent, tuple[str, ...]] = {
         "PreCompact",
         "PostCompact",
         "SessionEnd",
+        "StopFailure",
     ),
     "codex": (
         "SessionStart",
@@ -43,7 +44,15 @@ RELAY_HOOK_EVENTS: dict[RelayHookAgent, tuple[str, ...]] = {
         "Stop",
         "PreCompact",
         "PostCompact",
+        "SessionEnd",
+        "Interrupt",
     ),
+}
+# Codex clamps teardown hook timeouts to 3 seconds; Relay's Codex bundle matches.
+RELAY_TEARDOWN_HOOK_TIMEOUT_SECONDS = 3
+RELAY_TEARDOWN_HOOK_EVENTS: dict[RelayHookAgent, frozenset[str]] = {
+    "claude": frozenset(),
+    "codex": frozenset({"SessionEnd", "Interrupt"}),
 }
 RELAY_TOOL_HOOK_EVENTS: dict[RelayHookAgent, frozenset[str]] = {
     "claude": frozenset(
@@ -104,7 +113,11 @@ def render_relay_hooks(
                 {
                     "type": "command",
                     "command": hook_command,
-                    "timeout": 45,
+                    "timeout": (
+                        RELAY_TEARDOWN_HOOK_TIMEOUT_SECONDS
+                        if event in RELAY_TEARDOWN_HOOK_EVENTS[agent]
+                        else 45
+                    ),
                 }
             ]
         }

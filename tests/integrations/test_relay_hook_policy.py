@@ -77,9 +77,7 @@ def run_generated_hook(executable, agent, event, gateway_url, tmp_path):
 def test_generated_hook_delivery_failure_policy(
     tmp_path, relay_cli, agent, event, expected_status
 ):
-    executable, contract = relay_cli
-    if agent == "claude" and event == "PreToolUse" and contract.version < (0, 10, 1):
-        expected_status = 1
+    executable, _contract = relay_cli
     # A bound socket without a listener rejects connections and reserves the port.
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -144,6 +142,9 @@ def test_generated_hooks_deliver_to_live_gateway(tmp_path, relay_cli, agent):
             "PreToolUse",
             "PostToolUse",
             "Stop",
+            # Relay 1.0 closes failed, interrupted, and ended sessions.
+            *(("StopFailure", "SessionEnd") if agent == "claude" else ()),
+            *(("Interrupt", "SessionEnd") if agent == "codex" else ()),
         ):
             completed = run_generated_hook(executable, agent, event, url, tmp_path)
             assert completed.returncode == 0

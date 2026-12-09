@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from nemo_fabric_adapters.common.relay_version import RELAY_CLI_SUPPORTED_RANGE
 from nemo_fabric_adapters.common.relay_version import is_supported_relay_cli_version
 
 
@@ -104,7 +105,7 @@ def relay_cli_contract(executable: Path) -> RelayCliContract:
         raise RelayGatewayError(
             "unsupported NeMo Relay CLI version "
             f"{'.'.join(str(value) for value in version)}; "
-            "NeMo Fabric requires >=0.9.0,<0.12.0"
+            f"NeMo Fabric requires {RELAY_CLI_SUPPORTED_RANGE}"
         )
     from nemo_fabric_adapters.common.provenance import record_version
 

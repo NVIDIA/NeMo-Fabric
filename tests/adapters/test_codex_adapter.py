@@ -1853,6 +1853,14 @@ def test_relay_uses_gateway_and_request_scoped_sdk_config(
         "command": f"{executable_arg} hook-forward codex --fail-open",
         "timeout": 45,
     }
+    # Relay closes interrupted turns and sessions through teardown hooks,
+    # which Codex clamps to 3 seconds.
+    for event in ("SessionEnd", "Interrupt"):
+        assert config["hooks"][event][0]["hooks"][0] == {
+            "type": "command",
+            "command": f"{executable_arg} hook-forward codex --fail-open",
+            "timeout": 3,
+        }
     assert output["relay_runtime"] == {
         "enabled": True,
         "emitter": "codex-sdk/nemo-relay",

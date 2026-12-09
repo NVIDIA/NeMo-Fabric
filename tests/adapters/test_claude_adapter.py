@@ -745,6 +745,7 @@ def test_prepare_claude_relay_writes_gateway_config_and_complete_hook_plugin(
         "PreCompact",
         "PostCompact",
         "SessionEnd",
+        "StopFailure",
     }
     executable_arg = str(executable)
     if sys.platform == "win32":
