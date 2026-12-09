@@ -809,7 +809,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## anthropic (1.17.0)
+## anthropic (1.1.0)
 
 ### Licenses
 License: `MIT`
