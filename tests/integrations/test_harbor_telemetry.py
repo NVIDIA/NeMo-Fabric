@@ -151,7 +151,9 @@ def test_finalized_relay_atif_rejects_unsafe_or_invalid_artifacts(
         path.rename(target)
         path.symlink_to(target)
     elif mode == "ambiguous":
-        path.with_name("trajectory-second.atif.json").write_bytes(path.read_bytes())
+        second = json.loads(path.read_text())
+        second["session_id"] = "other-relay-session"
+        path.with_name("trajectory-second.atif.json").write_text(json.dumps(second))
     elif mode == "plugin-symlink":
         target = logs / "outside-plugins.toml"
         plugin.rename(target)
@@ -501,14 +503,24 @@ def test_publish_telemetry_rejects_ambiguous_atif(tmp_path: Path):
     logs.mkdir()
     first = logs / "first.json"
     second = logs / "second.json"
-    first.write_text("{}", encoding="utf-8")
-    second.write_text("{}", encoding="utf-8")
+    for path in (first, second):
+        path.write_text(
+            json.dumps(
+                {
+                    "schema_version": "ATIF-v1.7",
+                    "session_id": path.stem,
+                    "agent": {"name": "fabric", "version": "0.1.0"},
+                    "steps": [{"step_id": 1, "source": "agent", "message": "done"}],
+                }
+            ),
+            encoding="utf-8",
+        )
     result = make_result(
         task_artifact("atif-1", "atif", first, logs),
         task_artifact("atif-2", "atif", second, logs),
     )
 
-    with pytest.raises(TelemetryValidationError, match="at most one ATIF"):
+    with pytest.raises(TelemetryValidationError, match="at most one ATIF session"):
         publish_telemetry_evidence(result, logs, strict=True)
 
 

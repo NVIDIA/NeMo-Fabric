@@ -1,0 +1,371 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""One canonical trajectory when a Harbor trial finalizes several Relay ATIF files."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from nemo_fabric import RunResult
+from nemo_fabric.integrations.harbor.fabric_agent import trajectory_evidence
+from nemo_fabric.integrations.harbor.telemetry import TelemetryValidationError
+from nemo_fabric.integrations.harbor.telemetry import publish_telemetry_evidence
+
+RUNTIME_DIR = "/logs/agent/fabric-artifacts/relay/runtime-1"
+PLUGINS = """
+[[components]]
+kind = "observability"
+enabled = true
+[components.config.atif]
+enabled = true
+output_directory = "/logs/agent/fabric-artifacts/relay/runtime-1"
+filename_template = "trajectory-{session_id}.atif.json"
+"""
+
+
+def step(step_id: int, source: str, message: str, second: int) -> dict[str, Any]:
+    return {
+        "step_id": step_id,
+        "source": source,
+        "message": message,
+        "timestamp": f"2026-12-08T22:{second // 60:02d}:{second % 60:02d}.000000+00:00",
+    }
+
+
+def trajectory(
+    session_id: str,
+    steps: list[dict[str, Any]],
+    *,
+    trajectory_id: str,
+    metrics: dict[str, Any] | None = None,
+    events: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "schema_version": "ATIF-v1.7",
+        "session_id": session_id,
+        "trajectory_id": trajectory_id,
+        "agent": {"name": "harbor-demo", "version": "0.11.3"},
+        "steps": steps,
+        "final_metrics": metrics,
+        "extra": {
+            "nemo_relay": {"session_instance_id": session_id},
+            "observed_events": [{"name": name} for name in events or []],
+        },
+    }
+
+
+class Trial:
+    def __init__(self, root: Path):
+        self.logs = root / "agent"
+        self.directory = self.logs / "fabric-artifacts" / "relay" / "runtime-1"
+        self.directory.mkdir(parents=True)
+        plugin = (
+            self.logs / "fabric-artifacts" / ".fabric" / "runtime-1" / "plugins.toml"
+        )
+        plugin.parent.mkdir(parents=True)
+        plugin.write_text(PLUGINS)
+        self.declared: list[Path] = []
+
+    def write(self, name: str, value: dict[str, Any], *, declared: bool) -> Path:
+        path = self.directory / f"trajectory-{name}.atif.json"
+        path.write_text(json.dumps(value))
+        if declared:
+            self.declared.append(path)
+        return path
+
+    def result(self) -> RunResult:
+        artifacts = [
+            {
+                "name": f"relay_atif_{index}",
+                "kind": "atif",
+                "path": str(Path("/logs/agent") / path.relative_to(self.logs)),
+                "media_type": "application/json",
+            }
+            for index, path in enumerate(self.declared)
+        ]
+        return RunResult.from_mapping(
+            {
+                "agent_name": "harbor-demo",
+                "harness": "demo",
+                "adapter_kind": "python",
+                "adapter_id": "nvidia.fabric.demo",
+                "status": "succeeded",
+                "runtime_id": "runtime-1",
+                "invocation_id": "invocation-1",
+                "request_id": "request-1",
+                "output": {
+                    "response": "done",
+                    "relay_runtime": {
+                        "plugin_config_path": (
+                            "/logs/agent/fabric-artifacts/.fabric/runtime-1/plugins.toml"
+                        )
+                    },
+                },
+                "error": None,
+                "artifacts": {
+                    "root": "/logs/agent/fabric-artifacts",
+                    "artifacts": artifacts,
+                },
+                "telemetry": [{"provider": "relay", "kind": "trace", "metadata": {}}],
+                "events": [],
+                "metadata": {},
+            }
+        )
+
+    def publish(self, **kwargs: Any) -> dict[str, Any]:
+        return publish_telemetry_evidence(
+            self.result(), self.logs, strict=True, runtime_stopped=True, **kwargs
+        )
+
+    def atif_files(self) -> list[Path]:
+        return sorted(self.directory.glob("*.atif.json"))
+
+
+@pytest.fixture(name="trial")
+def trial_fixture(tmp_path: Path) -> Trial:
+    return Trial(tmp_path)
+
+
+def hermes_trial(trial: Trial) -> tuple[Path, Path]:
+    task = trial.write(
+        "task",
+        trajectory(
+            "task-session",
+            [
+                step(1, "user", "build the server", 0),
+                step(2, "agent", "done", 10),
+            ],
+            trajectory_id="task-session",
+        ),
+        declared=True,
+    )
+    review = trial.write(
+        "review",
+        trajectory(
+            "review-session",
+            [step(1, "user", "Review the conversation above", 20)],
+            trajectory_id="review-session",
+        ),
+        declared=False,
+    )
+    return task, review
+
+
+def test_undeclared_post_task_session_is_excluded_and_recorded(trial: Trial):
+    task, review = hermes_trial(trial)
+
+    summary = trial.publish()
+
+    verdict = summary["trajectory"]
+    assert verdict["status"] == "valid"
+    assert verdict["session_id"] == "task-session"
+    assert verdict["steps"] == 2
+    assert (trial.logs / "trajectory.json").read_bytes() == task.read_bytes()
+    assert verdict["merged"] == []
+    assert verdict["excluded"] == [
+        {
+            "path": str(review),
+            "sha256": hashlib.sha256(review.read_bytes()).hexdigest(),
+            "bytes": review.stat().st_size,
+            "retained": True,
+            "session_id": "review-session",
+            "steps": 1,
+            "reason": "not_attributed_to_invocation",
+        }
+    ]
+
+
+def test_excluded_session_survives_canonical_retention(trial: Trial):
+    task, review = hermes_trial(trial)
+    expected = task.read_bytes()
+
+    verdict = trial.publish(retention="canonical")["trajectory"]
+
+    assert (trial.logs / "trajectory.json").read_bytes() == expected
+    assert trial.atif_files() == [review]
+    assert verdict["source"]["retained"] is False
+    assert verdict["excluded"][0]["retained"] is True
+
+
+def claude_trial(trial: Trial) -> tuple[Path, Path]:
+    # Relay names each turn's file after the turn, so name order is not turn order.
+    second = trial.write(
+        "01a",
+        trajectory(
+            "claude-session",
+            [
+                step(1, "agent", "the background command finished", 40),
+                step(2, "agent", "all tasks are complete", 50),
+            ],
+            trajectory_id="turn-2",
+            metrics={
+                "total_prompt_tokens": 30,
+                "total_completion_tokens": 3,
+                "total_steps": 2,
+            },
+            events=["turn-2"],
+        ),
+        declared=True,
+    )
+    first = trial.write(
+        "01b",
+        trajectory(
+            "claude-session",
+            [
+                step(1, "user", "build the server", 0),
+                step(2, "agent", "started a background command", 10),
+                step(3, "agent", "waiting", 20),
+            ],
+            trajectory_id="turn-1",
+            metrics={
+                "total_prompt_tokens": 100,
+                "total_completion_tokens": 10,
+                "total_cost_usd": 0.5,
+                "total_steps": 3,
+            },
+            events=["turn-1"],
+        ),
+        declared=True,
+    )
+    return first, second
+
+
+def test_turns_of_one_session_are_merged_in_turn_order(trial: Trial):
+    first, second = claude_trial(trial)
+
+    verdict = trial.publish()["trajectory"]
+
+    merged = json.loads((trial.logs / "trajectory.json").read_text())
+    assert [(item["step_id"], item["message"]) for item in merged["steps"]] == [
+        (1, "build the server"),
+        (2, "started a background command"),
+        (3, "waiting"),
+        (4, "the background command finished"),
+        (5, "all tasks are complete"),
+    ]
+    assert merged["session_id"] == "claude-session"
+    assert merged["trajectory_id"] not in {"turn-1", "turn-2"}
+    # A total one turn does not report stays unknown instead of becoming 0.
+    assert merged["final_metrics"] == {
+        "total_prompt_tokens": 130,
+        "total_completion_tokens": 13,
+        "total_steps": 5,
+    }
+    assert merged["extra"] == {
+        "nemo_relay": {"session_instance_id": "claude-session"},
+        "observed_events": [{"name": "turn-1"}, {"name": "turn-2"}],
+    }
+    assert verdict["status"] == "valid"
+    assert verdict["steps"] == 5
+    assert verdict["source"] is None
+    assert [(item["path"], item["steps"]) for item in verdict["merged"]] == [
+        (str(first), 3),
+        (str(second), 2),
+    ]
+    assert all(item["retained"] for item in verdict["merged"])
+    assert verdict["excluded"] == []
+    assert (
+        verdict["canonical"]["sha256"]
+        == hashlib.sha256((trial.logs / "trajectory.json").read_bytes()).hexdigest()
+    )
+    assert trial.atif_files() == sorted([first, second])
+
+
+def test_merged_turns_replace_their_sources_under_canonical_retention(trial: Trial):
+    first, second = claude_trial(trial)
+
+    verdict = trial.publish(retention="canonical")["trajectory"]
+
+    assert trial.atif_files() == []
+    assert [item["retained"] for item in verdict["merged"]] == [False, False]
+    assert verdict["relocated"] == [
+        {
+            "from": f"{RUNTIME_DIR}/{first.name}",
+            "to": "/logs/agent/trajectory.json",
+        },
+        {
+            "from": f"{RUNTIME_DIR}/{second.name}",
+            "to": "/logs/agent/trajectory.json",
+        },
+    ]
+
+
+def test_merged_turns_pass_harbor_validation(trial: Trial):
+    claude_trial(trial)
+    summary = trial.publish()
+
+    evidence = trajectory_evidence(
+        summary, trial.logs / "trajectory.json", result=trial.result()
+    )
+
+    assert evidence["status"] == "valid"
+    assert evidence["code"] is None
+
+
+def test_a_turn_found_only_after_shutdown_joins_its_declared_session(trial: Trial):
+    first, second = claude_trial(trial)
+    trial.declared.remove(second)
+
+    verdict = trial.publish()["trajectory"]
+
+    assert verdict["status"] == "valid"
+    assert verdict["steps"] == 5
+    assert verdict["excluded"] == []
+
+
+@pytest.mark.parametrize("declared", [True, False])
+def test_distinct_task_sessions_remain_ambiguous(trial: Trial, declared: bool):
+    for name in ("one", "two"):
+        trial.write(
+            name,
+            trajectory(
+                f"session-{name}",
+                [step(1, "agent", name, 0)],
+                trajectory_id=name,
+            ),
+            declared=declared,
+        )
+
+    with pytest.raises(TelemetryValidationError, match="found 2"):
+        trial.publish()
+
+    summary = json.loads((trial.logs / "telemetry-validation.json").read_text())
+    assert summary["trajectory"]["code"] == "trajectory_ambiguous"
+    assert not (trial.logs / "trajectory.json").exists()
+
+
+@pytest.mark.parametrize("problem", ["overlap", "no-timestamp", "agent"])
+def test_turns_that_cannot_be_ordered_are_ambiguous(trial: Trial, problem: str):
+    first, second = claude_trial(trial)
+    value = json.loads(second.read_text())
+    if problem == "overlap":
+        value["steps"][0]["timestamp"] = "2026-12-08T22:00:15.000000+00:00"
+    elif problem == "no-timestamp":
+        del value["steps"][0]["timestamp"]
+    else:
+        value["agent"]["name"] = "other-agent"
+    second.write_text(json.dumps(value))
+
+    with pytest.raises(TelemetryValidationError):
+        trial.publish()
+
+    summary = json.loads((trial.logs / "telemetry-validation.json").read_text())
+    assert summary["trajectory"]["code"] == "trajectory_ambiguous"
+    assert not (trial.logs / "trajectory.json").exists()
+    assert trial.atif_files() == sorted([first, second])
+
+
+def test_a_single_trajectory_reports_no_merge_or_exclusion(trial: Trial):
+    task, review = hermes_trial(trial)
+    review.unlink()
+
+    verdict = trial.publish()["trajectory"]
+
+    assert verdict["merged"] == []
+    assert verdict["excluded"] == []
+    assert verdict["source"]["path"] == str(task)
