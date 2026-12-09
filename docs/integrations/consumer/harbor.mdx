@@ -71,17 +71,15 @@ Each switch is independent. Unset ATIF switches use Relay's defaults, and the br
 
 ## Required Trajectory
 
-Trajectory-based verifiers need a usable ATIF trajectory. Add this Harbor agent argument to make one a requirement of the trial:
+Trajectory-based verifiers need a usable ATIF trajectory. To make one a requirement of the trial, add:
 
 ```bash
 --ak 'fabric_trajectory={"required": true}'
 ```
 
-Before any trial work, the bridge checks that the adapter declares Relay ATIF output. When `fabric_telemetry` is unset, it enables Relay for the trajectory; `fabric_relay_export` still applies, and raw ATOF export stays off unless `fabric_relay_export` sets `atof.enabled`. An adapter without Relay ATIF fails with `trajectory_unsupported`, and an explicit `fabric_telemetry=none` fails with `trajectory_source_disabled`.
+The adapter must declare Relay ATIF output; otherwise the agent fails before the trial starts. If `fabric_telemetry` is unset, the bridge enables Relay for the trajectory and leaves raw ATOF export off unless `fabric_relay_export` turns it on. Use matching host bridge and task runner versions.
 
-After a completed run, a trajectory that is missing, ATOF-only, invalid, or ambiguous raises `FabricTrajectoryError`. Its `code` is `trajectory_missing`, `trajectory_atof_only`, `trajectory_invalid`, or `trajectory_ambiguous`. In a single-step trial, Harbor records the error and skips the verifier, so the attempt is unscored rather than scored 0. Harbor's multi-step trials still run each step's verifier after an agent error, so there the error and verdict are recorded but scoring is not prevented. Token and cost accounting from the completed invocation are kept. An invocation failure or timeout takes precedence over the trajectory check. The verdict is recorded under `metadata.fabric.trajectory_evidence`, and `agent/telemetry-validation.json` carries the task-side verdict in its `trajectory` block when the task runner obtains a run result and writes the summary successfully. A runtime failure before that point, such as a missing native extension, leaves the file absent, and a failed summary write can leave it absent or incomplete. Neither is a trajectory verdict. A required trajectory treats a missing or unreadable verdict as `trajectory_missing`.
-
-The option is off by default and changes nothing when omitted. Use matching host bridge and task runner versions: an older task runner reports no verdict, which a required trajectory treats as `trajectory_missing`.
+If a completed run has no usable trajectory, the bridge raises `FabricTrajectoryError`. In a single-step trial Harbor then skips the verifier, so the attempt is unscored rather than scored 0, and the run's token and cost accounting are kept. Harbor's multi-step trials still run each step's verifier after the error. Find the verdict and its `trajectory_*` error code under `metadata.fabric.trajectory_evidence`.
 
 ### Trajectory Retention
 
