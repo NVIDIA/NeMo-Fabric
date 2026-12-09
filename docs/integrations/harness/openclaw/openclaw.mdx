@@ -296,6 +296,8 @@ At start, the adapter asks the running Gateway which plugins it loaded. Every en
 
 The adapter records NeMo Relay telemetry through Relay's own OpenClaw plugin, the `nemo-relay-openclaw` npm package with plugin ID `nemo-relay`. Install a 0.11.x release, then set `harness.settings.relay_plugin_path` to the installed package folder. Relative paths resolve from the NeMo Fabric base directory.
 
+Relay telemetry is live-qualified with OpenClaw 2026.9.34 and `nemo-relay-openclaw` 0.11.3. The adapter supports OpenClaw 2026.11.13 with Relay, and unit tests cover it, but that release is not yet live-qualified with the plugin.
+
 ```bash
 npm install --prefix ./openclaw-relay nemo-relay-openclaw@0.11
 ```
@@ -328,18 +330,27 @@ Start checks the plugin and its configuration before the Gateway starts. After t
 | `openclaw_invalid_configuration` | `harness.settings.plugins` configures the reserved `nemo-relay` plugin ID while Relay is enabled. |
 | `openclaw_relay_unavailable` | After readiness, the plugin is not loaded or its configured outputs are not running. If the plugin's status method is missing, the plugin might have rejected its configuration; check the Gateway log. |
 
-Exporters send OpenTelemetry and OpenInference spans while the Gateway runs. Each invocation reports `relay_runtime` and `relay_artifacts` in `output`; `relay_artifacts` lists files that are already written, such as ATOF and OpenTelemetry file sinks. The plugin closes a Relay session, and writes its ATIF trajectory, only when OpenClaw ends the session or the Gateway stops. Warm turns of one runtime share one OpenClaw session, so ATIF is not part of `relay_artifacts`. After the runtime stops, read the trajectory from `./artifacts/relay/<runtime_id>/`; `atif.filename_template` names the file. A long session that OpenClaw compacts can produce more than one trajectory.
+Exporters send OpenTelemetry and OpenInference spans while the Gateway runs. Each invocation reports `relay_runtime` and `relay_artifacts` in `output`; `relay_artifacts` lists files that are already written, such as ATOF and OpenTelemetry file sinks. The plugin closes a Relay session, and writes its ATIF trajectory, only when OpenClaw ends the session or the Gateway stops. Warm turns of one runtime share one OpenClaw session, so local ATIF is finalized only when the Gateway stops. It is not part of `relay_artifacts` or of NeMo Fabric's run artifact manifest. After the Gateway stops, read the trajectory from the Relay ATIF output directory, which is `./artifacts/relay/<runtime_id>/` with the configuration above; `atif.filename_template` names the file. A long session that OpenClaw compacts can produce more than one trajectory.
 
 When a managed runtime served SDK invocations, stop logs a warning if the Gateway left no new trajectory, for example after a forced stop. Turns from native clients only, and prepared services, are not checked.
 
 | Gateway | Relay behavior |
 | --- | --- |
 | Managed runtime, including native interfaces | Supported. The plugin observes the whole Gateway, so dashboard and terminal turns are recorded too. |
-| Prepared service | Supported. The plugin uses the service's Relay configuration, so output goes under `./artifacts/relay/<service_id>/`. Runtime session keys tell connected runtimes apart. |
-| Runtime connected to a prepared service | Supported when the service has Relay enabled; otherwise start fails with `openclaw_relay_service_mismatch`. Invocations report `relay_runtime` without `relay_artifacts`, because the service owns the output files. A runtime with Relay disabled can still connect, and the service's plugin records its turns. |
+| Prepared service | Supported. The plugin uses the service's Relay configuration, so output goes under `./artifacts/relay/<service_id>/`. OpenClaw derives each connected runtime's session key from its runtime ID, as `agent:<agent_id>:openai-user:<runtime_id>` in lowercase, and the key tells connected runtimes apart in the output. |
+| Runtime connected to a prepared service | Supported when the service has Relay enabled; otherwise start fails with `openclaw_relay_service_mismatch`. Invocations report `relay_runtime` without `relay_artifacts` or a session key, because the service owns the output files. ATIF for the runtime's turns is written when the service's Gateway stops, not when the connected runtime stops. A runtime with Relay disabled can still connect, and the service's plugin records its turns. |
 | Caller-owned Gateway | Rejected with `openclaw_relay_requires_managed_gateway`. NeMo Fabric can't load a plugin into a Gateway it doesn't own. Setting `relay_plugin_path` for an attached Gateway fails with `openclaw_attach_configuration_unverifiable`. |
 
-The plugin rebuilds LLM spans from separate OpenClaw hooks, so timing is best effort. It strips tool arguments and results by default and does not rewrite model requests. NeMo Fabric request and invocation IDs are not added to the trajectory.
+The plugin strips tool arguments and results. NeMo Fabric doesn't change the plugin's capture settings, and the `nemo-relay` plugin entry is reserved. The plugin also has these fidelity limits:
+
+- It rebuilds LLM spans from separate OpenClaw hooks, so timing is best effort.
+- Some requests are recorded as placeholders when OpenClaw doesn't expose them to hooks.
+- Some one-shot model calls fire no hooks and aren't recorded; refer to [openclaw/openclaw#183332](https://github.com/openclaw/openclaw/issues/183332).
+- Cost appears only when OpenClaw reports it.
+- It doesn't rewrite model requests or act as middleware.
+- It doesn't stream live ATOF records through `Runtime.invoke_stream()`; the adapter descriptor declares `streaming: false`.
+
+NeMo Fabric request and invocation IDs are not added to the trajectory.
 
 ## Select Native Interfaces
 
