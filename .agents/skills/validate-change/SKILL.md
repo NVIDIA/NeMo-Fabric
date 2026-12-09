@@ -63,7 +63,7 @@ surfaces touched by a change.
   Use `qualify-harbor` for real inference and container checks across the adapter catalog or a developer subset. Retain its complete catalog report; deterministic tests alone do not establish an all-harness integration pass.
   Run `just test-python-harbor` for the SDK bridge's isolated Harbor environment
   and `just test-python` when changing shared Python behavior. The isolated
-  environment lets Harbor use MCP 2 alongside Fabric's MCP 1 test environment.
+  environment lets Harbor use MCP 2 alongside the NeMo Fabric MCP 1 test environment.
   For host admission changes, verify metadata inspection without harness SDKs
   or task discovery, selected telemetry claims, and task-side descriptor drift
   rejection before startup.
