@@ -103,6 +103,8 @@ Fabric-owned release deletes the sandbox; caller-owned release detaches. The buf
 
 The packaged calculator and SWE-Bench profiles exercise Harbor's task environment with the same adapter. The standard qualification gate selects Freehand through the SDK bridge, preserves the catalog denominator and checks installation identity, result transport, usage and verifier evidence. Native execution artifacts survive runtime cleanup. Harbor qualification and OpenShell qualification cover separate environment paths; the agent and verifier must share Harbor's task workspace.
 
+Harbor owns the canonical `FabricAgent`; the copy in Fabric stages integration changes. Current FreeHand qualification uses that staged copy. The narrow allowance for nonsecret `models.<name>.settings.auth` values must be upstreamed to Harbor, and Harbor's `fabric` extra must admit qualified Fabric 0.8 packages. Canonical Harbor qualification remains pending; the staged results do not establish its compatibility.
+
 ## Later Phases
 
 - **Phase 5:** Relay trajectories, including ATOF and ATIF.

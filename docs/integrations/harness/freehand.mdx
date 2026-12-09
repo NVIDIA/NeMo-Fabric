@@ -34,3 +34,5 @@ The [Freehand implementation notes](https://github.com/NVIDIA/NeMo-Fabric/blob/m
 Use the [OpenShell code-review variant](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples/code_review_agent#run-freehand-in-openshell) for managed isolation. The same adapter executes inside the sandbox with native defaults. Model settings include reasoning effort, Responses processing tier, context-window metadata, native API streaming and Chat request extras. Native API streaming is separate from buffered Fabric results. Optional native compaction remains disabled by default.
 
 The [calculator](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples/harbor/calculator/freehand) and [SWE-Bench](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples/harbor/swebench#freehand) profiles use Harbor-owned task environments and separate verifiers. Inspect integration status, native artifacts and task reward independently.
+
+The profiles currently use Fabric's staged Harbor bridge. Harbor's canonical `FabricAgent` requires the nonsecret model-authentication selector change and qualified Fabric 0.8 dependency compatibility before that upstream path can be qualified.
