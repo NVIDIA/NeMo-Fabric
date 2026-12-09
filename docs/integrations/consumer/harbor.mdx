@@ -69,6 +69,18 @@ The NeMo Fabric SDK bridge accepts `fabric_relay_export` with `fabric_telemetry=
 
 Each switch is independent. Unset ATIF switches use Relay's defaults, and the bridge enables ATOF by default. The ATIF switches require Relay 0.11.0 or later in the task environment. The bridge continues to validate and publish the finalized ATIF as `agent/trajectory.json`. Use the export sections required by your verifier if it reads raw events or model request bodies. Native Harbor needs corresponding support in its installed agent.
 
+## Required Trajectory
+
+Trajectory-based verifiers need a usable ATIF trajectory. To make one a requirement of the trial, add:
+
+```bash
+--ak 'fabric_trajectory={"required": true}'
+```
+
+The adapter must declare Relay ATIF output; otherwise the agent fails before the trial starts. If `fabric_telemetry` is unset, the bridge enables Relay for the trajectory and leaves raw ATOF export off unless `fabric_relay_export` turns it on. Use matching host bridge and task runner versions.
+
+If a completed run has no usable trajectory, the bridge raises `FabricTrajectoryError`. In a single-step trial Harbor then skips the verifier, so the attempt is unscored rather than scored 0, and the run's token and cost accounting are kept. Harbor's multi-step trials still run each step's verifier after the error. Find the verdict and its `trajectory_*` error code under `metadata.fabric.trajectory_evidence`.
+
 ## Failure Evidence
 
 Raised lifecycle failures retain an optional versioned `evidence` object beside `runner_error`. It records only obtained identities, cleanup events, selected software evidence, validated persisted stats and artifact references. Each dimension has explicit coverage; missing usage and cost remain unknown, and absent samples are not reconstructed. A result obtained before a later publication failure is retained as `partial_result`, without changing the failure into a successful run. Partial usage remains evidence and does not populate Harbor's final accounting totals.
