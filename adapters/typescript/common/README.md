@@ -39,6 +39,37 @@ This package is intended to be published as the shared runtime dependency for
 TypeScript adapters. Its public API will be versioned independently from the
 adapters that use it.
 
+## Durable Session Startup
+
+An adapter that retains native conversation state may return
+`{ session_id, recovery_warnings }` from `AdapterRuntime.start()`. The host
+validates the output as it will be encoded and forwards it as the `start`
+result, so NeMo Fabric can confirm or register the session reference. Strings
+must be well-formed Unicode, output may nest at most 64 levels of objects and
+arrays, and `session_id` must contain a character other than whitespace. Each recovery warning uses stage `start`, a `code` with a
+character other than whitespace, a `message`, a boolean `retryable`, and
+optional object `metadata`. Adapters that return nothing keep a `null` start
+output. `start()` must resolve to `undefined`, `null`, or a valid start output;
+any other value fails the start with `lifecycle_invalid_response`.
+
+When the host detects a failed start of a runtime that the factory returned,
+including a failure after `start()` returned such as invalid output or an
+unavailable health channel, it calls `stop({ startFailed: true })` before
+replying. A factory that throws gets no such call and must clean up itself. No caller holds a reference from
+that start, so an adapter may undo durable changes the start made. The flag can
+also arrive when `start()` never ran, so an undo must tolerate having nothing to
+undo. If that cleanup fails, the host reports `cleanup_unconfirmed` with the
+original `start_error_code` in metadata. A failure that NeMo Fabric detects
+after the host replied successfully, such as a session identity it rejects, ends
+the adapter process without a stop. `AdapterStopOptions` is a TypeScript host
+option; Python adapters have no equivalent.
+After a start returns a `session_id`, every invocation result, including a
+failed one, must carry that same `session_id`. NeMo Fabric rejects a result that
+omits or changes it with `session_identity_changed`, and later invocations on
+that runtime fail the same way. Return an invocation denied for missing
+`acknowledge_recovery` as a failed `AgentRunResult` with that `session_id`
+rather than throwing, so the runtime stays usable.
+
 ## Runtime Health
 
 An optional `AdapterRuntime.check(level)` method provides native health evidence
