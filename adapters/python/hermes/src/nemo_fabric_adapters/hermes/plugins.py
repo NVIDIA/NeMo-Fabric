@@ -276,7 +276,7 @@ def publish_configuration(home: Path, text: str, settings: Mapping[str, Any]) ->
     _private_json(home / SETTINGS_PENDING, pending)
     descriptor, temporary = tempfile.mkstemp(prefix="config.yaml.", dir=home)
     try:
-        with os.fdopen(descriptor, "w") as output:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as output:
             output.write(text)
             output.flush()
             os.fsync(output.fileno())

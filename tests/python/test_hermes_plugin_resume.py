@@ -458,13 +458,13 @@ def test_request_history_does_not_retain_full_conversations(plugin_lifecycle, re
 @pytest.mark.parametrize("provider", ["local", "openshell"])
 @pytest.mark.parametrize("outcome", ["saved", "missing", "wrong_target"])
 def test_earlier_generation_result_lookup_never_dispatches_work(
-    plugin_lifecycle, provider, outcome
+    plugin_lifecycle, tmp_path, provider, outcome
 ):
     from nemo_fabric import FabricRuntimeError
     from nemo_fabric._plugin_resume import invoke_with_resume
 
     native, plan, runtime, request, _ = plugin_lifecycle
-    plan["base_dir"] = "/workspace"
+    plan["base_dir"] = str(tmp_path)
     plan["config"]["runtime"]["artifacts"] = "artifacts"
     runtime["environment"] = {"provider": provider, "environment_id": "env-1"}
     completed = {
@@ -524,7 +524,7 @@ def test_earlier_generation_result_lookup_never_dispatches_work(
     lookup.assert_called_once_with(
         json.dumps(runtime["environment"])
         if provider == "openshell"
-        else "/workspace/artifacts",
+        else str(tmp_path / "artifacts"),
         "agent",
         "runtime-1",
         request["request_id"],

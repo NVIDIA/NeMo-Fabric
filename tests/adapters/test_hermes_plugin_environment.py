@@ -489,6 +489,19 @@ def test_retained_plugin_start_failure_does_not_publish_native_secrets():
     assert "private-token" not in json.dumps(caught.value.metadata)
 
 
+@pytest.fixture(name="platform_text_io", params=["\n", "\r\n"], ids=["lf", "crlf"])
+def platform_text_io_fixture(monkeypatch, request):
+    original = plugins.os.fdopen
+
+    def fdopen(descriptor, mode="r", *args, **kwargs):
+        if "b" not in mode:
+            kwargs.setdefault("newline", request.param)
+        return original(descriptor, mode, *args, **kwargs)
+
+    monkeypatch.setattr(plugins.os, "fdopen", fdopen)
+
+
+@pytest.mark.usefixtures("platform_text_io")
 @pytest.mark.parametrize("interruption", ["config", "ownership"])
 def test_plugin_ownership_recovers_interrupted_publication(
     tmp_path, plugin_config, monkeypatch, interruption
