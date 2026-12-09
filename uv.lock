@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
@@ -2265,6 +2265,7 @@ dependencies = [
     { name = "langchain-mcp-adapters" },
     { name = "langchain-openai" },
     { name = "langgraph-checkpoint-sqlite" },
+    { name = "mcp" },
     { name = "nemo-fabric-adapter-contract" },
     { name = "nemo-fabric-adapters-common" },
 ]
@@ -2294,6 +2295,7 @@ requires-dist = [
     { name = "langgraph-checkpoint-sqlite", specifier = ">=3.0,<4.0" },
     { name = "langgraph-sdk", marker = "extra == 'full'", specifier = ">=0.4.4" },
     { name = "langgraph-sdk", marker = "extra == 'harness'", specifier = ">=0.4.4" },
+    { name = "mcp", specifier = ">=1.9.2,<2" },
     { name = "nemo-fabric-adapter-contract", editable = "adapter-contract/python" },
     { name = "nemo-fabric-adapters-common", editable = "adapters/python/common" },
     { name = "nemo-relay", marker = "extra == 'full'", specifier = ">=0.11,<0.12" },
@@ -2471,7 +2473,6 @@ requires-dist = [
 name = "nemo-fabric-development"
 version = "0.0.0"
 source = { virtual = "." }
-default-groups = ["adapters", "collector", "dev", "test"]
 dependencies = [
     { name = "nemo-fabric" },
     { name = "nemo-fabric-runtime" },
