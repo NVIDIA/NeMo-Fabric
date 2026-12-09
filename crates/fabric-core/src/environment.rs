@@ -1911,6 +1911,48 @@ print(json.dumps({'protocol_version': request['protocol_version'], 'request_id':
     }
 
     #[test]
+    fn cancel_provider_inherits_original_control_expiry() {
+        let (directory, command) = provider_script(
+            r#"
+import json, os, sys, time
+request = json.loads(sys.stdin.readline())
+time.sleep(0.05)
+print(json.dumps({'protocol_version':request['protocol_version'],'request_id':request['request_id'],'status':'succeeded','output':os.environ.get('FABRIC_CONTROL_EXPIRES_AT_UNIX_MS')}), flush=True)
+"#,
+        );
+        let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"expiry", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+        let task = TaskCommand::Cancel {
+            agent: "a".into(),
+            runtime_id: "r".into(),
+            request_id: "q".into(),
+            timeout_seconds: 1.0,
+        };
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        let value = request_check_provider_process::<Value>(
+            command,
+            ProviderOperation::RuntimeCommand {
+                environment: &environment,
+                command: &task,
+                timeout_seconds: Some(1),
+                response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                deadline_millis: None,
+            },
+            1.0,
+        )
+        .unwrap();
+        fs::remove_dir_all(directory).unwrap();
+        let expiry: u128 = value
+            .as_str()
+            .expect("provider must inherit host expiry")
+            .parse()
+            .unwrap();
+        assert!(expiry >= before + 900 && expiry <= before + 1100);
+    }
+
+    #[test]
     fn steer_provider_receives_remaining_nested_budget() {
         let (directory, command) = provider_script(
             r#"

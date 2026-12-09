@@ -4129,6 +4129,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancel_provider_carries_control_expiry_to_guest() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let factory = MockFactory { calls: Arc::clone(&calls), ready_id: "sandbox-id-1", deletion: None,
+            execution: Some((1, serde_json::to_vec(&json!({"operation":"cancel","status":"failed","changed":false,"result":null,"error":{"code":"invalid_request","stage":"request","effects":"none","message":"invalid"}})).unwrap(), Vec::new())) };
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        runtime_command(
+            environment_handle_fixture(),
+            TaskCommand::Cancel {
+                agent: "echo".into(),
+                runtime_id: "runtime-task".into(),
+                request_id: "q".into(),
+                timeout_seconds: 3.0,
+            },
+            3,
+            &factory,
+        )
+        .await
+        .unwrap();
+        let calls = calls.lock().unwrap();
+        let expiry: u128 = calls
+            .iter()
+            .find_map(|call| call.strip_prefix("control_expiry:"))
+            .expect("guest must receive provider expiry")
+            .parse()
+            .unwrap();
+        assert!(expiry >= started + 2900 && expiry <= started + 3100);
+    }
+
+    #[tokio::test]
     async fn cancel_timeout_rewrite_preserves_flag_shaped_request_id() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let factory = MockFactory { calls: Arc::clone(&calls), ready_id: "sandbox-id-1", deletion:None,

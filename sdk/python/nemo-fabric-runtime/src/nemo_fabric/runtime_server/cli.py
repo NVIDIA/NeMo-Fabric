@@ -166,6 +166,8 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
         if flag in flags:
             request[flag[2:].replace("-", "_")] = flags[flag]
     if operation == "cancel" and "--request" in flags:
+        if "--request-id" in flags:
+            raise ProtocolError()
         payload = read_input(flags["--request"], limit=request_transport_limit(operation))
         if (
             "--request-id" in flags
@@ -199,7 +201,7 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
     if operation == "invoke":
         flag = next(iter(payload_flags))
         request[flag[2:]] = read_input(flags[flag])
-    if operation == "steer" and "FABRIC_CONTROL_EXPIRES_AT_UNIX_MS" in os.environ:
+    if operation in {"steer","cancel"} and "FABRIC_CONTROL_EXPIRES_AT_UNIX_MS" in os.environ:
         validate_request(request)
         try:
             expiry = int(os.environ["FABRIC_CONTROL_EXPIRES_AT_UNIX_MS"])
@@ -212,7 +214,7 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
             request.get("timeout_seconds", 3.0), expiry / 1000 - time.time()
         )
         if remaining <= 0:
-            raise ProtocolError("steer_failed", "steer")
+            raise ProtocolError(operation+"_failed", operation)
         request["timeout_seconds"] = remaining
         request["deadline_monotonic"] = monotonic_started + remaining
     encode_request(request)

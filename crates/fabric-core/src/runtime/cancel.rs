@@ -130,19 +130,12 @@ pub fn cancel_runtime(
             request_id: request.request_id.clone(),
             timeout_seconds: request.timeout_seconds,
         };
-        let value = match crate::environment::command_runtime(
+        let response = crate::environment::command_runtime(
             &runtime.environment,
             &command,
             Some(request.timeout_seconds.ceil() as u64),
-        )? {
-            crate::task_command::TaskCommandResponse::Returned { value } => value,
-            crate::task_command::TaskCommandResponse::Rejected { .. } => {
-                report.outcome = CancelOutcome::Unknown;
-                report.reason_code = Some("control_unconfirmed".into());
-                return Ok(report);
-            }
-        };
-        return checked_report(value, report);
+        )?;
+        return checked_command_response(response, report);
     }
     if !plan.capabilities.cancellation {
         report.outcome = CancelOutcome::Unsupported;
@@ -213,6 +206,29 @@ pub fn cancel_runtime(
     }
 }
 
+fn checked_command_response(
+    response: crate::task_command::TaskCommandResponse,
+    mut report: CancelReport,
+) -> Result<CancelReport> {
+    match response {
+        crate::task_command::TaskCommandResponse::Returned { value } => {
+            checked_report(value, report)
+        }
+        crate::task_command::TaskCommandResponse::Rejected { error }
+            if error.effects == "none" && valid_reason_code(&error.code) =>
+        {
+            report.outcome = CancelOutcome::Rejected;
+            report.reason_code = Some(error.code);
+            Ok(report)
+        }
+        crate::task_command::TaskCommandResponse::Rejected { .. } => {
+            report.outcome = CancelOutcome::Unknown;
+            report.reason_code = Some("control_unconfirmed".into());
+            Ok(report)
+        }
+    }
+}
+
 fn checked_report(value: Value, mut fallback: CancelReport) -> Result<CancelReport> {
     if let Ok(report) = serde_json::from_value::<CancelReport>(value) {
         if report.agent_name == fallback.agent_name
@@ -224,13 +240,7 @@ fn checked_report(value: Value, mut fallback: CancelReport) -> Result<CancelRepo
                 report.outcome,
                 CancelOutcome::Cancelled | CancelOutcome::Pending | CancelOutcome::AlreadyCompleted
             ) || report.invocation_id.as_ref().is_some_and(|v| !v.is_empty()))
-            && report.reason_code.as_ref().is_none_or(|v| {
-                !v.is_empty()
-                    && v.len() <= 64
-                    && v.bytes().enumerate().all(|(i, c)| {
-                        c.is_ascii_lowercase() || i > 0 && (c.is_ascii_digit() || c == b'_')
-                    })
-            })
+            && report.reason_code.as_deref().is_none_or(valid_reason_code)
         {
             return Ok(report);
         }
@@ -238,4 +248,98 @@ fn checked_report(value: Value, mut fallback: CancelReport) -> Result<CancelRepo
     fallback.outcome = CancelOutcome::Unknown;
     fallback.reason_code = Some("control_unconfirmed".into());
     Ok(fallback)
+}
+
+fn valid_reason_code(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .enumerate()
+            .all(|(i, c)| c.is_ascii_lowercase() || i > 0 && (c.is_ascii_digit() || c == b'_'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openshell_cancel_rejections_preserve_definitive_evidence_and_bound_diagnostics() {
+        let fallback = CancelReport {
+            agent_name: "agent".into(),
+            runtime_id: "runtime".into(),
+            request_id: "request".into(),
+            invocation_id: None,
+            outcome: CancelOutcome::Rejected,
+            reason_code: Some("target_inactive".into()),
+            session_readiness: SessionReadiness::Unknown,
+            tool_effects: ToolEffects::Unknown,
+        };
+        for (effects, code, outcome, reason) in [
+            (
+                "none",
+                "runtime_unavailable".to_owned(),
+                CancelOutcome::Rejected,
+                "runtime_unavailable",
+            ),
+            ("none", "a".repeat(64), CancelOutcome::Rejected, ""),
+            (
+                "unknown",
+                "runtime_unavailable".into(),
+                CancelOutcome::Unknown,
+                "control_unconfirmed",
+            ),
+            (
+                "partial",
+                "runtime_unavailable".into(),
+                CancelOutcome::Unknown,
+                "control_unconfirmed",
+            ),
+            (
+                "none",
+                "".into(),
+                CancelOutcome::Unknown,
+                "control_unconfirmed",
+            ),
+            (
+                "none",
+                "a".repeat(65),
+                CancelOutcome::Unknown,
+                "control_unconfirmed",
+            ),
+            (
+                "none",
+                "Private native error text".into(),
+                CancelOutcome::Unknown,
+                "control_unconfirmed",
+            ),
+            (
+                "none",
+                "1invalid".into(),
+                CancelOutcome::Unknown,
+                "control_unconfirmed",
+            ),
+        ] {
+            let response = serde_json::from_value(json!({
+                "status": "rejected", "error": {
+                    "code": code, "stage": "steer", "effects": effects,
+                    "details": {"private": "must not enter the report"}
+                }
+            }))
+            .unwrap();
+            let report = checked_command_response(response, fallback.clone()).unwrap();
+            assert_eq!(report.outcome, outcome);
+            assert_eq!(
+                report.reason_code.as_deref(),
+                Some(if reason.is_empty() {
+                    code.as_str()
+                } else {
+                    reason
+                })
+            );
+            assert_eq!(report.request_id, fallback.request_id);
+            assert_eq!(report.runtime_id, fallback.runtime_id);
+            assert!(report.invocation_id.is_none());
+        }
+    }
 }
