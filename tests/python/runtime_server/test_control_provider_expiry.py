@@ -1,0 +1,85 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+import os
+import time
+from unittest.mock import AsyncMock
+
+import pytest
+from nemo_fabric.runtime_server import cli, transport
+from nemo_fabric.runtime_server.protocol import ProtocolError
+
+OPERATION = "steer"
+
+
+def test_provider_expiry_includes_guest_input_read(monkeypatch):
+    clock = [100.0]
+    os.environ["FABRIC_CONTROL_EXPIRES_AT_UNIX_MS"] = "103000"
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+
+    def read_input(_):
+        clock[0] = 104.0
+        return dict(
+            request_id="q", **({"message": "Tuesday"} if OPERATION == "steer" else {})
+        )
+
+    monkeypatch.setattr(cli, "read_input", read_input)
+    with pytest.raises(ProtocolError) as error:
+        cli.parse_command(
+            [
+                OPERATION,
+                "--agent",
+                "a",
+                "--runtime-id",
+                "r",
+                "--request",
+                "-",
+                "--timeout-seconds",
+                "3",
+            ]
+        )
+    assert error.value.code == OPERATION + "_failed"
+
+
+def test_provider_expiry_becomes_guest_monotonic_deadline(monkeypatch):
+    os.environ["FABRIC_CONTROL_EXPIRES_AT_UNIX_MS"] = "102000"
+    monkeypatch.setattr(time, "time", lambda: 100.5)
+    args = [
+        OPERATION,
+        "--agent",
+        "a",
+        "--runtime-id",
+        "r",
+        "--request-id",
+        "q",
+        "--timeout-seconds",
+        "3",
+    ]
+    if OPERATION == "steer":
+        args += ["--message", "Tuesday"]
+    before = time.monotonic()
+    request = cli.parse_command(args)
+    assert request["timeout_seconds"] == 1.5
+    assert before + 1.4 < request["deadline_monotonic"] <= time.monotonic() + 1.5
+
+
+async def test_transport_preserves_provider_expiry_before_connect(
+    monkeypatch, socket_path
+):
+    connect = AsyncMock()
+    monkeypatch.setattr(transport.asyncio, "open_unix_connection", connect)
+    request = dict(
+        interface_version=2,
+        operation=OPERATION,
+        agent="a",
+        runtime_id="r",
+        request_id="q",
+        timeout_seconds=3.0,
+        deadline_monotonic=time.monotonic() - 1,
+    )
+    if OPERATION == "steer":
+        request["message"] = "Tuesday"
+    response = await transport.client(request, socket_path=socket_path)
+    assert response["status"] == "failed"
+    assert response["error"]["effects"] == "none"
+    connect.assert_not_awaited()

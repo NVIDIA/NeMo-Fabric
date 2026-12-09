@@ -1040,7 +1040,26 @@ impl ProviderProcess {
         operation: &str,
         deadline: Option<(Instant, Duration)>,
     ) -> Result<Self> {
-        let mut child = Command::new(&command)
+        let mut process = Command::new(&command);
+        process.env_remove("FABRIC_CONTROL_EXPIRES_AT_UNIX_MS");
+        if let Some((started, budget)) = deadline {
+            let expiry = std::time::SystemTime::now()
+                .checked_add(budget.saturating_sub(started.elapsed()))
+                .and_then(|expiry| expiry.duration_since(std::time::UNIX_EPOCH).ok())
+                .ok_or_else(|| {
+                    provider_failure(
+                        operation,
+                        "invalid_runtime_command",
+                        "invalid control expiry".into(),
+                    )
+                })?;
+            // Unix time preserves expiry across provider and sandbox startup.
+            process.env(
+                "FABRIC_CONTROL_EXPIRES_AT_UNIX_MS",
+                expiry.as_millis().to_string(),
+            );
+        }
+        let mut child = process
             .args(["serve", "--stdio"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1544,6 +1563,48 @@ mod tests {
         fs::write(&path, format!("#!/usr/bin/env python3\n{body}\n")).expect("write test provider");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("executable provider");
         (directory, path.into_os_string())
+    }
+
+    #[test]
+    fn review_regression_provider_process_inherits_original_control_expiry() {
+        let (directory, command) = provider_script(
+            r#"
+import json, os, sys, time
+request = json.loads(sys.stdin.readline())
+time.sleep(0.05)
+print(json.dumps({'protocol_version':request['protocol_version'],'request_id':request['request_id'],'status':'succeeded','output':os.environ.get('FABRIC_CONTROL_EXPIRES_AT_UNIX_MS')}), flush=True)
+"#,
+        );
+        let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"expiry", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+        let task = TaskCommand::Steer {
+            agent: "a".into(),
+            runtime_id: "r".into(),
+            request_id: "q".into(),
+            timeout_seconds: 1.0,
+            message: "Tuesday".into(),
+        };
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        let value = request_check_provider_process::<Value>(
+            command,
+            ProviderOperation::RuntimeCommand {
+                environment: &environment,
+                command: &task,
+                timeout_seconds: Some(1),
+                response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+            },
+            1.0,
+        )
+        .unwrap();
+        fs::remove_dir_all(directory).unwrap();
+        let expiry: u128 = value
+            .as_str()
+            .expect("provider must inherit host expiry")
+            .parse()
+            .unwrap();
+        assert!(expiry >= before + 900 && expiry <= before + 1100);
     }
 
     #[test]

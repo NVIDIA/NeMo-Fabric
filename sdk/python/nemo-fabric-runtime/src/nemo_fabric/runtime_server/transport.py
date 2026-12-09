@@ -129,6 +129,10 @@ async def client(
         elif operation != "invoke" and timeout is None:
             timeout = CALL_SECONDS
         deadline = started + timeout if timeout is not None else None
+        if operation == "steer" and "deadline_monotonic" in request:
+            deadline = min(deadline, request["deadline_monotonic"])
+            if deadline <= time.monotonic():
+                raise TimeoutError()
         # One deadline covers connection, write, and the complete response.
         async with asyncio.timeout_at(
             asyncio.get_running_loop().time() + max(0, deadline - time.monotonic())

@@ -420,6 +420,9 @@ pub(super) fn reserve(
     if bytes.len() as u64 > MAX_RESULT_BYTES {
         return Err(failure(&runtime.runtime_id, "result_storage_failed"));
     }
+    if let Some(previous) = read::<Reservation>(&path, &runtime.runtime_id)? {
+        return cached_reservation(&runtime_dir, &previous, &record);
+    }
     let temporary = path.with_extension(format!("{}.tmp", super::new_id("reservation")));
     let mut file = options()
         .write(true)
@@ -441,24 +444,32 @@ pub(super) fn reserve(
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             let previous: Reservation = read(&path, &runtime.runtime_id)?
                 .ok_or_else(|| failure(&runtime.runtime_id, "result_storage_failed"))?;
-            if previous.agent_name != record.agent_name
-                || previous.runtime_id != record.runtime_id
-                || previous.request_id != record.request_id
-                || previous.fingerprint != record.fingerprint
-                || previous.streaming != record.streaming
-                || previous.max_result_bytes != record.max_result_bytes
-            {
-                return Err(failure(&runtime.runtime_id, "request_conflict"));
-            }
-            let result = completed(&runtime_dir, &previous)?
-                .ok_or_else(|| failure(&runtime.runtime_id, "invocation_pending"))?;
-            if streaming {
-                return Err(failure(&runtime.runtime_id, "stream_replay_unsupported"));
-            }
-            Ok(RequestReservation::Cached(Box::new(result)))
+            cached_reservation(&runtime_dir, &previous, &record)
         }
         Err(_) => Err(failure(&runtime.runtime_id, "result_storage_failed")),
     }
+}
+
+fn cached_reservation(
+    runtime_dir: &Path,
+    previous: &Reservation,
+    record: &Reservation,
+) -> Result<RequestReservation> {
+    if previous.agent_name != record.agent_name
+        || previous.runtime_id != record.runtime_id
+        || previous.request_id != record.request_id
+        || previous.fingerprint != record.fingerprint
+        || previous.streaming != record.streaming
+        || previous.max_result_bytes != record.max_result_bytes
+    {
+        return Err(failure(&record.runtime_id, "request_conflict"));
+    }
+    let result = completed(runtime_dir, previous)?
+        .ok_or_else(|| failure(&record.runtime_id, "invocation_pending"))?;
+    if record.streaming == Some(true) {
+        return Err(failure(&record.runtime_id, "stream_replay_unsupported"));
+    }
+    Ok(RequestReservation::Cached(Box::new(result)))
 }
 
 pub(super) fn save(root: &Path, result: &RunResult, max_result_bytes: Option<u32>) -> Result<()> {

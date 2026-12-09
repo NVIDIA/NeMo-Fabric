@@ -327,6 +327,27 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
     let health_budget = command
         .check_timeout()
         .map(|seconds| Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX));
+    let control_expiry = if matches!(&command, TaskCommand::Steer { .. }) {
+        let expiry = std::time::SystemTime::now()
+            .checked_add(health_budget.expect("control budget"))
+            .and_then(|expiry| expiry.duration_since(std::time::UNIX_EPOCH).ok())
+            .ok_or_else(|| {
+                ProviderError::contract("invalid_runtime_command", "invalid control expiry")
+            })?;
+        let mut expiry = expiry.as_millis();
+        if let Some(inherited) = std::env::var_os("FABRIC_CONTROL_EXPIRES_AT_UNIX_MS") {
+            let inherited = inherited
+                .to_str()
+                .and_then(|value| value.parse::<u128>().ok())
+                .ok_or_else(|| {
+                    ProviderError::contract("invalid_runtime_command", "invalid control expiry")
+                })?;
+            expiry = expiry.min(inherited);
+        }
+        Some(expiry.to_string())
+    } else {
+        None
+    };
     let remaining = |maximum: Duration| {
         let duration = health_budget
             .map(|budget| budget.saturating_sub(started.elapsed()).min(maximum))
@@ -384,6 +405,13 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
             .as_secs_f64()
             .to_string();
     }
+    let mut exec_environment = HashMap::from([(
+        "FABRIC_RESPONSE_LIMIT_BYTES".into(),
+        response_limit_bytes.to_string(),
+    )]);
+    if let Some(expiry) = control_expiry {
+        exec_environment.insert("FABRIC_CONTROL_EXPIRES_AT_UNIX_MS".into(), expiry);
+    }
     let executed = optional_gateway_call(
         "exec",
         exec_timeout,
@@ -393,10 +421,7 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
             arguments,
             ExecRequest {
                 workdir: None,
-                environment: HashMap::from([(
-                    "FABRIC_RESPONSE_LIMIT_BYTES".into(),
-                    response_limit_bytes.to_string(),
-                )]),
+                environment: exec_environment,
                 timeout: exec_timeout,
                 stdin,
             },
@@ -3932,6 +3957,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn review_regression_provider_carries_control_expiry_to_guest() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let factory = MockFactory { calls: Arc::clone(&calls), ready_id: "sandbox-id-1", deletion: None,
+            execution: Some((1, serde_json::to_vec(&json!({"operation":"steer","status":"failed","changed":false,"result":null,"error":{"code":"invalid_request","stage":"request","effects":"none","message":"invalid"}})).unwrap(), Vec::new())) };
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        runtime_command(
+            environment_handle_fixture(),
+            TaskCommand::Steer {
+                agent: "echo".into(),
+                runtime_id: "runtime-task".into(),
+                request_id: "q".into(),
+                timeout_seconds: 3.0,
+                message: "Tuesday".into(),
+            },
+            3,
+            &factory,
+        )
+        .await
+        .unwrap();
+        let calls = calls.lock().unwrap();
+        let expiry: u128 = calls
+            .iter()
+            .find_map(|call| call.strip_prefix("control_expiry:"))
+            .expect("guest must receive provider expiry")
+            .parse()
+            .unwrap();
+        assert!(expiry >= started + 2900 && expiry <= started + 3100);
+    }
+
+    #[tokio::test]
     async fn steer_timeout_rewrite_preserves_flag_shaped_request_id() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let factory = MockFactory { calls: Arc::clone(&calls), ready_id: "sandbox-id-1", deletion:None,
@@ -4323,6 +4381,12 @@ mod tests {
                 command.join(" "),
                 request.timeout.map_or(0, |timeout| timeout.as_secs())
             ));
+            if let Some(expiry) = request.environment.get("FABRIC_CONTROL_EXPIRES_AT_UNIX_MS") {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(format!("control_expiry:{expiry}"));
+            }
             if let Some((exit_code, stdout, stderr)) = &self.execution {
                 return Ok(ExecResponse {
                     exit_code: *exit_code,

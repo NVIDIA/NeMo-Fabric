@@ -186,6 +186,20 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
     if operation == "invoke":
         flag = next(iter(payload_flags))
         request[flag[2:]] = read_input(flags[flag])
+    if operation == "steer" and "FABRIC_CONTROL_EXPIRES_AT_UNIX_MS" in os.environ:
+        try:
+            expiry = int(os.environ["FABRIC_CONTROL_EXPIRES_AT_UNIX_MS"])
+            if not 0 < expiry <= 2**64 - 1:
+                raise ValueError("invalid control expiry")
+        except ValueError:
+            raise ProtocolError() from None
+        remaining = min(
+            request.get("timeout_seconds", 3.0), expiry / 1000 - time.time()
+        )
+        if remaining <= 0:
+            raise ProtocolError("steer_failed", "steer")
+        request["timeout_seconds"] = remaining
+        request["deadline_monotonic"] = time.monotonic() + remaining
     encode_request(request)
     return request
 

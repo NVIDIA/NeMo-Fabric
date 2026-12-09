@@ -4012,10 +4012,10 @@ fn spawn_local_host(
         .root
         .clone()
         .map_or_else(default_artifact_root, Ok)?;
-    results::check_storage(&root, &runtime.runtime_id)?;
     let state_dir = agent_state_dir(plan, &artifacts)?;
     let scope = cleanup_scope(plan, state_dir.as_deref(), runtime.service_id.as_deref());
     retry_pending_local_cleanup(&scope, AdapterLifecycleOperation::Start)?;
+    results::check_storage(&root, &runtime.runtime_id)?;
     // A connected host inherits a duplicate of its service's lock, so either
     // host can finish cleanup without releasing the other host's protection.
     let state_lock = match service_state_lock {
@@ -7770,6 +7770,71 @@ else:
         stop_runtime(&plan, &runtime).unwrap();
         assert!(lookup.is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn review_regression_cached_retry_needs_no_reservation_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, plan) = local_host_plan("success");
+        let runtime = start_runtime(&plan).unwrap();
+        let request = RunRequest::text("original");
+        let first = invoke_runtime(&plan, &runtime, request.clone()).unwrap();
+        let directory = root
+            .join("artifacts/.fabric")
+            .join(&runtime.runtime_id)
+            .join("requests");
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o500)).unwrap();
+        let replay = invoke_runtime(&plan, &runtime, request.clone());
+        let mut changed = request;
+        changed.input = serde_json::json!("different");
+        let conflict = invoke_runtime(&plan, &runtime, changed);
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(replay.unwrap().invocation_id, first.invocation_id);
+        assert!(
+            matches!(conflict, Err(FabricError::AdapterLifecycleOperation { code, .. }) if code == "request_conflict")
+        );
+    }
+
+    #[test]
+    fn review_regression_pending_cleanup_precedes_new_storage_probe() {
+        let (root, plan) = local_host_plan("success");
+        let runtime = start_runtime(&plan).unwrap();
+        let host = local_hosts().get(&runtime.runtime_id).unwrap().clone();
+        let scope = host.lock().unwrap().cleanup_scope.clone();
+        PENDING_LOCAL_CLEANUP
+            .lock()
+            .unwrap()
+            .insert(runtime.runtime_id.clone(), scope);
+        let blocked = root.join("not-an-artifact-directory");
+        fs::write(&blocked, "blocked").unwrap();
+        let mut replacement = runtime.clone();
+        replacement.runtime_id = new_id("replacement");
+        let restart = spawn_local_host(
+            &plan,
+            &replacement,
+            ArtifactManifest {
+                root: Some(blocked),
+                artifacts: Vec::new(),
+            },
+            None,
+            BTreeMap::new(),
+            None,
+        );
+        let cleaned = !local_hosts().contains_key(&runtime.runtime_id)
+            && !PENDING_LOCAL_CLEANUP
+                .lock()
+                .unwrap()
+                .contains_key(&runtime.runtime_id);
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(restart.is_err());
+        assert!(
+            cleaned,
+            "a failed storage probe must still retry owned cleanup"
+        );
     }
 
     #[test]
