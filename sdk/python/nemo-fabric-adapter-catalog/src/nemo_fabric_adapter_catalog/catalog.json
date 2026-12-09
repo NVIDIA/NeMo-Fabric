@@ -906,6 +906,18 @@
               }
             },
             "type": "object"
+          },
+          "run_result": {
+            "additionalProperties": false,
+            "properties": {
+              "native_artifact_errors": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
           }
         },
         "model_schema": {
@@ -1461,7 +1473,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "72b1f7eaa85741819041d6e927321929dfa585bfc8b4ce13f969cc5566345723",
+      "sha256": "7d1a23277a6101c2a41bf51d23eb4d20b7b2d03cdf163fa11fe04e1db22ffbf0",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {
