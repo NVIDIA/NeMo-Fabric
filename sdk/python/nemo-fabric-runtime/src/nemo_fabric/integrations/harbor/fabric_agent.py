@@ -95,6 +95,7 @@ INSTALL_ENV_NAMES = {
     "no_proxy",
 }
 HARBOR_ARTIFACT_ROOT = "/logs/agent/fabric-artifacts"
+TASK_LOGS_DIR = PurePosixPath("/logs/agent")
 HARBOR_DEFAULT_WORKSPACE = "/testbed"
 _DETAILED_TOKEN_USAGE_V1_KEY = "nemo_fabric.detailed_token_usage.v1"
 # Evidence the bridge records beside the result, kept when result metadata is replaced.
@@ -1784,30 +1785,53 @@ def populate_context_from_telemetry_summary(context: AgentContext, path: Path) -
 
 
 def _apply_trajectory_relocation(fabric: dict[str, Any], summary: Any) -> None:
-    """Point artifact references at the canonical trajectory after a move.
+    """Point the ATIF artifact reference at the canonical trajectory after a move.
 
     The result file keeps the paths the runtime emitted; the summary's
-    relocation map is the join between the two.
+    relocation map is the join between the two. The map is applied only for a
+    valid canonical move from this invocation, and only to ATIF references
+    that point at the recorded source.
     """
 
     trajectory = summary.get("trajectory") if isinstance(summary, dict) else None
-    relocated = trajectory.get("relocated") if isinstance(trajectory, dict) else None
-    if not isinstance(relocated, list):
+    if not isinstance(trajectory, dict):
         return
-    moves = {
-        entry["from"]: entry["to"]
-        for entry in relocated
-        if isinstance(entry, dict)
-        and isinstance(entry.get("from"), str)
-        and isinstance(entry.get("to"), str)
-    }
+    if any(
+        summary.get(key) is None or summary.get(key) != fabric.get(key)
+        for key in ("runtime_id", "invocation_id", "request_id")
+    ):
+        return
+    source = trajectory.get("source")
+    if (
+        trajectory.get("status") != "valid"
+        or trajectory.get("retention") != "canonical"
+        or not isinstance(source, dict)
+        or source.get("retained") is not False
+    ):
+        return
+    relocated = trajectory.get("relocated")
+    if not isinstance(relocated, list) or len(relocated) != 1:
+        return
+    move = relocated[0]
+    canonical = str(TASK_LOGS_DIR / "trajectory.json")
+    if (
+        not isinstance(move, dict)
+        or move.get("to") != canonical
+        or not isinstance(move.get("from"), str)
+        or not move["from"].endswith(Path(str(source.get("path", ""))).name)
+    ):
+        return
     artifacts = fabric.get("artifacts")
     entries = artifacts.get("artifacts") if isinstance(artifacts, dict) else None
-    if not moves or not isinstance(entries, list):
+    if not isinstance(entries, list):
         return
     for entry in entries:
-        if isinstance(entry, dict) and entry.get("path") in moves:
-            entry["path"] = moves[entry["path"]]
+        if (
+            isinstance(entry, dict)
+            and entry.get("kind") == "atif"
+            and entry.get("path") == move["from"]
+        ):
+            entry["path"] = canonical
 
 
 def _harbor_execution_report():

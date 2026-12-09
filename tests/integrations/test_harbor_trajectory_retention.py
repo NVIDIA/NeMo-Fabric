@@ -249,31 +249,78 @@ def test_spec_document_omits_default_retention():
     assert canonical["trajectory_retention"] == "canonical"
 
 
-def test_relocation_rewrites_metadata_artifact_paths():
+RELAY_SOURCE = "/logs/agent/fabric-artifacts/relay/runtime-1/trajectory-s.atif.json"
+IDENTITY = {
+    "runtime_id": "runtime-1",
+    "invocation_id": "invocation-1",
+    "request_id": "request-1",
+}
+
+
+def relocation_case(**changes):
+    fabric = {
+        **IDENTITY,
+        "artifacts": {
+            "root": "/logs/agent/fabric-artifacts",
+            "artifacts": [
+                {"name": "atif", "kind": "atif", "path": RELAY_SOURCE},
+                {"name": "other", "kind": "atof", "path": RELAY_SOURCE},
+            ],
+        },
+    }
+    trajectory = {
+        "status": "valid",
+        "retention": "canonical",
+        "source": {"path": RELAY_SOURCE, "retained": False},
+        "relocated": [{"from": RELAY_SOURCE, "to": "/logs/agent/trajectory.json"}],
+    }
+    summary = {**IDENTITY, "trajectory": trajectory}
+    for key, value in changes.items():
+        target = summary if key in IDENTITY else trajectory
+        target[key] = value
+    return fabric, summary
+
+
+def paths(fabric) -> list[str]:
+    return [entry["path"] for entry in fabric["artifacts"]["artifacts"]]
+
+
+def test_relocation_rewrites_only_the_atif_reference():
     from nemo_fabric.integrations.harbor.fabric_agent import (
         _apply_trajectory_relocation,
     )
 
-    source = "/logs/agent/fabric-artifacts/relay/runtime-1/trajectory-s.atif.json"
-    fabric = {
-        "artifacts": {
-            "root": "/logs/agent/fabric-artifacts",
-            "artifacts": [
-                {"name": "atif", "kind": "atif", "path": source},
-                {"name": "atof", "kind": "atof", "path": "/logs/agent/events.jsonl"},
-            ],
-        }
-    }
-    summary = {
-        "trajectory": {
-            "relocated": [{"from": source, "to": "/logs/agent/trajectory.json"}]
-        }
-    }
-
+    fabric, summary = relocation_case()
     _apply_trajectory_relocation(fabric, summary)
 
-    paths = [entry["path"] for entry in fabric["artifacts"]["artifacts"]]
-    assert paths == ["/logs/agent/trajectory.json", "/logs/agent/events.jsonl"]
+    assert paths(fabric) == ["/logs/agent/trajectory.json", RELAY_SOURCE]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"invocation_id": "invocation-0"},
+        {"status": "invalid"},
+        {"retention": "diagnostic"},
+        {"source": {"path": RELAY_SOURCE, "retained": True}},
+        {"relocated": [{"from": RELAY_SOURCE, "to": "/etc/passwd"}]},
+        {
+            "relocated": [
+                {"from": RELAY_SOURCE, "to": "/logs/agent/trajectory.json"},
+                {"from": "/logs/agent/x.json", "to": "/logs/agent/trajectory.json"},
+            ]
+        },
+    ],
+)
+def test_relocation_ignores_untrusted_or_stale_maps(changes):
+    from nemo_fabric.integrations.harbor.fabric_agent import (
+        _apply_trajectory_relocation,
+    )
+
+    fabric, summary = relocation_case(**changes)
+    _apply_trajectory_relocation(fabric, summary)
+
+    assert paths(fabric) == [RELAY_SOURCE, RELAY_SOURCE]
 
 
 class FakeEnvironment:
