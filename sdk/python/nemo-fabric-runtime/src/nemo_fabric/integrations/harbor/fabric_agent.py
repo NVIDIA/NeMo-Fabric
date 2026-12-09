@@ -56,6 +56,7 @@ from nemo_fabric.integrations.harbor.models import HarborMcpServer
 from nemo_fabric.integrations.harbor.models import HarborRelayExportOptions
 from nemo_fabric.integrations.harbor.models import HarborTrajectoryOptions
 from nemo_fabric.integrations.harbor.telemetry import TRAJECTORY_CODES
+from nemo_fabric.integrations.harbor.telemetry import TRAJECTORY_PROMOTION_FAILED
 
 
 def _inspect_adapter_profile(
@@ -94,6 +95,7 @@ INSTALL_ENV_NAMES = {
     "no_proxy",
 }
 HARBOR_ARTIFACT_ROOT = "/logs/agent/fabric-artifacts"
+TASK_LOGS_DIR = PurePosixPath("/logs/agent")
 HARBOR_DEFAULT_WORKSPACE = "/testbed"
 _DETAILED_TOKEN_USAGE_V1_KEY = "nemo_fabric.detailed_token_usage.v1"
 # Evidence the bridge records beside the result, kept when result metadata is replaced.
@@ -252,7 +254,7 @@ else:
         )
         fabric_trajectory: HarborTrajectoryOptions | None = Field(
             default=None,
-            description="Require a valid canonical ATIF trajectory; a single-step trial without one is unscored.",
+            description="Require a valid canonical ATIF trajectory (a single-step trial without one is unscored) and choose whether the Relay source is kept (diagnostic) or moved (canonical).",
         )
         fabric_provenance: ProvenanceConfig = Field(
             default_factory=ProvenanceConfig,
@@ -579,6 +581,11 @@ else:
                 options.fabric_trajectory is not None
                 and options.fabric_trajectory.required
             )
+            self._trajectory_retention = (
+                options.fabric_trajectory.retention
+                if options.fabric_trajectory is not None
+                else "diagnostic"
+            )
             self._trajectory_evidence: dict[str, Any] | None = None
             self.fabric_python = options.fabric_python
             self.fabric_package = options.fabric_package
@@ -758,7 +765,7 @@ else:
             remote_result_path = f"/tmp/fabric-result-{token}.json"
             host_result_path = self.logs_dir / f"fabric-result-{token}.json"
             self.logs_dir.mkdir(parents=True, exist_ok=True)
-            host_spec_path.write_text(spec.model_dump_json(indent=2), encoding="utf-8")
+            host_spec_path.write_text(_spec_document(spec), encoding="utf-8")
             await environment.upload_file(host_spec_path, remote_spec_path)
 
             result = await environment.exec(
@@ -901,6 +908,7 @@ else:
                 request=self._build_request(instruction),
                 environment_env_names=tuple(self.fabric_environment_env),
                 adapter_descriptor_sha256=profile.descriptor_sha256,
+                trajectory_retention=self._trajectory_retention,
             )
 
         def _build_config(self) -> FabricConfig:
@@ -1421,6 +1429,15 @@ def ensure_success(message: str, result: Any) -> None:
     raise RuntimeError(f"{message} (exit {result.return_code}): {stderr or stdout}")
 
 
+def _spec_document(spec: FabricRunPayload) -> str:
+    """Serialize the task payload, omitting fields older runners do not accept."""
+
+    document = spec.model_dump(mode="json")
+    if document.get("trajectory_retention") == "diagnostic":
+        del document["trajectory_retention"]
+    return json.dumps(document, indent=2)
+
+
 def select_trajectory_source(
     adapter_id: str,
     descriptor: Mapping[str, Any] | None,
@@ -1488,7 +1505,10 @@ def trajectory_evidence(
         }
     evidence = dict(block)
     if evidence["status"] != "valid":
-        evidence["code"] = TRAJECTORY_CODES[evidence["status"]]
+        known = {*TRAJECTORY_CODES.values(), TRAJECTORY_PROMOTION_FAILED}
+        code = evidence.get("code")
+        if not isinstance(code, str) or code not in known:
+            evidence["code"] = TRAJECTORY_CODES[evidence["status"]]
         return evidence
 
     def invalid(reason: str) -> dict[str, Any]:
@@ -1779,6 +1799,57 @@ def populate_context_from_telemetry_summary(context: AgentContext, path: Path) -
     fabric = context.metadata.setdefault("fabric", {})
     if isinstance(fabric, dict):
         fabric["telemetry_validation"] = summary
+        _apply_trajectory_relocation(fabric, summary)
+
+
+def _apply_trajectory_relocation(fabric: dict[str, Any], summary: Any) -> None:
+    """Point the ATIF artifact reference at the canonical trajectory after a move.
+
+    The result file keeps the paths the runtime emitted; the summary's
+    relocation map is the join between the two. The map is applied only for a
+    valid canonical move from this invocation, and only to ATIF references
+    that point at the recorded source.
+    """
+
+    trajectory = summary.get("trajectory") if isinstance(summary, dict) else None
+    if not isinstance(trajectory, dict):
+        return
+    if any(
+        summary.get(key) is None or summary.get(key) != fabric.get(key)
+        for key in ("runtime_id", "invocation_id", "request_id")
+    ):
+        return
+    source = trajectory.get("source")
+    if (
+        trajectory.get("status") != "valid"
+        or trajectory.get("retention") != "canonical"
+        or not isinstance(source, dict)
+        or source.get("retained") is not False
+    ):
+        return
+    relocated = trajectory.get("relocated")
+    if not isinstance(relocated, list) or len(relocated) != 1:
+        return
+    move = relocated[0]
+    canonical = str(TASK_LOGS_DIR / "trajectory.json")
+    if (
+        not isinstance(move, dict)
+        or move.get("to") != canonical
+        or not isinstance(move.get("from"), str)
+        or not move["from"].endswith(Path(str(source.get("path", ""))).name)
+    ):
+        return
+    artifacts = fabric.get("artifacts")
+    entries = artifacts.get("artifacts") if isinstance(artifacts, dict) else None
+    if not isinstance(entries, list):
+        return
+    for entry in entries:
+        if (
+            isinstance(entry, dict)
+            and entry.get("kind") == "atif"
+            and entry.get("path") == move["from"]
+        ):
+            entry["path"] = canonical
 
 
 def _harbor_execution_report():

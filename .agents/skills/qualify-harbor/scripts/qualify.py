@@ -451,11 +451,15 @@ def validate_plan(plan: dict) -> None:
         if trajectory is not None and (
             plan["bridge"] != "sdk"
             or not isinstance(trajectory, dict)
-            or set(trajectory) != {"required"}
+            or "required" not in trajectory
+            or not set(trajectory) <= {"required", "retention"}
             or not isinstance(trajectory["required"], bool)
+            or trajectory.get("retention", "diagnostic")
+            not in {"diagnostic", "canonical"}
         ):
             raise ValueError(
-                'trajectory must be {"required": true|false} with the SDK bridge'
+                'trajectory must be {"required": true|false} with an optional '
+                '"retention" of "diagnostic" or "canonical", using the SDK bridge'
             )
         if row["telemetry"] not in {"none", "relay"} and not (
             row["telemetry"] is None and trajectory_required(row)

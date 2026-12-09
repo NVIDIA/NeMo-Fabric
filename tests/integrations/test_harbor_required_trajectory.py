@@ -262,7 +262,8 @@ def test_default_options_leave_telemetry_off(tmp_path: Path):
     ("trajectory", "error"),
     [
         ({"required": "yes"}, "valid boolean"),
-        ({"retention": "canonical"}, "Unknown option"),
+        ({"retention": "single"}, "diagnostic"),
+        ({"required": True, "keep": "all"}, "Unknown option"),
     ],
 )
 def test_harbor_rejects_invalid_trajectory_options(trajectory, error):
@@ -405,6 +406,8 @@ def test_required_valid_trajectory_is_scored(tmp_path: Path):
             ),
             "trajectory_missing",
         ),
+        # A malformed code falls back to the code for the status.
+        (task_logs({"status": "ambiguous", "code": []}), "trajectory_ambiguous"),
         # A malformed status is not a verdict.
         (task_logs({"status": []}), "trajectory_missing"),
         (task_logs({"status": {}}), "trajectory_missing"),

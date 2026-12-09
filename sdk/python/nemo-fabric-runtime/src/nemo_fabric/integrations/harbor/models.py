@@ -61,6 +61,9 @@ class HarborTrajectoryOptions(BaseModel):
     # scored 0. Harbor's multi-step trials verify each step even after an
     # agent error, so there the failure is recorded but not enforced.
     required: StrictBool = False
+    # "canonical" moves the validated trajectory to Harbor's trajectory.json so
+    # the trial keeps one ATIF file; "diagnostic" copies it and keeps the source.
+    retention: Literal["diagnostic", "canonical"] = "diagnostic"
 
 
 class HarborMcpServer(BaseModel):
@@ -98,6 +101,8 @@ class FabricRunPayload(BaseModel):
     adapter_descriptor_sha256: str | None = Field(
         default=None, pattern=r"^[0-9a-f]{64}$"
     )
+    # Hosts omit the default so older task runners keep accepting the payload.
+    trajectory_retention: Literal["diagnostic", "canonical"] = "diagnostic"
 
     @field_validator("environment_env_names")
     @classmethod
