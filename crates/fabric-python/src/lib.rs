@@ -283,11 +283,13 @@ fn release_environment(py: Python<'_>, environment_json: String) -> PyResult<()>
 
 /// Control one invocation over the adapter side channel.
 #[pyfunction]
+#[pyo3(signature = (plan_json, runtime_json, request_json, deadline_millis=None))]
 fn steer_runtime(
     py: Python<'_>,
     plan_json: String,
     runtime_json: String,
     request_json: String,
+    deadline_millis: Option<u64>,
 ) -> PyResult<String> {
     let plan: nemo_fabric_core::RunPlan = serde_json::from_str(&plan_json)
         .map_err(|_| pyo3::exceptions::PyValueError::new_err("Invalid plan"))?;
@@ -296,8 +298,15 @@ fn steer_runtime(
     let request: nemo_fabric_core::SteerRequest = serde_json::from_str(&request_json)
         .map_err(|_| pyo3::exceptions::PyValueError::new_err("Invalid control request"))?;
     to_json(
-        &py.detach(|| nemo_fabric_core::steer_runtime(&plan, &runtime, &request))
-            .map_err(to_py_error)?,
+        &py.detach(|| {
+            nemo_fabric_core::runtime::steer::steer_runtime_with_deadline(
+                &plan,
+                &runtime,
+                &request,
+                deadline_millis,
+            )
+        })
+        .map_err(to_py_error)?,
     )
 }
 

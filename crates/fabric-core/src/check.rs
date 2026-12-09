@@ -1187,11 +1187,17 @@ pub(crate) fn adapter_request(
         .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
         .unwrap_or(budget)
         .min(budget);
-    let expires = SystemTime::now()
+    let mut expires = SystemTime::now()
         .checked_add(control_budget)
         .and_then(|deadline| deadline.duration_since(std::time::UNIX_EPOCH).ok())
         .and_then(|duration| u64::try_from(duration.as_millis()).ok())
         .ok_or_else(|| std::io::Error::other("invalid control deadline"))?;
+    if let Some(original_expiry) = payload
+        .get("deadline_millis")
+        .and_then(serde_json::Value::as_u64)
+    {
+        expires = expires.min(original_expiry);
+    }
     let path = crate::runtime::local_host_directory(runtime_id)
         .map_err(|_| std::io::Error::other("default host storage unavailable"))?
         .join("health.endpoint.json");
@@ -1337,6 +1343,15 @@ mod tests {
                 "request_id": character.repeat(1024), "invocation_id": character.repeat(1024),
                 "message": character.repeat(2048), "timeout_seconds": 1.0
             });
+            let mut payload = payload;
+            if character == "😀" {
+                let expiry = SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as u64
+                    + 500;
+                payload["deadline_millis"] = serde_json::json!(expiry);
+            }
             let expected = payload.clone();
             let worker = thread::spawn(move || {
                 let (mut socket, _) = listener.accept().unwrap();
@@ -1363,7 +1378,11 @@ mod tests {
                     0.0 < received["timeout_seconds"].as_f64().unwrap()
                         && received["timeout_seconds"].as_f64().unwrap() <= 1.0
                 );
-                received.as_object_mut().unwrap().remove("deadline_millis");
+                if expected.get("deadline_millis").is_some() {
+                    assert_eq!(received["deadline_millis"], expected["deadline_millis"]);
+                } else {
+                    received.as_object_mut().unwrap().remove("deadline_millis");
+                }
                 received["timeout_seconds"] = expected["timeout_seconds"].clone();
                 assert_eq!(received, expected);
                 let response = r#"{"outcome":"accepted","reason_code":null}"#;

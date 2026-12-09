@@ -829,6 +829,19 @@ class Runtime:
         The request ID identifies the original invoke. One deadline covers routing
         and acknowledgement. A lost reply leaves the control outcome uncertain.
         """
+        return await self._steer(
+            request_id=request_id, message=message, timeout_seconds=timeout_seconds
+        )
+
+    async def _steer(
+        self,
+        *,
+        request_id: str,
+        message: str,
+        timeout_seconds: float,
+        deadline_monotonic: float | None = None,
+    ) -> SteerReport:
+        started = time.monotonic()
         from nemo_fabric.steer import SteerRequest, SteerReport
 
         try:
@@ -839,7 +852,9 @@ class Runtime:
             raise FabricConfigError("The steer request is invalid.") from None
         native = self._client._require_native_module("steer")
         try:
-            deadline = time.monotonic() + request.timeout_seconds
+            deadline = started + request.timeout_seconds
+            if deadline_monotonic is not None:
+                deadline = min(deadline, deadline_monotonic)
 
             def dispatch() -> str:
                 remaining = deadline - time.monotonic()
@@ -855,10 +870,18 @@ class Runtime:
                         )
                     )
                 bounded = request.model_copy(update={"timeout_seconds": remaining})
+                plan_json = json.dumps(self._plan.to_mapping())
+                runtime_json = json.dumps(self._runtime.to_mapping())
+                request_json = bounded.model_dump_json()
+                # Read wall time first so a pause cannot extend the expiry.
+                deadline_millis = max(
+                    0, int((time.time() + deadline - time.monotonic()) * 1000)
+                )
                 return native.steer_runtime(
-                    json.dumps(self._plan.to_mapping()),
-                    json.dumps(self._runtime.to_mapping()),
-                    bounded.model_dump_json(),
+                    plan_json,
+                    runtime_json,
+                    request_json,
+                    deadline_millis,
                 )
 
             with ThreadPoolExecutor(

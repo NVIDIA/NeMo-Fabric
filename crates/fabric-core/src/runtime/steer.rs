@@ -7,7 +7,7 @@ use crate::{FabricError, Result, RunPlan, RuntimeHandle};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Select the original request. NVIDIA NeMo Fabric resolves the invocation before dispatch.
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -73,6 +73,18 @@ pub fn steer_runtime(
     runtime: &RuntimeHandle,
     request: &SteerRequest,
 ) -> Result<SteerReport> {
+    steer_runtime_with_deadline(plan, runtime, request, None)
+}
+
+/// Preserve an SDK caller's absolute expiry through native request processing.
+#[doc(hidden)]
+pub fn steer_runtime_with_deadline(
+    plan: &RunPlan,
+    runtime: &RuntimeHandle,
+    request: &SteerRequest,
+    deadline_millis: Option<u64>,
+) -> Result<SteerReport> {
+    let started = Instant::now();
     if request.request_id.trim().is_empty()
         || request.request_id.contains('\0')
         || !request.timeout_seconds.is_finite()
@@ -87,7 +99,6 @@ pub fn steer_runtime(
         });
     }
     super::validate_runtime_handle(plan, runtime)?;
-    let started = Instant::now();
     let mut report = SteerReport {
         agent_name: runtime.agent_name.clone(),
         runtime_id: runtime.runtime_id.clone(),
@@ -96,18 +107,35 @@ pub fn steer_runtime(
         outcome: SteerOutcome::Rejected,
         reason_code: Some("target_inactive".into()),
     };
+    let remaining_budget = || {
+        let remaining = request.timeout_seconds - started.elapsed().as_secs_f64();
+        deadline_millis.map_or(remaining, |expiry| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+            remaining.min(expiry as f64 / 1000.0 - now.as_secs_f64())
+        })
+    };
+    let remaining = remaining_budget();
+    if remaining <= 0.0 {
+        report.outcome = SteerOutcome::Unknown;
+        report.reason_code = Some("control_timeout".into());
+        return Ok(report);
+    }
     if runtime.environment.provider == "openshell" {
         let command = crate::task_command::TaskCommand::Steer {
             agent: runtime.agent_name.clone(),
             runtime_id: runtime.runtime_id.clone(),
             request_id: request.request_id.clone(),
-            timeout_seconds: request.timeout_seconds,
+            timeout_seconds: remaining,
             message: request.message.clone(),
         };
-        let response = crate::environment::command_runtime(
+        let response = crate::environment::command_runtime_with_deadline(
             &runtime.environment,
             &command,
-            Some(request.timeout_seconds.ceil() as u64),
+            Some(remaining.ceil() as u64),
+            crate::config::ResponseLimits::default(),
+            deadline_millis,
         )?;
         return checked_command_response(response, report);
     }
@@ -140,14 +168,17 @@ pub fn steer_runtime(
         report.reason_code = Some("target_completed".into());
         return Ok(report);
     }
-    let remaining = request.timeout_seconds - started.elapsed().as_secs_f64();
+    let remaining = remaining_budget();
     if remaining <= 0.0 {
         report.outcome = SteerOutcome::Unknown;
         report.reason_code = Some("control_timeout".into());
         return Ok(report);
     }
-    let payload = json!({"operation":"steer", "runtime_id":runtime.runtime_id,
+    let mut payload = json!({"operation":"steer", "runtime_id":runtime.runtime_id,
         "invocation_id":target.handle.invocation_id,"timeout_seconds":remaining, "message":request.message, });
+    if let Some(expiry) = deadline_millis {
+        payload["deadline_millis"] = json!(expiry);
+    }
     match crate::check::adapter_request(&runtime.runtime_id, &payload, remaining) {
         Ok(value) => {
             // Adapter reports carry only outcome evidence; identity is supplied by the reservation.

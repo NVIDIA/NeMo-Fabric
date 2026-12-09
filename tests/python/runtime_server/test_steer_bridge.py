@@ -24,7 +24,7 @@ async def test_steer_bridge_does_not_wait_for_invocation_lock(
             outcome=outcome,
         )
     )
-    mock_runtime.steer = AsyncMock(return_value=report)
+    mock_runtime._steer = AsyncMock(return_value=report)
     async with host.runtimes["runtime-1"].lock:
         response = await asyncio.wait_for(
             host.handle(
@@ -69,7 +69,7 @@ async def test_steer_failure_after_dispatch_keeps_effects_uncertain(
     from nemo_fabric.errors import FabricRuntimeError
 
     await host.handle(host_request("start"))
-    mock_runtime.steer = AsyncMock(
+    mock_runtime._steer = AsyncMock(
         side_effect=FabricRuntimeError(
             "TEST_ONLY_PRIVATE", stage="steer", code="steer_failed"
         )
@@ -86,7 +86,7 @@ async def test_steer_bridge_rejects_new_control_during_shutdown(
     host, host_request, mock_runtime
 ):
     await host.handle(host_request("start"))
-    mock_runtime.steer = AsyncMock()
+    mock_runtime._steer = AsyncMock()
     host.shutting_down = True
     async with host.runtimes["runtime-1"].lock:
         response = await asyncio.wait_for(
@@ -100,7 +100,7 @@ async def test_steer_bridge_rejects_new_control_during_shutdown(
     assert response["status"] == "failed"
     assert response["error"]["code"] == "host_stopping"
     assert response["error"]["effects"] == "none"
-    mock_runtime.steer.assert_not_awaited()
+    mock_runtime._steer.assert_not_awaited()
     mock_runtime.stop.assert_not_awaited()
 
 
@@ -110,7 +110,7 @@ async def test_steer_bridge_rejects_control_expired_before_receipt(
     import time
 
     await host.handle(host_request("start"))
-    mock_runtime.steer = AsyncMock()
+    mock_runtime._steer = AsyncMock()
     response = await host.handle(
         host_request(
             "steer",
@@ -124,7 +124,7 @@ async def test_steer_bridge_rejects_control_expired_before_receipt(
     assert response["status"] == "failed"
     assert response["error"]["code"] == "steer_failed"
     assert response["error"]["effects"] == "none"
-    mock_runtime.steer.assert_not_awaited()
+    mock_runtime._steer.assert_not_awaited()
 
 
 @pytest.mark.skipif(transport.fcntl is None, reason="Unix socket transport")
@@ -134,7 +134,7 @@ async def test_steer_bridge_preserves_expiry_when_server_reads_late(
     import json
 
     await host.handle(host_request("start"))
-    mock_runtime.steer = AsyncMock()
+    mock_runtime._steer = AsyncMock()
     finished = asyncio.Event()
     received = []
 
@@ -164,7 +164,7 @@ async def test_steer_bridge_preserves_expiry_when_server_reads_late(
         assert response["status"] == "failed"
         assert received[0]["error"]["code"] == "steer_failed"
         assert received[0]["error"]["effects"] == "none"
-        mock_runtime.steer.assert_not_awaited()
+        mock_runtime._steer.assert_not_awaited()
     finally:
         server.close()
         await server.wait_closed()
@@ -178,7 +178,7 @@ async def test_steer_bridge_rejects_invalid_expiry(
     host, host_request, mock_runtime, deadline
 ):
     await host.handle(host_request("start"))
-    mock_runtime.steer = AsyncMock()
+    mock_runtime._steer = AsyncMock()
     response = await host.handle(
         host_request(
             "steer",
@@ -189,4 +189,59 @@ async def test_steer_bridge_rejects_invalid_expiry(
         )
     )
     assert response["error"]["code"] == "invalid_request"
-    mock_runtime.steer.assert_not_awaited()
+    mock_runtime._steer.assert_not_awaited()
+
+
+async def test_steer_bridge_preserves_deadline_during_native_lookup(
+    host, host_request, monkeypatch
+):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from test_runtime import _runtime_wrapper
+    from nemo_fabric import runtime as runtime_module
+    from nemo_fabric.runtime_server import state as state_module
+
+    await host.handle(host_request("start"))
+    clock = SimpleNamespace(now=100.0)
+    native = MagicMock()
+    native.steer_runtime.return_value = json.dumps(
+        dict(
+            agent_name="demo",
+            runtime_id="runtime-1",
+            request_id="q",
+            invocation_id="i",
+            outcome="accepted",
+            reason_code=None,
+        )
+    )
+    runtime = _runtime_wrapper(native)
+    host.runtimes["runtime-1"].runtime = runtime
+    monkeypatch.setattr(
+        state_module, "time", SimpleNamespace(monotonic=lambda: clock.now)
+    )
+    monkeypatch.setattr(
+        runtime_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock.now, time=lambda: 1000.0 + clock.now),
+    )
+
+    def require_native(operation):
+        clock.now = 102.0
+        return native
+
+    monkeypatch.setattr(runtime._client, "_require_native_module", require_native)
+    response = await host.handle(
+        host_request(
+            "steer",
+            runtime_id="runtime-1",
+            request_id="q",
+            message="Tuesday",
+            timeout_seconds=3.0,
+            deadline_monotonic=101.0,
+        )
+    )
+    assert response["result"]["outcome"] == "unknown"
+    assert response["result"]["reason_code"] == "control_timeout"
+    native.steer_runtime.assert_not_called()

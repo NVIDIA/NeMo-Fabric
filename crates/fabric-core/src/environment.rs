@@ -300,6 +300,16 @@ pub(crate) fn command_runtime_with_limits(
     timeout_seconds: Option<u64>,
     limits: ResponseLimits,
 ) -> Result<TaskCommandResponse> {
+    command_runtime_with_deadline(environment, command, timeout_seconds, limits, None)
+}
+
+pub(crate) fn command_runtime_with_deadline(
+    environment: &EnvironmentHandle,
+    command: &TaskCommand,
+    timeout_seconds: Option<u64>,
+    limits: ResponseLimits,
+    deadline_millis: Option<u64>,
+) -> Result<TaskCommandResponse> {
     if environment.provider != OPEN_SHELL_PROVIDER_ID {
         return Err(FabricError::UnsupportedEnvironmentProvider {
             provider: environment.provider.clone(),
@@ -311,6 +321,7 @@ pub(crate) fn command_runtime_with_limits(
         command,
         timeout_seconds,
         response_limit_bytes: limits.response_transport_bytes(),
+        deadline_millis,
     })
 }
 
@@ -545,6 +556,12 @@ where
             ..
         }
     );
+    let deadline_millis = match &operation {
+        ProviderOperation::RuntimeCommand {
+            deadline_millis, ..
+        } => *deadline_millis,
+        _ => None,
+    };
     let started = Instant::now();
     let budget = Duration::try_from_secs_f64(timeout_seconds).unwrap_or(Duration::MAX);
     let remaining = || {
@@ -560,8 +577,12 @@ where
         }
     };
     let request_id = new_id("health-provider-request");
-    let mut process =
-        ProviderProcess::spawn_with_deadline(command, "runtime_command", Some((started, budget)))?;
+    let mut process = ProviderProcess::spawn_with_deadline(
+        command,
+        "runtime_command",
+        Some((started, budget)),
+        deadline_millis,
+    )?;
     let mut write_attempted = false;
     let result = (|| {
         let mut request = serde_json::to_value(ProviderRequest {
@@ -1059,13 +1080,14 @@ struct ProviderProcess {
 
 impl ProviderProcess {
     fn spawn(command: OsString, operation: &str) -> Result<Self> {
-        Self::spawn_with_deadline(command, operation, None)
+        Self::spawn_with_deadline(command, operation, None, None)
     }
 
     fn spawn_with_deadline(
         command: OsString,
         operation: &str,
         deadline: Option<(Instant, Duration)>,
+        deadline_millis: Option<u64>,
     ) -> Result<Self> {
         let mut process = Command::new(&command);
         process.env_remove("FABRIC_CONTROL_EXPIRES_AT_UNIX_MS");
@@ -1081,10 +1103,10 @@ impl ProviderProcess {
                     )
                 })?;
             // Unix time preserves expiry across provider and sandbox startup.
-            process.env(
-                "FABRIC_CONTROL_EXPIRES_AT_UNIX_MS",
-                expiry.as_millis().to_string(),
-            );
+            let expiry = deadline_millis.map_or(expiry.as_millis(), |original| {
+                expiry.as_millis().min(u128::from(original))
+            });
+            process.env("FABRIC_CONTROL_EXPIRES_AT_UNIX_MS", expiry.to_string());
         }
         let mut child = process
             .args(["serve", "--stdio"])
@@ -1333,6 +1355,8 @@ enum ProviderOperation<'a> {
         command: &'a TaskCommand,
         timeout_seconds: Option<u64>,
         response_limit_bytes: usize,
+        #[serde(skip)]
+        deadline_millis: Option<u64>,
     },
     CollectArtifacts {
         environment: &'a EnvironmentHandle,
@@ -1557,6 +1581,7 @@ mod tests {
             command: &command,
             timeout_seconds: Some(315),
             response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+            deadline_millis: None,
         };
         assert_eq!(
             runtime.response_timeout().expect("finite timeout"),
@@ -1568,6 +1593,7 @@ mod tests {
             command: &command,
             timeout_seconds: None,
             response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+            deadline_millis: None,
         };
         assert_eq!(unlimited.response_timeout(), None);
 
@@ -1625,6 +1651,7 @@ else: print(json.dumps({{'protocol_version': request['protocol_version'], 'reque
                     command: &task,
                     timeout_seconds: Some(5),
                     response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                    deadline_millis: None,
                 },
                 5.0,
             );
@@ -1660,6 +1687,7 @@ else: print(json.dumps({{'protocol_version': request['protocol_version'], 'reque
                 command: &task,
                 timeout_seconds: Some(1),
                 response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                deadline_millis: None,
             },
             1.0,
         );
@@ -1698,6 +1726,7 @@ print(json.dumps({'protocol_version':request['protocol_version'],'request_id':re
                 command: &task,
                 timeout_seconds: Some(1),
                 response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                deadline_millis: None,
             },
             1.0,
         )
@@ -1709,6 +1738,41 @@ print(json.dumps({'protocol_version':request['protocol_version'],'request_id':re
             .parse()
             .unwrap();
         assert!(expiry >= before + 900 && expiry <= before + 1100);
+    }
+
+    #[test]
+    fn steer_provider_preserves_sdk_expiry_without_extending_the_wire_contract() {
+        let (directory, command) = provider_script(
+            r#"
+import json, os, sys
+request = json.loads(sys.stdin.readline())
+output = {'expiry': os.environ.get('FABRIC_CONTROL_EXPIRES_AT_UNIX_MS'), 'private_field': 'deadline_millis' in request}
+print(json.dumps({'protocol_version': request['protocol_version'], 'request_id': request['request_id'], 'status': 'succeeded', 'output': output}), flush=True)
+"#,
+        );
+        let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"original-expiry", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+        let task = TaskCommand::Steer {
+            agent: "a".into(),
+            runtime_id: "r".into(),
+            request_id: "q".into(),
+            timeout_seconds: 1.0,
+            message: "Tuesday".into(),
+        };
+        let result = request_check_provider_process::<Value>(
+            command,
+            ProviderOperation::RuntimeCommand {
+                environment: &environment,
+                command: &task,
+                timeout_seconds: Some(1),
+                response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                deadline_millis: Some(1),
+            },
+            1.0,
+        )
+        .unwrap();
+        fs::remove_dir_all(directory).unwrap();
+        assert_eq!(result["expiry"], "1");
+        assert_eq!(result["private_field"], false);
     }
 
     #[test]
@@ -1735,6 +1799,7 @@ print(json.dumps({'protocol_version': request['protocol_version'], 'request_id':
                 command: &task,
                 timeout_seconds: Some(2),
                 response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                deadline_millis: None,
             },
             1.5,
         )
@@ -1826,6 +1891,7 @@ for line in sys.stdin:
                         command: &task,
                         timeout_seconds: Some(10),
                         response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                        deadline_millis: None,
                     },
                 );
                 sender.send(result).unwrap();
@@ -1906,6 +1972,7 @@ else:
                         command: &task,
                         timeout_seconds: Some(1),
                         response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                        deadline_millis: None,
                     },
                     timeout_seconds,
                 );
