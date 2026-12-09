@@ -601,7 +601,7 @@ test-python:
 # Run Harbor bridge tests in their own environment because Harbor requires MCP 2.
 test-python-harbor python="3.12":
     UV_PROJECT_ENVIRONMENT=.venv-harbor uv run --locked --python "{{ python }}" \
-        --no-default-groups --group adapter-tests --group collector --group test-common \
+        --no-default-groups --group adapter-tests-harbor --group collector --group test-common \
         --extra harbor --extra relay pytest \
         tests/integrations/test_harbor_*.py tests/python/test_harbor_*.py \
         tests/python/test_adapter_capabilities.py tests/scripts/test_harbor_qualification.py \

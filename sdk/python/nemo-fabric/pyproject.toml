@@ -37,6 +37,12 @@ Documentation = "https://docs.nvidia.com/nemo/fabric"
 [tool.setuptools]
 packages = []
 
+[tool.uv]
+# Harbor requires MCP 2; the Deep Agents adapter's MCP client requires MCP 1.
+conflicts = [
+  [{ extra = "harbor" }, { extra = "deepagents" }],
+]
+
 [tool.uv.sources]
 nemo-fabric-runtime = { path = "../nemo-fabric-runtime", editable = true }
 nemo-fabric-adapter-catalog = { path = "../nemo-fabric-adapter-catalog", editable = true }
