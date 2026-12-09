@@ -27,7 +27,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import nemo_fabric
-import pytest
 import yaml
 from pydantic import BaseModel
 
@@ -152,11 +151,7 @@ def _documented_method_names(exported_class: type[object]) -> list[str]:
     ]
 
 
-def test_python_reference_exactly_covers_exported_sdk_classes(
-    matching_sdk_reference,
-) -> None:
-    if matching_sdk_reference:
-        return
+def test_python_reference_exactly_covers_exported_sdk_classes() -> None:
     exports = _exported_classes_by_module()
     expected_pages = {f"{module}.md" for module in exports}
     actual_pages = {page.name for page in REFERENCE_DIR.glob("nemo_fabric.*.md")}
@@ -196,11 +191,7 @@ def test_generated_reference_uses_valid_heading_order() -> None:
         assert "#### <kbd>property</kbd>" not in text, page
 
 
-def test_generated_signatures_preserve_python_callable_semantics(
-    matching_sdk_reference,
-):
-    if matching_sdk_reference:
-        return
+def test_generated_signatures_preserve_python_callable_semantics():
     signature_count = 0
     async_count = 0
     for module_name, class_names in _exported_classes_by_module().items():
@@ -422,41 +413,3 @@ def test_landing_page_routes_new_users_through_the_product():
         assert destination in pages, href
 
     assert "```python" in quickstart
-
-
-@pytest.fixture(scope="module")
-def matching_sdk_reference():
-    # Keep the regular suite on this branch's SDK. Validate future references
-    # in one required child process against the verified implementation source.
-    import importlib.util
-    import os
-    import subprocess
-    import sys
-
-    spec = importlib.util.spec_from_file_location(
-        "python_api_source", ROOT / "scripts/docs/python_api_source.py"
-    )
-    resolver = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(resolver)
-    selected = resolver.sdk_source(ROOT).resolve()
-    imported = Path(nemo_fabric.__file__).resolve().parent.parent
-    if selected == imported:
-        return False
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            str(Path(__file__).resolve()),
-            "-q",
-            "-p",
-            "no:cacheprovider",
-        ],
-        cwd=ROOT,
-        env={**os.environ, "PYTHONPATH": str(selected)},
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return True
