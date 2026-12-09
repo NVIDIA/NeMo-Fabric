@@ -81,6 +81,16 @@ The adapter must declare Relay ATIF output; otherwise the agent fails before the
 
 If a completed run has no usable trajectory, the bridge raises `FabricTrajectoryError`. In a single-step trial Harbor then skips the verifier, so the attempt is unscored rather than scored 0, and the run's token and cost accounting are kept. Harbor's multi-step trials still run each step's verifier after the error. Find the verdict and its `trajectory_*` error code under `metadata.fabric.trajectory_evidence`.
 
+### Trajectory Retention
+
+To keep a single trajectory per trial, add `"retention": "canonical"`:
+
+```bash
+--ak 'fabric_trajectory={"required": true, "retention": "canonical"}'
+```
+
+In canonical mode the task runner moves the validated trajectory to `agent/trajectory.json` instead of copying it.
+
 ## Failure Evidence
 
 Raised lifecycle failures retain an optional versioned `evidence` object beside `runner_error`. It records only obtained identities, cleanup events, selected software evidence, validated persisted stats and artifact references. Each dimension has explicit coverage; missing usage and cost remain unknown, and absent samples are not reconstructed. A result obtained before a later publication failure is retained as `partial_result`, without changing the failure into a successful run. Partial usage remains evidence and does not populate Harbor's final accounting totals.
