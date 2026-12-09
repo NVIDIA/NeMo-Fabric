@@ -15,7 +15,17 @@ import subprocess
 import tarfile
 from pathlib import Path
 
-from qualify import ROOT, effective_telemetry, execute, load, save, stop, validate_plan
+from qualify import (
+    PI_RELAY_EXTENSION,
+    PI_RELAY_VERSION,
+    ROOT,
+    effective_telemetry,
+    execute,
+    load,
+    save,
+    stop,
+    validate_plan,
+)
 
 
 def base_environment(plan: dict, work: Path, host_python: str) -> dict:
@@ -141,10 +151,6 @@ def base_environment(plan: dict, work: Path, host_python: str) -> dict:
     }
 
 
-PI_RELAY_VERSION = "0.11.3"
-PI_RELAY_EXTENSION = "/opt/nemo-relay/crates/cli/assets/pi-extension"
-
-
 def adapter_dockerfile(plan: dict, row: dict, base: str) -> str:
     record = row["catalog"]
     leaf = Path(record["source"]).parent.name
@@ -216,7 +222,8 @@ def adapter_dockerfile(plan: dict, row: dict, base: str) -> str:
             "&& git clone --quiet --depth 1 --filter=blob:none --sparse "
             f"--branch {PI_RELAY_VERSION} https://github.com/NVIDIA/NeMo-Relay.git "
             "/opt/nemo-relay "
-            "&& git -C /opt/nemo-relay sparse-checkout set crates/cli/assets/pi-extension"
+            "&& git -C /opt/nemo-relay sparse-checkout set crates/cli/assets/pi-extension "
+            f"&& test -d {PI_RELAY_EXTENSION}"
         )
     if row["adapter_id"] in installs:
         lines.append("RUN " + installs[row["adapter_id"]])

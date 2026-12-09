@@ -263,10 +263,25 @@ class FakeEnvironment:
         Path(destination).write_bytes(self.files[source])
 
 
-def task_logs(verdict: dict | None, trajectory: bytes | None = None) -> dict:
+IDENTITY = {
+    "runtime_id": "runtime-1",
+    "invocation_id": "invocation-1",
+    "request_id": "request-1",
+}
+
+
+def task_logs(
+    verdict: dict | None,
+    trajectory: bytes | None = None,
+    identity: dict | None = None,
+) -> dict:
     files = {}
     if verdict is not None:
-        summary = {"status": "succeeded", "trajectory": verdict}
+        summary = {
+            "status": "succeeded",
+            **(IDENTITY if identity is None else identity),
+            "trajectory": verdict,
+        }
         files["/logs/agent/telemetry-validation.json"] = json.dumps(summary).encode()
     if trajectory is not None:
         files["/logs/agent/trajectory.json"] = trajectory
@@ -338,6 +353,15 @@ def test_required_valid_trajectory_is_scored(tmp_path: Path):
         (
             task_logs(valid_verdict(b"{}"), b"{}"),
             "trajectory_invalid",
+        ),
+        # Evidence left by an earlier invocation is not this run's verdict.
+        (
+            task_logs(
+                valid_verdict(json.dumps(TRAJECTORY).encode()),
+                json.dumps(TRAJECTORY).encode(),
+                identity={**IDENTITY, "invocation_id": "invocation-0"},
+            ),
+            "trajectory_missing",
         ),
         # An older task-side runner writes no verdict.
         (
