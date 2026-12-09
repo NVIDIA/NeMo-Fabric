@@ -1803,7 +1803,7 @@ def populate_context_from_telemetry_summary(context: AgentContext, path: Path) -
 
 
 def _apply_trajectory_relocation(fabric: dict[str, Any], summary: Any) -> None:
-    """Point the ATIF artifact reference at the canonical trajectory after a move.
+    """Point ATIF artifact references at the canonical trajectory after a move.
 
     The result file keeps the paths the runtime emitted; the summary's
     relocation map is the join between the two. The map is applied only for a
@@ -1819,26 +1819,35 @@ def _apply_trajectory_relocation(fabric: dict[str, Any], summary: Any) -> None:
         for key in ("runtime_id", "invocation_id", "request_id")
     ):
         return
-    source = trajectory.get("source")
     if (
         trajectory.get("status") != "valid"
         or trajectory.get("retention") != "canonical"
-        or not isinstance(source, dict)
-        or source.get("retained") is not False
     ):
         return
+    # One moved source, or every turn of a merged session.
+    source = trajectory.get("source")
+    sources = [source] if isinstance(source, dict) else trajectory.get("merged")
     relocated = trajectory.get("relocated")
-    if not isinstance(relocated, list) or len(relocated) != 1:
-        return
-    move = relocated[0]
-    canonical = str(TASK_LOGS_DIR / "trajectory.json")
     if (
-        not isinstance(move, dict)
-        or move.get("to") != canonical
-        or not isinstance(move.get("from"), str)
-        or not move["from"].endswith(Path(str(source.get("path", ""))).name)
+        not isinstance(sources, list)
+        or not sources
+        or not isinstance(relocated, list)
+        or len(relocated) != len(sources)
     ):
         return
+    canonical = str(TASK_LOGS_DIR / "trajectory.json")
+    moved: set[str] = set()
+    for item, move in zip(sources, relocated, strict=True):
+        if (
+            not isinstance(item, dict)
+            or item.get("retained") is not False
+            or not isinstance(move, dict)
+            or move.get("to") != canonical
+            or not isinstance(move.get("from"), str)
+            or not move["from"].endswith(Path(str(item.get("path", ""))).name)
+        ):
+            return
+        moved.add(move["from"])
     artifacts = fabric.get("artifacts")
     entries = artifacts.get("artifacts") if isinstance(artifacts, dict) else None
     if not isinstance(entries, list):
@@ -1847,7 +1856,7 @@ def _apply_trajectory_relocation(fabric: dict[str, Any], summary: Any) -> None:
         if (
             isinstance(entry, dict)
             and entry.get("kind") == "atif"
-            and entry.get("path") == move["from"]
+            and entry.get("path") in moved
         ):
             entry["path"] = canonical
 
