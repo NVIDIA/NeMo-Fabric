@@ -415,3 +415,25 @@ def test_optional_trajectory_never_raises(tmp_path: Path):
 
     assert error is None
     assert "trajectory_evidence" not in context.metadata["fabric"]
+
+
+def test_unreadable_canonical_file_is_an_invalid_trajectory(tmp_path, monkeypatch):
+    from nemo_fabric.integrations.harbor.fabric_agent import trajectory_evidence
+
+    data = json.dumps(TRAJECTORY).encode()
+    path = tmp_path / "trajectory.json"
+    path.write_bytes(data)
+    real_read = Path.read_bytes
+
+    def unreadable(self):
+        if self == path:
+            raise PermissionError("denied")
+        return real_read(self)
+
+    monkeypatch.setattr(Path, "read_bytes", unreadable)
+    summary = {**IDENTITY, "trajectory": valid_verdict(data)}
+
+    evidence = trajectory_evidence(summary, path)
+
+    assert evidence["code"] == "trajectory_invalid"
+    assert "could not be read" in evidence["reason"]
