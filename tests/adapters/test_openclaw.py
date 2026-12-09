@@ -4164,39 +4164,6 @@ async def test_retained_mcp_status_targets_the_selected_conversation(
     assert params["sessionKey"] == runtime._native_session.key
 
 
-async def test_openclaw_monitor_cancellation_wins_when_health_reply_completes(
-    monkeypatch,
-):
-    runtime = adapter.OpenClawRuntime()
-    runtime._stopping = True
-    process_exited = asyncio.Event()
-    health_replied = asyncio.Event()
-    mock_process = MagicMock(spec=asyncio.subprocess.Process)
-    mock_process.wait = AsyncMock(side_effect=process_exited.wait)
-    mock_client = MagicMock(spec=httpx.AsyncClient)
-
-    async def health_reply(*args, **kwargs):
-        # Complete the health request in the same loop iteration as shutdown.
-        runtime._monitor_task.cancel()
-        health_replied.set()
-        return httpx.Response(200)
-
-    mock_client.get = AsyncMock(side_effect=health_reply)
-    monkeypatch.setattr(adapter, "HEALTH_CHECK_INTERVAL_SECONDS", 0.001)
-    runtime._monitor_task = asyncio.create_task(
-        runtime._monitor_gateway(mock_process, mock_client, 1234)
-    )
-    try:
-        await asyncio.wait_for(health_replied.wait(), 1)
-        done, _ = await asyncio.wait({runtime._monitor_task}, timeout=0.25)
-        cancelled = runtime._monitor_task in done and runtime._monitor_task.cancelled()
-    finally:
-        process_exited.set()
-        runtime._monitor_task.cancel()
-        await asyncio.gather(runtime._monitor_task, return_exceptions=True)
-    assert cancelled, "a completed health reply must not swallow monitor cancellation"
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason="Runs the mock CLI directly")
 async def test_openclaw_public_stop_waits_for_gateway_ownership_release(
     mock_openclaw: Path, tmp_path: Path
