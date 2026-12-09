@@ -1469,10 +1469,11 @@ def trajectory_evidence(
     """
 
     block = summary.get("trajectory") if isinstance(summary, Mapping) else None
-    if not isinstance(block, Mapping) or block.get("status") not in {
-        "valid",
-        *TRAJECTORY_CODES,
-    }:
+    if (
+        not isinstance(block, Mapping)
+        or not isinstance(block.get("status"), str)
+        or block["status"] not in {"valid", *TRAJECTORY_CODES}
+    ):
         return {
             "status": "missing",
             "code": TRAJECTORY_CODES["missing"],
