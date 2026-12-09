@@ -319,6 +319,88 @@ def test_retained_state_drops_relay_when_a_later_runtime_turns_it_off(
     assert without_relay == {}
 
 
+def _relay_section(mock_openclaw, plugin_dir, tmp_path, **settings):
+    config = _config(mock_openclaw, plugin_dir, **settings)
+    context = _context(tmp_path)
+    plugin = _prepare(config, context, tmp_path)
+    section = adapter._openclaw_config(
+        config,
+        context,
+        base_dir=tmp_path,
+        port=20_000,
+        token_env="TOKEN",
+        relay_plugin=plugin,
+    )["plugins"]
+    return section, plugin
+
+
+def test_relay_accepts_the_generated_plugin_section(
+    mock_openclaw, plugin_dir, tmp_path
+):
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+
+    relay.check_effective_plugins(section, plugin)
+
+
+def test_relay_rejects_a_retained_native_relay_entry(
+    mock_openclaw, plugin_dir, tmp_path
+):
+    from nemo_fabric_adapters.openclaw import plugins as openclaw_plugins
+
+    (tmp_path / "state").mkdir()
+    folder = openclaw_plugins.state_folder(tmp_path / "state")
+    folder.mkdir(parents=True, exist_ok=True)
+    # As if the agent had configured the plugin itself in a retained home.
+    (folder / openclaw_plugins.PLUGINS_FILE).write_text(
+        json.dumps(
+            {
+                "entries": {
+                    "nemo-relay": {
+                        "config": {"capture": {"stripToolArgs": False}},
+                    }
+                }
+            }
+        )
+    )
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+    merged = openclaw_plugins.prepare(folder, section)
+
+    with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+        relay.check_effective_plugins(merged, plugin)
+
+    assert caught.value.code == "openclaw_relay_plugin_conflict"
+    assert caught.value.metadata["field"] == "harness.settings.relay_plugin_path"
+
+
+def test_relay_rejects_another_copy_of_the_plugin(mock_openclaw, plugin_dir, tmp_path):
+    other = _plugin(tmp_path / "other/nemo-relay-openclaw", "0.11.1")
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+    section["load"]["paths"].insert(0, str(other))
+
+    with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+        relay.check_effective_plugins(section, plugin)
+
+    assert caught.value.code == "openclaw_relay_plugin_conflict"
+    assert caught.value.metadata["path"] == str(other)
+
+
+@posix_only
+async def test_relay_start_rejects_another_plugin_copy_before_launch(
+    mock_openclaw, plugin_dir, tmp_path
+):
+    other = _plugin(tmp_path / "other/nemo-relay-openclaw", "0.11.1")
+    config = _config(
+        mock_openclaw,
+        plugin_dir,
+        plugins={"external": {"paths": [str(other)]}},
+    )
+
+    error = await _start_error(_payload(config, _context(tmp_path), tmp_path))
+
+    assert error.code == "openclaw_relay_plugin_conflict"
+    assert _commands(tmp_path) == []
+
+
 # Plugin and configuration checks
 
 

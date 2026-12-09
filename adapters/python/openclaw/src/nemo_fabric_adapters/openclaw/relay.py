@@ -190,6 +190,40 @@ def add_to_config(result: dict[str, Any], plugin: RelayPlugin) -> None:
     load["paths"] = list(dict.fromkeys([*load.get("paths", []), str(plugin.path)]))
 
 
+def check_effective_plugins(section: Mapping[str, Any], plugin: RelayPlugin) -> None:
+    """Fail unless the Gateway's plugin settings load only NeMo Fabric's Relay entry.
+
+    ``section`` is the ``plugins`` section OpenClaw will read. With retained
+    state it is merged with the agent's own ``plugins.json``, which keeps
+    native fields NeMo Fabric doesn't own, so a native ``nemo-relay`` entry or
+    another copy of the plugin could change what OpenClaw loads.
+    """
+    expected: dict[str, Any] = {}
+    add_to_config(expected, plugin)
+    entries = section.get("entries")
+    entry = entries.get(PLUGIN_ID) if isinstance(entries, dict) else None
+    if entry != expected["plugins"]["entries"][PLUGIN_ID]:
+        raise lifecycle.LifecycleError(
+            "openclaw_relay_plugin_conflict",
+            f"OpenClaw's plugin settings change the {PLUGIN_ID} entry NeMo Fabric "
+            "generates for Relay telemetry; remove the other "
+            f"{PLUGIN_ID} settings, which retained runtime state can hold",
+            metadata={"field": FIELD},
+        )
+    load = section.get("load")
+    paths = load.get("paths") if isinstance(load, dict) else None
+    for path in paths if isinstance(paths, list) else []:
+        if not isinstance(path, str) or Path(path) == plugin.path:
+            continue
+        if _read_json(Path(path) / "openclaw.plugin.json").get("id") == PLUGIN_ID:
+            raise lifecycle.LifecycleError(
+                "openclaw_relay_plugin_conflict",
+                f"OpenClaw plugin path {path} is another copy of the {PLUGIN_ID} "
+                f"plugin; with Relay on, NeMo Fabric loads only {FIELD}",
+                metadata={"field": FIELD, "path": path},
+            )
+
+
 async def verify(call: Any, *, timeout: float) -> None:
     """Fail start unless the plugin loaded and its Relay outputs are running.
 

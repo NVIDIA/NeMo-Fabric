@@ -222,7 +222,11 @@ When Relay is disabled, the generated configuration does not change.
 Start fails before the Gateway starts when the setting is missing, the folder
 is not a supported `nemo-relay-openclaw` release, another telemetry provider is
 selected, or a user or project `nemo-relay/plugins.toml` would be merged into
-the plugin's configuration. Operator policy in `/etc/nemo-relay/plugins.toml`
+the plugin's configuration. It fails with `openclaw_relay_plugin_conflict`
+when the effective plugin settings would load anything besides the generated
+`nemo-relay` entry, such as native `nemo-relay` settings kept in retained
+runtime state or another copy of the plugin in a plugin path. Operator policy
+in `/etc/nemo-relay/plugins.toml`
 is merged, as it is for NeMo Fabric's other Relay adapters. After the Gateway
 is ready, start reads the plugin's `nemoRelay.status` method and fails with
 `openclaw_relay_unavailable` unless the plugin is loaded and its configured

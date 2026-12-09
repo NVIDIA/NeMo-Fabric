@@ -1942,6 +1942,8 @@ class OpenClawRuntime:
             self._state_config_path = config_path
         else:
             config_path = Path(temp_dir.name) / "openclaw.json"
+        if relay_plugin is not None:
+            openclaw_relay.check_effective_plugins(plugin_section, relay_plugin)
 
         def write_config() -> None:
             text = json.dumps(generated, indent=2) + "\n"
