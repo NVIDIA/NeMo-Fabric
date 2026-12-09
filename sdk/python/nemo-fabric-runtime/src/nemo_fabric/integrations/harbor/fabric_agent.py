@@ -1506,7 +1506,8 @@ def trajectory_evidence(
     evidence = dict(block)
     if evidence["status"] != "valid":
         known = {*TRAJECTORY_CODES.values(), TRAJECTORY_PROMOTION_FAILED}
-        if evidence.get("code") not in known:
+        code = evidence.get("code")
+        if not isinstance(code, str) or code not in known:
             evidence["code"] = TRAJECTORY_CODES[evidence["status"]]
         return evidence
 

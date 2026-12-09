@@ -480,7 +480,22 @@ def _move_to_canonical(source: Path, canonical: Path, sha256: str) -> bool:
         raise TrajectoryPromotionError(
             f"canonical trajectory {canonical} could not be verified{detail}; {location}"
         )
+    # A rename keeps the source's mode (Relay writes 0600). Give the canonical
+    # file the mode a fresh copy gets, as in diagnostic mode, so a verifier
+    # running as another user can read it.
+    try:
+        os.chmod(canonical, _new_file_mode())
+    except OSError:
+        pass
     return True
+
+
+def _new_file_mode() -> int:
+    """The mode a newly created file gets under the current umask."""
+
+    mask = os.umask(0)
+    os.umask(mask)
+    return 0o666 & ~mask
 
 
 def _verify(path: Path, sha256: str) -> tuple[bool, str]:

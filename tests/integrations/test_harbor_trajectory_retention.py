@@ -105,6 +105,29 @@ def test_canonical_retention_keeps_one_trajectory(relay_trial):
     ]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_canonical_file_gets_the_same_mode_as_a_diagnostic_copy(tmp_path):
+    def publish(retention: str) -> int:
+        logs = tmp_path / retention / "agent"
+        source = logs / "relay" / "trajectory-s.atif.json"
+        source.parent.mkdir(parents=True)
+        source.write_text(json.dumps(TRAJECTORY))
+        source.chmod(0o600)
+        result = RunResult.from_mapping(run_mapping(task_artifact(source, logs)))
+        publish_telemetry_evidence(result, logs, retention=retention)
+        return (logs / "trajectory.json").stat().st_mode & 0o777
+
+    previous = os.umask(0o022)
+    try:
+        diagnostic = publish("diagnostic")
+        canonical = publish("canonical")
+    finally:
+        os.umask(previous)
+
+    assert diagnostic == 0o644
+    assert canonical == diagnostic
+
+
 def test_diagnostic_retention_keeps_source_and_copy(relay_trial):
     logs, source, digest, result = relay_trial
 
