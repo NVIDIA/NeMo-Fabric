@@ -355,6 +355,35 @@ class PluginMonitor:
                 result.append((str(path), None))
         return tuple(result)
 
+    def _fingerprint(self, signature: tuple[Any, ...]) -> str:
+        # File metadata invalidates the cache, but startup can rewrite identical
+        # configuration. Retry identity must describe the committed contents.
+        inputs = []
+        for row in signature:
+            path = Path(row[0])
+            if path == self.home / "config.yaml":
+                value = {
+                    key: item
+                    for key, item in plugins.read_native_section(self.home).items()
+                    if item not in ([], {})
+                }
+                for field in ("enabled", "disabled"):
+                    value[field] = sorted(set(value.get(field, [])))
+            elif not path.is_file():
+                continue
+            elif path.name == "facts.json":
+                facts = json.loads(path.read_text(encoding="utf-8"))
+                value = facts.get("packages", {}).get("venv", {}).get("environment")
+            else:
+                with path.open("rb") as source:
+                    inputs.append(
+                        (str(path), hashlib.file_digest(source, "sha256").hexdigest())
+                    )
+                continue
+            content = json.dumps(value, sort_keys=True).encode()
+            inputs.append((str(path), hashlib.sha256(content).hexdigest()))
+        return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+
     def check(self) -> dict[str, Any] | None:
         if not self.enabled:
             return None
@@ -364,6 +393,7 @@ class PluginMonitor:
         if before == self._verified:
             return self.latest
         result = inspect_state(self.home)
+        fingerprint = self._fingerprint(before)
         if before != self._signature() or any(
             self.home.glob("installs/*/publication.json")
         ):
@@ -371,6 +401,6 @@ class PluginMonitor:
         self._verified = before
         self.latest = {
             **result,
-            "fingerprint": hashlib.sha256(repr(before).encode()).hexdigest(),
+            "fingerprint": fingerprint,
         }
         return self.latest

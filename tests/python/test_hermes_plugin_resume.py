@@ -102,6 +102,95 @@ def test_change_detected_before_invocation_preserves_the_unsubmitted_request(
 
 
 @pytest.mark.parametrize(
+    "configuration",
+    [
+        "plugins:\n  enabled: [probe, other]\n",
+        "plugins: {enabled: [probe, other]}\n",
+        "model: changed\nplugins: {enabled: [probe, other]}\n",
+        "plugins: {enabled: [other, probe], disabled: []}\n",
+        "plugins: {enabled: [other, probe], entries: {}, host: {}}\n",
+    ],
+)
+@pytest.mark.parametrize("change", ["manifest", "environment"])
+def test_startup_configuration_rewrite_does_not_allow_another_restart(
+    plugin_lifecycle, tmp_path, monkeypatch, configuration, change
+):
+    from nemo_fabric._plugin_resume import invoke_with_resume
+    from nemo_fabric_adapters.hermes import plugin_environment, plugins
+
+    native, plan, runtime, request, pause = plugin_lifecycle
+    plugins.write_native_config(tmp_path, "plugins:\n  enabled: [probe, other]\n")
+    directory = tmp_path / "plugins/probe"
+    directory.mkdir(parents=True)
+    manifest = directory / "plugin.yaml"
+    manifest.write_text("name: probe\nversion: '1'\n")
+    facts = tmp_path / "installs/probe/facts.json"
+    facts.parent.mkdir(parents=True)
+    facts.write_text(json.dumps({"packages": {"venv": {"environment": "first"}}}))
+    monkeypatch.setattr(
+        plugin_environment,
+        "inspect_state",
+        lambda home: {"plugins": [], "restart_required": True},
+    )
+
+    def fingerprint():
+        return plugin_environment.PluginMonitor(tmp_path, enabled=True).check()[
+            "fingerprint"
+        ]
+
+    def invoke(_plan, handle, _request):
+        observed = copy.deepcopy(pause)
+        observed["runtime_id"] = json.loads(handle)["runtime_id"]
+        observed["output"]["plugin_restart"]["fingerprint"] = fingerprint()
+        return json.dumps(observed)
+
+    def start(_plan):
+        plugins.write_native_config(tmp_path, configuration)
+        selected = json.loads(facts.read_text())
+        selected["checked_at"] = native.start_runtime.call_count
+        facts.write_text(json.dumps(selected, indent=2))
+        return json.dumps(
+            {**runtime, "runtime_id": f"runtime-{native.start_runtime.call_count + 1}"}
+        )
+
+    native.invoke_runtime.side_effect = invoke
+    native.start_runtime.side_effect = start
+    attempts, replacements = set(), []
+    result = invoke_with_resume(
+        native,
+        plan,
+        runtime,
+        request,
+        on_replacement=lambda plan, handle: replacements.append(handle),
+        attempted=attempts,
+    )
+    assert result["error"]["code"] == "hermes_plugin_restart_loop"
+    native.start_runtime_in.assert_called_once()
+    native.stop_runtime.assert_called_once()
+
+    if change == "manifest":
+        manifest.write_text("name: probe\nversion: '2'\n")
+    else:
+        facts.write_text(json.dumps({"packages": {"venv": {"environment": "second"}}}))
+    changed = copy.deepcopy(pause)
+    changed["runtime_id"] = replacements[-1]["runtime_id"]
+    changed["output"]["plugin_restart"]["fingerprint"] = fingerprint()
+    completed = {"status": "succeeded", "runtime_id": "runtime-3"}
+    native.invoke_runtime.side_effect = [json.dumps(changed), json.dumps(completed)]
+    result = invoke_with_resume(
+        native,
+        plan,
+        replacements[-1],
+        {**request, "request_id": "new-change"},
+        on_replacement=lambda plan, handle: replacements.append(handle),
+        attempted=attempts,
+    )
+    assert result == completed
+    assert native.start_runtime_in.call_count == 2
+    assert native.stop_runtime.call_count == 2
+
+
+@pytest.mark.parametrize(
     "unsafe",
     [
         "keep_state",

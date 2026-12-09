@@ -233,16 +233,25 @@ async def test_agent_plugin_install_survives_cold_resume(tmp_path: Path):
     home = Path(first["output"]["hermes_home"])
     assert (home / "installs").is_dir(), first.to_mapping()
 
-    install.tools.enabled = ["terminal", "hermes_installed"]
+    install.tools.enabled = ["hermes_installed"]
     async with await Fabric().start_runtime(
         install, base_dir=tmp_path, session_ref=runtime.session_ref
     ) as resumed:
         assert resumed.session_ref == runtime.session_ref
         assert (home / "plugins" / "hermes-installed" / "plugin.yaml").is_file()
         observed = await resumed.invoke(
-            input="Call hermes_installed with word 'retained' and report the tool result."
+            input=(
+                "Use tool_search to discover hermes_installed, then call that tool "
+                "through tool_call with word 'retained'. Report the new tool result. "
+                "Do not use terminal or answer from memory."
+            )
         )
         assert observed.status == "succeeded", observed.to_mapping()
+        messages = observed["output"]["messages"]
+        last_user = max(i for i, row in enumerate(messages) if row["role"] == "user")
         assert any(
-            "HERMES-INSTALLED-OK:retained" in text for text in _tool_results(observed)
+            row["role"] == "tool"
+            and row.get("name") == "hermes_installed"
+            and "HERMES-INSTALLED-OK:retained" in str(row["content"])
+            for row in messages[last_user + 1 :]
         )
