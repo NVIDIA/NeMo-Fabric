@@ -191,6 +191,30 @@ def test_unreadable_canonical_after_rename_restores_the_source(
     assert not (logs / "trajectory.json").exists()
 
 
+def test_failed_restore_reports_where_the_trajectory_remains(relay_trial, monkeypatch):
+    logs, source, digest, result = relay_trial
+    real_replace = os.replace
+
+    def unreadable(path):
+        raise OSError(5, "Input/output error")
+
+    def no_restore(src, dst):
+        if Path(dst) == source:
+            raise OSError(30, "Read-only file system")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(telemetry, "_sha256", unreadable)
+    monkeypatch.setattr(telemetry.os, "replace", no_restore)
+
+    summary = publish_telemetry_evidence(result, logs, retention="canonical")
+
+    reason = summary["trajectory"]["reason"]
+    assert summary["trajectory"]["code"] == "trajectory_promotion_failed"
+    assert "could not be restored" in reason
+    assert str(logs / "trajectory.json") in reason
+    assert "restored to" not in reason
+
+
 def test_retained_source_when_removal_fails(relay_trial, monkeypatch):
     logs, source, digest, result = relay_trial
     real_replace = os.replace

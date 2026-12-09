@@ -473,11 +473,12 @@ def _move_to_canonical(source: Path, canonical: Path, sha256: str) -> bool:
         # either way, put the source back before reporting the failure.
         try:
             os.replace(canonical, source)
-        except OSError:
-            pass
+        except OSError as error:
+            location = f"the trajectory could not be restored and remains at {canonical} ({error})"
+        else:
+            location = f"the source is restored to {source}"
         raise TrajectoryPromotionError(
-            f"canonical trajectory {canonical} could not be verified{detail}; "
-            f"the source is restored to {source}"
+            f"canonical trajectory {canonical} could not be verified{detail}; {location}"
         )
     return True
 
