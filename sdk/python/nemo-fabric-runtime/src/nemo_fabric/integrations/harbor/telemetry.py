@@ -82,6 +82,7 @@ def publish_telemetry_evidence(
         OSError,
         json.JSONDecodeError,
         TelemetryValidationError,
+        TypeError,
         ValueError,
     ) as error:
         summary = _base_summary(result)
@@ -96,6 +97,8 @@ def publish_telemetry_evidence(
         return summary
 
     _write_summary(summary_path, summary, strict=strict)
+    if strict and summary["status"] == "failed":
+        raise TelemetryValidationError(summary["error"])
     return summary
 
 
@@ -137,11 +140,32 @@ def validate_telemetry(
     summary = _base_summary(result)
     summary["harbor_session_id"] = harbor_session_id
     summary["harbor_context_id"] = harbor_context_id
-    summary["atof"] = _validate_atof(atof_paths)
+    # The raw ATOF log is optional evidence: a malformed log is reported, but
+    # it does not block validating and promoting the trajectory.
+    atof_error = None
+    try:
+        summary["atof"] = _validate_atof(atof_paths)
+    except (
+        OSError,
+        json.JSONDecodeError,
+        TelemetryValidationError,
+        TypeError,
+        ValueError,
+    ) as error:
+        atof_error = str(error)
+        summary["atof"] = {
+            "files": [str(path) for path in atof_paths],
+            "records": None,
+            "kinds": None,
+            "error": atof_error,
+        }
     summary["atif"] = _validate_atif(atif_paths, logs_dir, retention)
     summary["status"] = (
         "not_emitted" if not atof_paths and not atif_paths else "succeeded"
     )
+    if atof_error is not None:
+        summary["status"] = "failed"
+        summary["error"] = atof_error
     summary["trajectory"] = _trajectory_verdict(summary["atif"], summary["atof"])
     return summary
 
@@ -496,7 +520,7 @@ def _validate_atif_structure(value: Any, path: Path) -> dict[str, Any]:
         raise TelemetryValidationError(f"ATIF trajectory must be an object: {path}")
     schema_version = value.get("schema_version")
     supported_versions = {f"ATIF-v1.{minor}" for minor in range(9)}
-    if schema_version not in supported_versions:
+    if not isinstance(schema_version, str) or schema_version not in supported_versions:
         raise TelemetryValidationError(
             f"unsupported ATIF schema_version {schema_version!r}: {path}"
         )
@@ -530,7 +554,8 @@ def _validate_atif_structure(value: Any, path: Path) -> dict[str, Any]:
             raise TelemetryValidationError(
                 f"ATIF step {index} has an invalid step_id: {path}"
             )
-        if step.get("source") not in {"system", "user", "agent"}:
+        source = step.get("source")
+        if not isinstance(source, str) or source not in {"system", "user", "agent"}:
             raise TelemetryValidationError(
                 f"ATIF step {index} has an invalid source: {path}"
             )
