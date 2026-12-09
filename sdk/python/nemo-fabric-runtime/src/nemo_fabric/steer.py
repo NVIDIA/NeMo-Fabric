@@ -15,7 +15,9 @@ class SteerRequest(BaseModel):
     )
     request_id: str = Field(min_length=1, pattern=r"^[^\u0000]*[^\s\u0000][^\u0000]*$")
     timeout_seconds: float = Field(default=3.0, gt=0, le=300)
-    message: str = Field(min_length=1, max_length=2048, repr=False)
+    message: str = Field(
+        min_length=1, max_length=2048, pattern=r"^[\s\S]*\S[\s\S]*$", repr=False
+    )
 
     @field_validator("request_id")
     @classmethod

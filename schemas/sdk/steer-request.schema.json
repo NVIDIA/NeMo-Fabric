@@ -7,6 +7,7 @@
       "description": "Correction delivered to the active turn; never logged by this control path.",
       "maxLength": 2048,
       "minLength": 1,
+      "pattern": "^[\\s\\S]*\\S[\\s\\S]*$",
       "type": "string"
     },
     "request_id": {

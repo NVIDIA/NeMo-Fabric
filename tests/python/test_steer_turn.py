@@ -138,48 +138,64 @@ def test_steer_command_accepts_message_starting_with_dashes():
     protocol.validate_request(command)
 
 
-async def test_steer_bypasses_saturated_default_executor():
+async def test_steer_bypasses_saturated_default_executor(monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+    from nemo_fabric import runtime as runtime_module
 
     native = MagicMock()
-    native.steer_runtime.return_value = json.dumps(
-        dict(
-            agent_name="demo",
-            runtime_id="runtime-1",
-            request_id="q",
-            invocation_id="i",
-            reason_code=None,
-            outcome="accepted",
-        )
-    )
     runtime = _runtime_wrapper(native)
     loop = asyncio.get_running_loop()
     previous = loop._default_executor
     executor = ThreadPoolExecutor(max_workers=1)
-    entered, release = threading.Event(), threading.Event()
+    entered, dispatched = asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+    monkeypatch.setattr(
+        runtime_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: 100.0, time=lambda: 1000.0),
+    )
 
     def occupy():
-        entered.set()
-        release.wait(5)
+        loop.call_soon_threadsafe(entered.set)
+        release.wait()
 
+    def steer(*args):
+        loop.call_soon_threadsafe(dispatched.set)
+        return json.dumps(
+            dict(
+                agent_name="demo",
+                runtime_id="runtime-1",
+                request_id="q",
+                invocation_id="i",
+                reason_code=None,
+                outcome="accepted",
+            )
+        )
+
+    native.steer_runtime.side_effect = steer
     loop.set_default_executor(executor)
     occupied = loop.run_in_executor(None, occupy)
-    while not entered.is_set():
-        await asyncio.sleep(0.001)
-    task = asyncio.create_task(
-        runtime.steer(request_id="q", message="Tuesday", timeout_seconds=0.05)
-    )
+    task = None
     try:
-        await asyncio.sleep(0.15)
-        assert task.done(), "steering must bypass the shared executor"
-        assert (await task).outcome == "accepted"
+        async with asyncio.timeout(5):
+            await entered.wait()
+            task = asyncio.create_task(
+                runtime.steer(request_id="q", message="Tuesday", timeout_seconds=0.05)
+            )
+            await dispatched.wait()
+            assert not occupied.done(), "the default executor must remain occupied"
+            assert (await task).outcome == "accepted"
     finally:
         release.set()
-        await occupied
-        await task
-        loop.set_default_executor(previous or ThreadPoolExecutor())
-        executor.shutdown()
+        try:
+            await asyncio.gather(
+                occupied, *([task] if task else []), return_exceptions=True
+            )
+        finally:
+            loop._default_executor = previous
+            executor.shutdown()
 
 
 async def test_steer_does_not_dispatch_after_local_deadline(monkeypatch):
@@ -315,3 +331,41 @@ async def test_steer_sdk_sends_absolute_expiry_across_native_handoff(monkeypatch
     monkeypatch.setattr(runtime._plan, "to_mapping", paused_serialization)
     await runtime.steer(request_id="q", message="Tuesday", timeout_seconds=1.0)
     assert native.steer_runtime.call_args.args[3] == 1101000
+
+
+def test_steer_public_return_type_resolves():
+    from typing import get_type_hints
+    from nemo_fabric import Runtime, SteerReport
+
+    assert get_type_hints(Runtime.steer)["return"] is SteerReport
+
+
+@pytest.mark.parametrize(
+    "message,valid",
+    [(" ", False), ("\t\n", False), ("\u2003", False), (" Tuesday ", True)],
+)
+def test_steer_message_schema_and_sdk_agree(repo_root, message, valid):
+    from jsonschema import Draft202012Validator
+    from nemo_fabric.steer import SteerRequest
+
+    request = dict(request_id="q", message=message, timeout_seconds=3.0)
+    schema = json.loads(
+        (repo_root / "schemas/sdk/steer-request.schema.json").read_text()
+    )
+    assert Draft202012Validator(schema).is_valid(request) is valid
+    if valid:
+        assert SteerRequest(**request).message == message
+    else:
+        with pytest.raises(ValueError):
+            SteerRequest(**request)
+
+
+@pytest.mark.parametrize("message", [" ", "\t\n", "\u2003"])
+async def test_steer_rejects_blank_message_before_native(message):
+    from nemo_fabric import FabricConfigError
+
+    native = MagicMock()
+    runtime = _runtime_wrapper(native)
+    with pytest.raises(FabricConfigError):
+        await runtime.steer(request_id="q", message=message)
+    native.steer_runtime.assert_not_called()

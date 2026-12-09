@@ -7,7 +7,7 @@ use crate::{FabricError, Result, RunPlan, RuntimeHandle};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Select the original request. NVIDIA NeMo Fabric resolves the invocation before dispatch.
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -21,7 +21,7 @@ pub struct SteerRequest {
     #[schemars(extend("exclusiveMinimum"=0.0, "maximum"=300.0))]
     pub timeout_seconds: f64,
     /// Correction delivered to the active turn; never logged by this control path.
-    #[schemars(length(min = 1, max = 2048))]
+    #[schemars(length(min = 1, max = 2048), regex(pattern = r"^[\s\S]*\S[\s\S]*$"))]
     pub message: String,
 }
 fn default_timeout() -> f64 {
@@ -84,6 +84,7 @@ pub fn steer_runtime_with_deadline(
     request: &SteerRequest,
     deadline_millis: Option<u64>,
 ) -> Result<SteerReport> {
+    let entered_at = SystemTime::now();
     let started = Instant::now();
     if request.request_id.trim().is_empty()
         || request.request_id.contains('\0')
@@ -98,6 +99,11 @@ pub fn steer_runtime_with_deadline(
             reason: "a valid target and finite positive deadline are required".into(),
         });
     }
+    let deadline_millis = Some(steering_deadline(
+        entered_at,
+        request.timeout_seconds,
+        deadline_millis,
+    )?);
     super::validate_runtime_handle(plan, runtime)?;
     let mut report = SteerReport {
         agent_name: runtime.agent_name.clone(),
@@ -180,30 +186,47 @@ pub fn steer_runtime_with_deadline(
         payload["deadline_millis"] = json!(expiry);
     }
     match crate::check::adapter_request(&runtime.runtime_id, &payload, remaining) {
-        Ok(value) => {
-            // Adapter reports carry only outcome evidence; identity is supplied by the reservation.
-            let mut full = serde_json::to_value(&report).map_err(FabricError::SerializeJson)?;
-            let Some(fields) = value.as_object() else {
-                report.outcome = SteerOutcome::Unknown;
-                report.reason_code = Some("control_unconfirmed".into());
-                return Ok(report);
-            };
-            for (key, value) in fields {
-                if !["outcome", "reason_code"].contains(&key.as_str()) {
-                    report.outcome = SteerOutcome::Unknown;
-                    report.reason_code = Some("control_unconfirmed".into());
-                    return Ok(report);
-                }
-                full[key] = value.clone();
-            }
-            checked_report(full, report)
-        }
+        Ok(value) => checked_adapter_response(value, report),
         Err(_) => {
             report.outcome = SteerOutcome::Unknown;
             report.reason_code = Some("control_unconfirmed".into());
             Ok(report)
         }
     }
+}
+
+fn steering_deadline(entered_at: SystemTime, timeout: f64, inherited: Option<u64>) -> Result<u64> {
+    let expiry = entered_at
+        .checked_add(Duration::from_secs_f64(timeout))
+        .and_then(|deadline| deadline.duration_since(UNIX_EPOCH).ok())
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .ok_or_else(|| FabricError::InvalidConfig {
+            field: "steer".into(),
+            reason: "a representable control deadline is required".into(),
+        })?;
+    Ok(inherited.map_or(expiry, |deadline| deadline.min(expiry)))
+}
+
+fn checked_adapter_response(value: Value, mut report: SteerReport) -> Result<SteerReport> {
+    // Adapter reports carry only outcome evidence; identity is supplied by the reservation.
+    let mut full = serde_json::to_value(&report).map_err(FabricError::SerializeJson)?;
+    let Some(fields) = value
+        .as_object()
+        .filter(|fields| fields.contains_key("outcome"))
+    else {
+        report.outcome = SteerOutcome::Unknown;
+        report.reason_code = Some("control_unconfirmed".into());
+        return Ok(report);
+    };
+    for (key, value) in fields {
+        if !["outcome", "reason_code"].contains(&key.as_str()) {
+            report.outcome = SteerOutcome::Unknown;
+            report.reason_code = Some("control_unconfirmed".into());
+            return Ok(report);
+        }
+        full[key] = value.clone();
+    }
+    checked_report(full, report)
 }
 
 fn checked_command_response(
@@ -262,6 +285,54 @@ fn valid_reason_code(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steering_deadline_stays_at_api_entry_and_preserves_earlier_expiry() {
+        let entered_at = UNIX_EPOCH + Duration::from_secs(100);
+        // A downstream dispatch at second 102 must still see the expired 101-second deadline.
+        assert_eq!(steering_deadline(entered_at, 1.0, None).unwrap(), 101_000);
+        assert_eq!(
+            steering_deadline(entered_at, 1.0, Some(100_500)).unwrap(),
+            100_500
+        );
+        assert_eq!(
+            steering_deadline(entered_at, 1.0, Some(102_000)).unwrap(),
+            101_000
+        );
+    }
+
+    #[test]
+    fn adapter_reply_requires_outcome_and_preserves_explicit_rejection() {
+        for (reply, outcome, reason) in [
+            (json!({}), SteerOutcome::Unknown, "control_unconfirmed"),
+            (
+                json!({"reason_code": "target_inactive"}),
+                SteerOutcome::Unknown,
+                "control_unconfirmed",
+            ),
+            (
+                json!({"outcome": "rejected", "reason_code": "target_completed"}),
+                SteerOutcome::Rejected,
+                "target_completed",
+            ),
+        ] {
+            let report = checked_adapter_response(
+                reply,
+                SteerReport {
+                    agent_name: "agent".into(),
+                    runtime_id: "runtime".into(),
+                    request_id: "request".into(),
+                    invocation_id: Some("invocation".into()),
+                    outcome: SteerOutcome::Rejected,
+                    reason_code: Some("target_inactive".into()),
+                },
+            )
+            .unwrap();
+            assert_eq!(report.outcome, outcome);
+            assert_eq!(report.reason_code.as_deref(), Some(reason));
+            assert_eq!(report.invocation_id.as_deref(), Some("invocation"));
+        }
+    }
 
     #[test]
     fn openshell_steer_rejections_preserve_definitive_evidence_and_bound_diagnostics() {

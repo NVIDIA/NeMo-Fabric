@@ -9563,6 +9563,33 @@ else:
     }
 
     #[test]
+    fn steer_message_validation_rejects_blank_and_preserves_surrounding_spaces() {
+        let (root, plan) = local_host_plan("success");
+        let runtime = start_runtime(&plan).unwrap();
+        for message in [" ", "\t\n", "\u{2003}", " Tuesday "] {
+            let result = crate::steer_runtime(
+                &plan,
+                &runtime,
+                &crate::SteerRequest {
+                    request_id: "original".into(),
+                    timeout_seconds: 1.0,
+                    message: message.into(),
+                },
+            );
+            if message.trim().is_empty() {
+                assert!(matches!(result, Err(FabricError::InvalidConfig { .. })));
+            } else {
+                assert_eq!(
+                    result.unwrap().outcome,
+                    crate::runtime::steer::SteerOutcome::Unsupported
+                );
+            }
+        }
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn steer_targets_the_original_completed_request() {
         for request_id in [
             "request-ascii".to_owned(),

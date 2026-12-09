@@ -1180,24 +1180,32 @@ pub(crate) fn adapter_request(
     let budget = Duration::try_from_secs_f64(timeout)
         .map_err(|_| std::io::Error::other("invalid deadline"))?;
     let remaining = || budget.saturating_sub(started.elapsed());
-    // Local adapter processes share Fabric's existing epoch-millisecond deadline convention.
-    let control_budget = payload
-        .get("timeout_seconds")
-        .and_then(serde_json::Value::as_f64)
-        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-        .unwrap_or(budget)
-        .min(budget);
-    let mut expires = SystemTime::now()
-        .checked_add(control_budget)
-        .and_then(|deadline| deadline.duration_since(std::time::UNIX_EPOCH).ok())
-        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
-        .ok_or_else(|| std::io::Error::other("invalid control deadline"))?;
-    if let Some(original_expiry) = payload
-        .get("deadline_millis")
-        .and_then(serde_json::Value::as_u64)
-    {
-        expires = expires.min(original_expiry);
-    }
+    let control_deadline = if matches!(
+        payload.get("operation").and_then(serde_json::Value::as_str),
+        Some("cancel" | "steer")
+    ) {
+        // Local adapter processes share Fabric's existing epoch-millisecond deadline convention.
+        let control_budget = payload
+            .get("timeout_seconds")
+            .and_then(serde_json::Value::as_f64)
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+            .unwrap_or(budget)
+            .min(budget);
+        let mut expires = SystemTime::now()
+            .checked_add(control_budget)
+            .and_then(|deadline| deadline.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+            .ok_or_else(|| std::io::Error::other("invalid control deadline"))?;
+        if let Some(original_expiry) = payload
+            .get("deadline_millis")
+            .and_then(serde_json::Value::as_u64)
+        {
+            expires = expires.min(original_expiry);
+        }
+        Some((expires, control_budget))
+    } else {
+        None
+    };
     let path = crate::runtime::local_host_directory(runtime_id)
         .map_err(|_| std::io::Error::other("default host storage unavailable"))?
         .join("health.endpoint.json");
@@ -1233,10 +1241,7 @@ pub(crate) fn adapter_request(
         .map_err(|_| std::io::Error::other("health challenge unavailable"))?;
     let nonce = hex(&challenge);
     let mut payload = payload.clone();
-    if matches!(
-        payload.get("operation").and_then(serde_json::Value::as_str),
-        Some("cancel" | "steer")
-    ) {
+    if let Some((expires, control_budget)) = control_deadline {
         payload["deadline_millis"] = serde_json::json!(expires);
         payload["timeout_seconds"] = serde_json::json!(
             control_budget
@@ -1317,6 +1322,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn health_request_does_not_require_control_wire_deadline() {
+        let runtime = runtime();
+        let error = adapter_request(
+            &runtime.runtime_id,
+            &serde_json::json!({"operation":"check"}),
+            20_000_000_000_000_000.0,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
     fn adapter_request_rejects_oversized_frame_before_writing() {
         let runtime = runtime();
         let listener = endpoint(&runtime);
@@ -1353,8 +1370,22 @@ mod tests {
                 payload["deadline_millis"] = serde_json::json!(expiry);
             }
             let expected = payload.clone();
+            listener.set_nonblocking(true).unwrap();
             let worker = thread::spawn(move || {
-                let (mut socket, _) = listener.accept().unwrap();
+                let started = Instant::now();
+                let (mut socket, _) = loop {
+                    match listener.accept() {
+                        Ok(connection) => break connection,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && started.elapsed() < Duration::from_secs(5) =>
+                        {
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(error) => panic!("test peer accept: {error}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();

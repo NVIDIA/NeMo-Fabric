@@ -32,6 +32,7 @@ from nemo_fabric.errors import (
 )
 from nemo_fabric.models import RunRequest
 from nemo_fabric.openai_streaming import OpenAIInvokeStream
+from nemo_fabric.steer import SteerReport, SteerRequest
 from nemo_fabric.streaming import InvokeStream
 from nemo_fabric.types import (
     ErrorInfo,
@@ -842,7 +843,6 @@ class Runtime:
         deadline_monotonic: float | None = None,
     ) -> SteerReport:
         started = time.monotonic()
-        from nemo_fabric.steer import SteerRequest, SteerReport
 
         try:
             request = SteerRequest(
