@@ -83,6 +83,16 @@ After a completed run, a trajectory that is missing, ATOF-only, invalid, or ambi
 
 The option is off by default and changes nothing when omitted. Use matching host bridge and task runner versions: an older task runner reports no verdict, which a required trajectory treats as `trajectory_missing`.
 
+### Trajectory Retention
+
+By default the bridge copies the validated Relay trajectory to `agent/trajectory.json` and keeps the Relay file, so each trial retains two identical trajectories. To keep one, set `retention` to `canonical`:
+
+```bash
+--ak 'fabric_trajectory={"required": true, "retention": "canonical"}'
+```
+
+In canonical mode the task runner moves the validated trajectory to `agent/trajectory.json` and checks its sha256 against the validated source. It removes the Relay file only after the hashes match. If the move fails, the Relay file is kept and the trajectory check reports `trajectory_promotion_failed`; a required trajectory raises it like the other `trajectory_*` codes. The verdict records the source's hash, size, and whether it was retained, plus a `relocated` map. Harbor's `metadata.fabric.artifacts` references are rewritten with that map, so they point at files that still exist. Use the default, `diagnostic`, when you need the Relay file for debugging. Canonical retention requires a task runner from the same release as the host bridge.
+
 ## Failure Evidence
 
 Raised lifecycle failures retain an optional versioned `evidence` object beside `runner_error`. It records only obtained identities, cleanup events, selected software evidence, validated persisted stats and artifact references. Each dimension has explicit coverage; missing usage and cost remain unknown, and absent samples are not reconstructed. A result obtained before a later publication failure is retained as `partial_result`, without changing the failure into a successful run. Partial usage remains evidence and does not populate Harbor's final accounting totals.
