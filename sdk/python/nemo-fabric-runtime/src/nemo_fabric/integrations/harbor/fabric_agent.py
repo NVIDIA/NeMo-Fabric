@@ -830,7 +830,8 @@ else:
                     normalized = (
                         None if diagnostic else RunResult.from_mapping(document)
                     )
-            except (ValueError, TypeError, FabricConfigError) as error:
+            except (ValueError, TypeError, KeyError, FabricConfigError) as error:
+                # A result missing a required field fails normalization with KeyError.
                 ensure_success("NeMo Fabric run failed", result)
                 raise RuntimeRequestError("Invalid NeMo Fabric run result") from error
             self._result_path = host_result_path

@@ -263,7 +263,12 @@ async def test_bridge_does_not_accept_success_result_from_failed_process(bridge)
     assert agent._result_path.is_file()
 
 
-@pytest.mark.parametrize("invalid_result", [{}, {"telemetry": 1}])
+MISSING_ARTIFACT_PATH = {"artifacts": {"artifacts": [{}]}}
+
+
+@pytest.mark.parametrize(
+    "invalid_result", [{}, {"telemetry": 1}, MISSING_ARTIFACT_PATH]
+)
 async def test_bridge_does_not_mask_process_failure_with_invalid_result(
     bridge, invalid_result
 ):
@@ -283,6 +288,17 @@ async def test_bridge_does_not_mask_process_failure_with_invalid_result(
     assert list(agent.logs_dir.glob("fabric-result-*.json"))
     agent.populate_context_post_run(context)
     assert context.is_empty()
+
+
+async def test_bridge_rejects_result_missing_a_required_field(bridge):
+    from harbor.models.agent.context import AgentContext
+    from nemo_fabric.integrations.harbor.fabric_agent import RuntimeRequestError
+
+    agent, environment, document = bridge
+    document.update(MISSING_ARTIFACT_PATH)
+    with pytest.raises(RuntimeRequestError, match="Invalid NeMo Fabric run result"):
+        await agent.run("test", environment, AgentContext())
+    assert agent._result_path is None
 
 
 @pytest.fixture(name="runner_cli")
