@@ -513,9 +513,12 @@ find "$RUNS_DIR/$JOB_NAME" \
 ```
 
 Inspect every exception and reward plus at least one NeMo Fabric result and telemetry
-summary. Resume an interrupted job from its recorded configuration:
+summary. Resume an interrupted job from its recorded configuration. In a new
+shell, set the Harbor environment exports and `RUNS_DIR` again first:
 
 ```bash
+cd "$(git rev-parse --show-toplevel)"
+export RUNS_DIR="$PWD/.tmp/harbor/fabric-swebench"
 export JOB_NAME=swebench-verified-hermes-5
 uv run --extra harbor harbor job resume \
   --job-path "$RUNS_DIR/$JOB_NAME"
