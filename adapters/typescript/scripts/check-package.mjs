@@ -92,6 +92,8 @@ const expectedByPackage = {
     "dist/runtime.js",
     "dist/settings.d.ts",
     "dist/settings.js",
+    "dist/sessions.d.ts",
+    "dist/sessions.js",
     "dist/terminal-client.d.ts",
     "dist/terminal-client.js",
     "dist/terminal-environment.d.ts",

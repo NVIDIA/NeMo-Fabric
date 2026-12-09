@@ -839,6 +839,7 @@ def test_harbor_023_options_schema_and_preflight():
         "fabric_provenance",
         "fabric_telemetry",
         "fabric_timeout_sec",
+        "fabric_trajectory",
         "fabric_target_descriptor",
         "fabric_venv_path",
         "fabric_workspace",

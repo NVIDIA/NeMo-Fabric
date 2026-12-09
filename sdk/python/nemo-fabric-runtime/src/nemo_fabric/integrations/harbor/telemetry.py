@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -20,6 +21,18 @@ from nemo_fabric import RunResult
 
 class TelemetryValidationError(ValueError):
     """Raised when emitted ATOF or ATIF evidence is malformed or ambiguous."""
+
+
+class AmbiguousTrajectoryError(TelemetryValidationError):
+    """Raised when a run emits more than one ATIF trajectory."""
+
+
+TRAJECTORY_CODES = {
+    "missing": "trajectory_missing",
+    "atof_only": "trajectory_atof_only",
+    "invalid": "trajectory_invalid",
+    "ambiguous": "trajectory_ambiguous",
+}
 
 
 def publish_telemetry_evidence(
@@ -51,16 +64,23 @@ def publish_telemetry_evidence(
         OSError,
         json.JSONDecodeError,
         TelemetryValidationError,
+        TypeError,
         ValueError,
     ) as error:
         summary = _base_summary(result)
-        summary.update(status="failed", error=str(error))
+        summary.update(
+            status="failed",
+            error=str(error),
+            trajectory=_failed_trajectory(error),
+        )
         _write_summary(summary_path, summary, strict=strict)
         if strict:
             raise TelemetryValidationError(str(error)) from error
         return summary
 
     _write_summary(summary_path, summary, strict=strict)
+    if strict and summary["status"] == "failed":
+        raise TelemetryValidationError(summary["error"])
     return summary
 
 
@@ -84,10 +104,8 @@ def validate_telemetry(
     """Validate telemetry artifacts and promote exactly one valid ATIF trajectory."""
 
     artifacts = tuple(result.artifacts.artifacts)
-    atof_paths = [
-        _resolve_artifact_path(Path(artifact.path), logs_dir)
-        for artifact in artifacts
-        if artifact.kind == "atof"
+    atof_artifacts = [
+        Path(artifact.path) for artifact in artifacts if artifact.kind == "atof"
     ]
     atif_paths = [
         _resolve_artifact_path(Path(artifact.path), logs_dir)
@@ -101,15 +119,67 @@ def validate_telemetry(
     summary = _base_summary(result)
     summary["harbor_session_id"] = harbor_session_id
     summary["harbor_context_id"] = harbor_context_id
-    summary["atof"] = _validate_atof(atof_paths)
+    # The raw ATOF log is optional evidence: a malformed log is reported, but
+    # it does not block validating and promoting the trajectory.
+    atof_error = None
+    try:
+        atof_paths = [_resolve_artifact_path(path, logs_dir) for path in atof_artifacts]
+        summary["atof"] = _validate_atof(atof_paths)
+    except (
+        OSError,
+        json.JSONDecodeError,
+        TelemetryValidationError,
+        TypeError,
+        ValueError,
+    ) as error:
+        atof_error = str(error)
+        summary["atof"] = {
+            "files": [str(path) for path in atof_artifacts],
+            "records": None,
+            "kinds": None,
+            "error": atof_error,
+        }
     summary["atif"] = _validate_atif(
         atif_paths,
         logs_dir,
     )
     summary["status"] = (
-        "not_emitted" if not atof_paths and not atif_paths else "succeeded"
+        "not_emitted" if not atof_artifacts and not atif_paths else "succeeded"
     )
+    if atof_error is not None:
+        summary["status"] = "failed"
+        summary["error"] = atof_error
+    summary["trajectory"] = _trajectory_verdict(summary["atif"], summary["atof"])
     return summary
+
+
+def _trajectory_verdict(atif: dict[str, Any], atof: dict[str, Any]) -> dict[str, Any]:
+    """Classify the canonical trajectory independently of Harbor task correctness."""
+
+    if atif["promoted"] is None:
+        status = "atof_only" if atof["files"] else "missing"
+        return {"status": status, "code": TRAJECTORY_CODES[status], "reason": None}
+    canonical = Path(atif["promoted"])
+    data = canonical.read_bytes()
+    return {
+        "status": "valid",
+        "code": None,
+        "reason": None,
+        "source": {"path": atif["files"][0]},
+        "canonical": {
+            "path": str(canonical),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "bytes": len(data),
+        },
+        "schema_version": atif["schema_version"],
+        "session_id": atif["session_id"],
+        "steps": atif["steps"],
+    }
+
+
+def _failed_trajectory(error: BaseException) -> dict[str, Any]:
+    status = "ambiguous" if isinstance(error, AmbiguousTrajectoryError) else "invalid"
+    return {"status": status, "code": TRAJECTORY_CODES[status], "reason": str(error)}
 
 
 def _finalized_relay_atif_paths(result: RunResult, logs_dir: Path) -> list[Path]:
@@ -287,7 +357,7 @@ def _validate_atif(
     logs_dir: Path,
 ) -> dict[str, Any]:
     if len(paths) > 1:
-        raise TelemetryValidationError(
+        raise AmbiguousTrajectoryError(
             f"expected at most one ATIF artifact, found {len(paths)}"
         )
     if not paths:
@@ -323,7 +393,7 @@ def _validate_atif_structure(value: Any, path: Path) -> dict[str, Any]:
         raise TelemetryValidationError(f"ATIF trajectory must be an object: {path}")
     schema_version = value.get("schema_version")
     supported_versions = {f"ATIF-v1.{minor}" for minor in range(9)}
-    if schema_version not in supported_versions:
+    if not isinstance(schema_version, str) or schema_version not in supported_versions:
         raise TelemetryValidationError(
             f"unsupported ATIF schema_version {schema_version!r}: {path}"
         )
@@ -357,7 +427,8 @@ def _validate_atif_structure(value: Any, path: Path) -> dict[str, Any]:
             raise TelemetryValidationError(
                 f"ATIF step {index} has an invalid step_id: {path}"
             )
-        if step.get("source") not in {"system", "user", "agent"}:
+        source = step.get("source")
+        if not isinstance(source, str) or source not in {"system", "user", "agent"}:
             raise TelemetryValidationError(
                 f"ATIF step {index} has an invalid source: {path}"
             )

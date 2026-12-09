@@ -81,6 +81,9 @@ const tarAdvisories = {
   "GHSA-72fp-85cc-g945": [">=7.5.22 <8.0.0", "high"],
   "GHSA-xm6h-2993-3ch9": ["<8.0.0", "high"],
   "GHSA-9hmx-4f52-v64x": ["<8.0.0", "high"],
+  "GHSA-9239-v992-p74f": ["<8.0.0", "high"],
+  "GHSA-5qxq-cgm8-6j7r": ["<8.0.0", "high"],
+  "GHSA-343g-5v7x-x325": ["<8.0.0", "high"],
 };
 const tarPackages = {
   tar: { "node_modules/tar": "7.5.24" },
