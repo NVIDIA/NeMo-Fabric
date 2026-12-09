@@ -169,6 +169,17 @@ docker compose version
 The Harbor command must report 0.28.x, and the Python command must print
 `nemo_fabric.integrations.harbor.fabric_agent:FabricAgent`.
 
+Run Harbor commands in a dedicated shell. The two exports redirect every `uv`
+command in that shell, so other repository commands, such as `just docs`, would
+sync their own dependencies into `.venv-harbor` and remove Harbor. To use the
+same shell for other work, clear the variables first:
+
+```bash
+unset UV_PROJECT_ENVIRONMENT UV_NO_DEFAULT_GROUPS
+```
+
+Export both variables again before you return to the Harbor commands.
+
 ### Docker Installed with Snap
 
 The Snap build of Docker sees a private `/tmp`, while Harbor creates temporary
