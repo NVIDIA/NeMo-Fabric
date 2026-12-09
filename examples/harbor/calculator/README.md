@@ -16,7 +16,9 @@ concurrency, and run layout.
 
 Complete the shared host setup in the
 [Harbor landing page](../README.md#shared-host-setup), then continue in the
-same shell. Commit the NeMo Fabric revision you want to run because the build context
+same shell. The Harbor commands below rely on its `UV_PROJECT_ENVIRONMENT` and
+`UV_NO_DEFAULT_GROUPS` exports; set them again in any new shell, including one
+opened later to resume a job. Commit the NeMo Fabric revision you want to run because the build context
 is created from `HEAD`.
 
 The credential-free smoke does not require an API key. Export `NVIDIA_API_KEY`

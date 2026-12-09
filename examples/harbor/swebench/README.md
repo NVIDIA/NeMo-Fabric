@@ -14,7 +14,9 @@ multi-task run.
 ## Before You Start
 
 Complete the shared host setup in the [Harbor landing page](../README.md#shared-host-setup),
-then continue in the same shell. Export `NVIDIA_API_KEY` for Hermes Agent,
+then continue in the same shell. The Harbor commands below rely on its `UV_PROJECT_ENVIRONMENT` and
+`UV_NO_DEFAULT_GROUPS` exports; set them again in any new shell, including one
+opened later to resume a job. Export `NVIDIA_API_KEY` for Hermes Agent,
 OpenCode, or Cline runs, or `ANTHROPIC_API_KEY` for Claude runs before using
 that harness.
 
