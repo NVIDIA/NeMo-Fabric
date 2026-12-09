@@ -654,6 +654,17 @@ else:
                     self._host_descriptor,
                     options.fabric_telemetry,
                 )
+                if options.fabric_telemetry is None:
+                    # Relay was selected only for the trajectory; raw ATOF events
+                    # stay opt-in through fabric_relay_export.
+                    export = (
+                        self.fabric_relay_export.model_copy(deep=True)
+                        if self.fabric_relay_export is not None
+                        else HarborRelayExportOptions()
+                    )
+                    if export.atof.enabled is None:
+                        export.atof.enabled = False
+                    self.fabric_relay_export = export
             self._capability_profile = _inspect_adapter_profile(
                 self._build_config(),
                 self._host_descriptor,

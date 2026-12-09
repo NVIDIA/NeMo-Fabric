@@ -193,6 +193,38 @@ def test_required_trajectory_enables_relay_when_telemetry_is_unset(tmp_path: Pat
     assert relay.observability.atof.enabled is False
 
 
+@pytest.mark.parametrize(
+    ("export", "atof_enabled"),
+    [(None, False), ({"atof": {"enabled": True}}, True)],
+)
+def test_auto_selected_relay_keeps_atof_opt_in(tmp_path: Path, export, atof_enabled):
+    from nemo_fabric.integrations.harbor import FabricAgent
+
+    agent = FabricAgent(
+        logs_dir=tmp_path,
+        fabric_adapter_id="nvidia.fabric.codex",
+        fabric_trajectory={"required": True},
+        fabric_relay_export=export,
+    )
+
+    relay = agent._build_config().relay
+    assert relay.observability.atif.enabled is True
+    assert relay.observability.atof.enabled is atof_enabled
+
+
+def test_explicit_relay_keeps_its_atof_default(tmp_path: Path):
+    from nemo_fabric.integrations.harbor import FabricAgent
+
+    agent = FabricAgent(
+        logs_dir=tmp_path,
+        fabric_adapter_id="nvidia.fabric.codex",
+        fabric_telemetry="relay",
+        fabric_trajectory={"required": True},
+    )
+
+    assert agent._build_config().relay.observability.atof.enabled is True
+
+
 def test_required_trajectory_rejects_disabled_telemetry(tmp_path: Path):
     from nemo_fabric.integrations.harbor import FabricAgent
 

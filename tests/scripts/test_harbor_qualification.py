@@ -1185,6 +1185,7 @@ def test_required_trajectory_row_selects_relay_in_command_and_report(
     assert not any(arg.startswith("fabric_telemetry=") for arg in command)
     payload = qualify.selection_payload(qualification_plan, row)
     assert payload["config"]["relay"]["observability"]["atif"]["enabled"] is True
+    assert payload["config"]["relay"]["observability"]["atof"]["enabled"] is False
     assert (
         qualify.run(
             qualification_plan,
