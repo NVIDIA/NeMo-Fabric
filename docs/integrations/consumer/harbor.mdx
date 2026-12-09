@@ -83,13 +83,13 @@ If a completed run has no usable trajectory, the bridge raises `FabricTrajectory
 
 ### Trajectory Retention
 
-By default the bridge copies the validated Relay trajectory to `agent/trajectory.json` and keeps the Relay file, so each trial retains two identical trajectories. To keep one, set `retention` to `canonical`:
+By default the bridge copies the Relay trajectory to `agent/trajectory.json`, so each trial keeps two identical files. To keep one, add `"retention": "canonical"`:
 
 ```bash
 --ak 'fabric_trajectory={"required": true, "retention": "canonical"}'
 ```
 
-In canonical mode the task runner moves the validated trajectory to `agent/trajectory.json` and checks its sha256 against the validated source. It removes the Relay file only after the hashes match. If the move fails, the Relay file is kept and the trajectory check reports `trajectory_promotion_failed`; a required trajectory raises it like the other `trajectory_*` codes. The verdict records the source's hash, size, and whether it was retained, plus a `relocated` map. Harbor's `metadata.fabric.artifacts` references are rewritten with that map, so they point at files that still exist. Use the default, `diagnostic`, when you need the Relay file for debugging. Canonical retention requires a task runner from the same release as the host bridge.
+Canonical mode moves the trajectory instead of copying it and removes the Relay file only after the copy's hash matches. If the move fails, the Relay file is kept and the check reports `trajectory_promotion_failed`. Keep the default when you need the Relay file for debugging.
 
 ## Failure Evidence
 
