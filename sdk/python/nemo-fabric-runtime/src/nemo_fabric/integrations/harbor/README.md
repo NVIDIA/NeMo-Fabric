@@ -123,6 +123,24 @@ The recorded SHA-256 covers the task-side `trajectory.json` before Harbor's
 final credential scrub. Harbor may change the archived file's bytes when it
 scrubs, so compare the digest with the task-side file rather than the archive.
 
+### Several Relay Files In One Trial
+
+Relay writes one ATIF file per turn, and some harnesses finalize more than one
+session in a trial. The task runner groups the files by ATIF `session_id`:
+
+- **One session, several turns.** For example, a Claude Code background
+  command whose completion arrives as a new turn. The turns are merged into one
+  trajectory in time order, with steps renumbered from 1. A `final_metrics`
+  total is summed only when every turn reports it; otherwise it stays unknown.
+  The verdict lists each source file under `merged`, and `source` is `null`.
+  Under `"canonical"` retention, the merged sources are removed.
+- **Several sessions, one declared by the adapter.** Sessions found only after
+  shutdown, such as Hermes's post-task skill review, are left in place and
+  listed under `excluded` with reason `not_attributed_to_invocation`.
+- **Anything else** fails with `trajectory_ambiguous`. This covers several
+  sessions without exactly one declared, turns that overlap or lack
+  timestamps, and turns from different agents.
+
 ### Trajectory Retention
 
 `fabric_trajectory.retention` controls the promoted trajectory's source. The
