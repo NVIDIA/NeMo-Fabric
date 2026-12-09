@@ -362,6 +362,9 @@ def test_required_valid_trajectory_is_scored(tmp_path: Path):
             ),
             "trajectory_missing",
         ),
+        # A malformed status is not a verdict.
+        (task_logs({"status": []}), "trajectory_missing"),
+        (task_logs({"status": {}}), "trajectory_missing"),
         # An older task-side runner writes no verdict.
         (
             {"/logs/agent/telemetry-validation.json": b'{"status": "succeeded"}'},
