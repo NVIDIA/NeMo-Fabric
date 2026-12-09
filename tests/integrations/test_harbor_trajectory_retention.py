@@ -173,6 +173,24 @@ def test_failed_promotion_keeps_the_source(relay_trial, monkeypatch):
     assert not list(logs.glob(".trajectory.json.*"))
 
 
+def test_unreadable_canonical_after_rename_restores_the_source(
+    relay_trial, monkeypatch
+):
+    logs, source, digest, result = relay_trial
+
+    def unreadable(path):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(telemetry, "_sha256", unreadable)
+
+    summary = publish_telemetry_evidence(result, logs, retention="canonical")
+
+    assert summary["trajectory"]["code"] == "trajectory_promotion_failed"
+    assert "restored" in summary["trajectory"]["reason"]
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == digest
+    assert not (logs / "trajectory.json").exists()
+
+
 def test_retained_source_when_removal_fails(relay_trial, monkeypatch):
     logs, source, digest, result = relay_trial
     real_replace = os.replace
@@ -291,7 +309,15 @@ def test_promotion_failure_is_unscored_with_its_own_code(tmp_path: Path):
         "code": "trajectory_promotion_failed",
         "reason": "could not move the trajectory; the source is kept",
     }
-    summary = json.dumps({"status": "failed", "trajectory": verdict}).encode()
+    summary = json.dumps(
+        {
+            "status": "failed",
+            "runtime_id": "runtime-1",
+            "invocation_id": "invocation-1",
+            "request_id": "request-1",
+            "trajectory": verdict,
+        }
+    ).encode()
     environment = FakeEnvironment(
         run_mapping(), {"/logs/agent/telemetry-validation.json": summary}
     )

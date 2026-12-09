@@ -431,10 +431,11 @@ def _move_to_canonical(source: Path, canonical: Path, sha256: str) -> bool:
                 f"could not move the trajectory to {canonical}; "
                 f"the source is kept at {source}: {error}"
             ) from error
-        if _sha256(canonical) != sha256:
+        verified, detail = _verify(canonical, sha256)
+        if not verified:
             canonical.unlink(missing_ok=True)
             raise TrajectoryPromotionError(
-                f"canonical trajectory {canonical} does not match its source; "
+                f"canonical trajectory {canonical} could not be verified{detail}; "
                 f"the source is kept at {source}"
             )
         try:
@@ -442,16 +443,31 @@ def _move_to_canonical(source: Path, canonical: Path, sha256: str) -> bool:
         except OSError:
             return False
         return True
-    if _sha256(canonical) != sha256:
-        # A rename keeps the bytes, so a mismatch means a concurrent writer.
+    verified, detail = _verify(canonical, sha256)
+    if not verified:
+        # A rename keeps the bytes, so a mismatch means a concurrent writer;
+        # either way, put the source back before reporting the failure.
         try:
             os.replace(canonical, source)
         except OSError:
             pass
         raise TrajectoryPromotionError(
-            f"canonical trajectory {canonical} does not match its validated source"
+            f"canonical trajectory {canonical} could not be verified{detail}; "
+            f"the source is restored to {source}"
         )
     return True
+
+
+def _verify(path: Path, sha256: str) -> tuple[bool, str]:
+    """Compare a file's hash, treating an unreadable file as unverified."""
+
+    try:
+        actual = _sha256(path)
+    except OSError as error:
+        return False, f" ({error})"
+    if actual != sha256:
+        return False, " (sha256 mismatch)"
+    return True, ""
 
 
 def _sha256(path: Path) -> str:
