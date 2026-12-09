@@ -197,6 +197,27 @@ async def test_sdk_preflight_rejection_does_not_consume_lifecycle(
     assert "PRIVATE" not in str(response)
 
 
+async def test_storage_preflight_refusal_allows_a_later_start(
+    host, host_request, mock_fabric, runtime_factory
+):
+    mock_fabric.start_runtime.side_effect = FabricRuntimeError(
+        "PRIVATE storage path", stage="start", code="invocation_storage_unavailable"
+    )
+    rejected = await host.handle(host_request("start"))
+    assert rejected["error"]["code"] == "invocation_storage_unavailable"
+    assert rejected["error"]["effects"] == "none"
+    assert not host.has_used_runtime
+    assert not host.start_uncertain
+    assert "PRIVATE" not in str(rejected)
+    mock_fabric.start_runtime.side_effect = None
+    mock_fabric.start_runtime.return_value = runtime_factory(
+        "runtime-after-storage-fix"
+    )
+    accepted = await host.handle(host_request("start"))
+    assert accepted["status"] == "succeeded"
+    assert mock_fabric.start_runtime.await_count == 2
+
+
 FAILURE_MESSAGES = {
     "start": "Fabric could not establish an active runtime.",
     "invoke": "Fabric did not report a successful invocation.",

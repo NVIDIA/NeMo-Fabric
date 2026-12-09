@@ -193,13 +193,14 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
                 raise ValueError("invalid control expiry")
         except ValueError:
             raise ProtocolError() from None
+        monotonic_started = time.monotonic()
         remaining = min(
             request.get("timeout_seconds", 3.0), expiry / 1000 - time.time()
         )
         if remaining <= 0:
             raise ProtocolError("steer_failed", "steer")
         request["timeout_seconds"] = remaining
-        request["deadline_monotonic"] = time.monotonic() + remaining
+        request["deadline_monotonic"] = monotonic_started + remaining
     encode_request(request)
     return request
 

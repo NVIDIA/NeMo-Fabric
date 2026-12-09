@@ -358,11 +358,20 @@ fn completed_result(runtime: &Path, record: &Reservation) -> Result<Option<RunRe
 
 // Runtime startup verifies the same atomic publication needed by reservations.
 pub(super) fn check_storage(root: &Path, runtime_id: &str) -> Result<()> {
-    let runtime = runtime_directory(root, runtime_id, true)?;
-    let requests = directory(&runtime, "requests", true, runtime_id)?;
-    check_publication(&requests, runtime_id, |source, destination| {
-        fs::hard_link(source, destination)
-    })
+    let probe = || {
+        let runtime = runtime_directory(root, runtime_id, true)?;
+        let requests = directory(&runtime, "requests", true, runtime_id)?;
+        check_publication(&requests, runtime_id, |source, destination| {
+            fs::hard_link(source, destination)
+        })
+    };
+    probe().map_err(|_| lifecycle_error(
+        AdapterLifecycleOperation::Start,
+        runtime_id,
+        "invocation_storage_unavailable",
+        "Invocation storage must support atomic hard-link publication before the runtime starts.",
+        "",
+    ))
 }
 
 fn check_publication(

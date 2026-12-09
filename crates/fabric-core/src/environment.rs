@@ -538,6 +538,13 @@ where
             ..
         }
     );
+    let is_control = matches!(
+        &operation,
+        ProviderOperation::RuntimeCommand {
+            command: TaskCommand::Steer { .. },
+            ..
+        }
+    );
     let started = Instant::now();
     let budget = Duration::try_from_secs_f64(timeout_seconds).unwrap_or(Duration::MAX);
     let remaining = || {
@@ -555,6 +562,7 @@ where
     let request_id = new_id("health-provider-request");
     let mut process =
         ProviderProcess::spawn_with_deadline(command, "runtime_command", Some((started, budget)))?;
+    let mut write_attempted = false;
     let result = (|| {
         let mut request = serde_json::to_value(ProviderRequest {
             protocol_version: PROVIDER_PROTOCOL_VERSION,
@@ -576,8 +584,11 @@ where
             );
         }
         encoded.push(b'\n');
+        let write_budget = remaining()?;
+        // A failed write can be partial; once attempted, delivery is uncertain.
+        write_attempted = true;
         process
-            .write_request(&encoded, remaining()?, MAX_PROVIDER_RESPONSE_BYTES)
+            .write_request(&encoded, write_budget, MAX_PROVIDER_RESPONSE_BYTES)
             .map_err(|_| {
                 provider_failure(
                     "runtime_command",
@@ -662,6 +673,22 @@ where
             ),
         }
     })();
+    let result = if is_control && write_attempted && result.is_err() {
+        serde_json::from_value(serde_json::json!({
+            "status": "rejected", "error": {
+                "code": "control_unconfirmed", "stage": "steer", "effects": "unknown"
+            }
+        }))
+        .map_err(|_| {
+            provider_failure(
+                "runtime_command",
+                "provider_protocol_error",
+                "invalid control outcome".into(),
+            )
+        })
+    } else {
+        result
+    };
     process.shutdown_check(started, budget);
     result
 }
@@ -1563,6 +1590,83 @@ mod tests {
         fs::write(&path, format!("#!/usr/bin/env python3\n{body}\n")).expect("write test provider");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("executable provider");
         (directory, path.into_os_string())
+    }
+
+    #[test]
+    fn rabbit_control_reply_loss_is_uncertain_after_dispatch() {
+        for reply in ["timeout", "closed", "invalid", "mismatch", "failed"] {
+            let body = format!(
+                r#"
+import json, sys, time
+from pathlib import Path
+request = json.loads(sys.stdin.readline())
+Path(__file__).with_name('received').touch()
+mode = {reply:?}
+if mode == 'timeout': time.sleep(30)
+elif mode == 'closed': pass
+elif mode == 'invalid': print('PRIVATE native response', flush=True)
+elif mode == 'mismatch': print(json.dumps({{'protocol_version': request['protocol_version'], 'request_id': 'wrong', 'status': 'succeeded', 'output': {{}}}}), flush=True)
+else: print(json.dumps({{'protocol_version': request['protocol_version'], 'request_id': request['request_id'], 'status': 'failed', 'error': {{'code': 'gateway_timeout', 'message': 'PRIVATE'}}}}), flush=True)
+"#
+            );
+            let (directory, command) = provider_script(&body);
+            let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"reply-loss", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+            let task = TaskCommand::Steer {
+                agent: "a".into(),
+                runtime_id: "r".into(),
+                request_id: "q".into(),
+                timeout_seconds: 5.0,
+                message: "Tuesday".into(),
+            };
+            let result = request_check_provider_process::<crate::task_command::TaskCommandResponse>(
+                command,
+                ProviderOperation::RuntimeCommand {
+                    environment: &environment,
+                    command: &task,
+                    timeout_seconds: Some(5),
+                    response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                },
+                5.0,
+            );
+            let dispatched = directory.join("received").exists();
+            fs::remove_dir_all(directory).unwrap();
+            assert!(dispatched, "provider did not read the {reply} request");
+            let crate::task_command::TaskCommandResponse::Rejected { error } =
+                result.expect("lost reply is a report")
+            else {
+                panic!("expected uncertain report")
+            };
+            assert_eq!(error.code, "control_unconfirmed");
+            assert_eq!(error.effects, "unknown");
+            assert!(!format!("{error:?}").contains("PRIVATE"));
+        }
+    }
+
+    #[test]
+    fn rabbit_control_failure_before_dispatch_stays_an_error() {
+        let (directory, command) = provider_script("import sys\nsys.stdin.readline()");
+        let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"pre-dispatch", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+        let task = TaskCommand::Steer {
+            agent: "a".into(),
+            runtime_id: "r".into(),
+            request_id: "q".into(),
+            timeout_seconds: 1.0,
+            message: "x".repeat(MAX_PROVIDER_REQUEST_BYTES + 1),
+        };
+        let result = request_check_provider_process::<crate::task_command::TaskCommandResponse>(
+            command,
+            ProviderOperation::RuntimeCommand {
+                environment: &environment,
+                command: &task,
+                timeout_seconds: Some(1),
+                response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+            },
+            1.0,
+        );
+        fs::remove_dir_all(directory).unwrap();
+        assert!(
+            matches!(result, Err(FabricError::EnvironmentProviderOperation {code,..}) if code == "request_too_large")
+        );
     }
 
     #[test]

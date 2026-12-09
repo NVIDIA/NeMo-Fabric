@@ -84,3 +84,32 @@ async def test_transport_preserves_provider_expiry_before_connect(
     assert response["status"] == "failed"
     assert response["error"]["effects"] == "none"
     connect.assert_not_awaited()
+
+
+def test_clock_read_pause_cannot_extend_provider_expiry(monkeypatch):
+    os.environ["FABRIC_CONTROL_EXPIRES_AT_UNIX_MS"] = "102000"
+    clocks = {"monotonic": 10.0}
+
+    def wall_clock():
+        # A scheduling pause after reading wall time advances monotonic time.
+        clocks["monotonic"] += 3.0
+        return 100.5
+
+    monkeypatch.setattr(time, "monotonic", lambda: clocks["monotonic"])
+    monkeypatch.setattr(time, "time", wall_clock)
+    args = [
+        OPERATION,
+        "--agent",
+        "a",
+        "--runtime-id",
+        "r",
+        "--request-id",
+        "q",
+        "--timeout-seconds",
+        "3",
+    ]
+    if OPERATION == "steer":
+        args += ["--message", "Tuesday"]
+    request = cli.parse_command(args)
+    assert request["deadline_monotonic"] == 11.5
+    assert request["deadline_monotonic"] < time.monotonic()

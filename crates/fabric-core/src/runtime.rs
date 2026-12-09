@@ -1589,6 +1589,7 @@ fn start_service(
         relay_config,
         environment_env,
         None,
+        false,
     )?;
     let output = match exchange_lifecycle_message(
         &mut host,
@@ -2762,6 +2763,7 @@ fn start_local_runtime(
         relay_config,
         environment_env,
         state_lock,
+        true,
     ) {
         Ok(host) => host,
         Err(error) => {
@@ -4006,6 +4008,7 @@ fn spawn_local_host(
     relay_config: Option<RelayRuntimeConfig>,
     environment_env: BTreeMap<String, String>,
     service_state_lock: Option<File>,
+    invocation_capable: bool,
 ) -> Result<LocalAdapterHost> {
     let stop_timeout = local_host_stop_timeout(plan)?;
     let root = artifacts
@@ -4015,7 +4018,9 @@ fn spawn_local_host(
     let state_dir = agent_state_dir(plan, &artifacts)?;
     let scope = cleanup_scope(plan, state_dir.as_deref(), runtime.service_id.as_deref());
     retry_pending_local_cleanup(&scope, AdapterLifecycleOperation::Start)?;
-    results::check_storage(&root, &runtime.runtime_id)?;
+    if invocation_capable {
+        results::check_storage(&root, &runtime.runtime_id)?;
+    }
     // A connected host inherits a duplicate of its service's lock, so either
     // host can finish cleanup without releasing the other host's protection.
     let state_lock = match service_state_lock {
@@ -7772,6 +7777,53 @@ else:
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn rabbit_service_hosts_do_not_require_invocation_storage() {
+        for invocation_capable in [false, true] {
+            let (root, plan) = local_host_plan("success");
+            let mut runtime = start_runtime(&plan).unwrap();
+            stop_runtime(&plan, &runtime).unwrap();
+            runtime.runtime_id = new_id("storage-purpose");
+            let artifacts = artifact_manifest(&plan).unwrap();
+            let directory = results::invocation_directory(
+                artifacts.root.as_ref().unwrap(),
+                &runtime.runtime_id,
+                "setup",
+            )
+            .unwrap();
+            fs::write(
+                directory.parent().unwrap().join("requests"),
+                "blocked invocation storage",
+            )
+            .unwrap();
+            let result = spawn_local_host(
+                &plan,
+                &runtime,
+                artifacts,
+                None,
+                BTreeMap::new(),
+                None,
+                invocation_capable,
+            );
+            let started = result.is_ok();
+            match result {
+                Ok(mut host) => {
+                    terminate_local_host(&mut host).unwrap();
+                    remove_local_host_files(&host).unwrap();
+                }
+                Err(FabricError::AdapterLifecycleOperation { code, .. }) => {
+                    assert_eq!(code, "invocation_storage_unavailable")
+                }
+                Err(error) => panic!("unexpected refusal: {error:?}"),
+            }
+            fs::remove_dir_all(root).unwrap();
+            assert_eq!(
+                started, !invocation_capable,
+                "service hosts do not reserve invocations"
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn review_regression_cached_retry_needs_no_reservation_write() {
@@ -7822,6 +7874,7 @@ else:
             None,
             BTreeMap::new(),
             None,
+            true,
         );
         let cleaned = !local_hosts().contains_key(&runtime.runtime_id)
             && !PENDING_LOCAL_CLEANUP

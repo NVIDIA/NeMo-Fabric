@@ -41,6 +41,7 @@ from nemo_fabric.runtime_server.health import (
 MAX_STOPPED_RUNTIME_RECORDS = 128
 START_REJECTIONS = frozenset(
     {
+        "invocation_storage_unavailable",
         "state_in_use",
         "session_not_found",
         "session_incompatible",

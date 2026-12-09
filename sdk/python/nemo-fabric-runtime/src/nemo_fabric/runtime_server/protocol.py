@@ -34,6 +34,7 @@ CONFIG_OPERATIONS = ("start",)
 LIFECYCLE_OPERATIONS = ("start", "stop")
 
 MESSAGES = {
+    "invocation_storage_unavailable": "Invocation storage is unavailable; check its path, permissions, and hard-link support.",
     "state_in_use": "Another runtime still owns the supplied retained storage.",
     "session_not_found": "The selected session was not found in the supplied retained storage.",
     "session_incompatible": "The selected session or retained storage cannot be safely opened.",

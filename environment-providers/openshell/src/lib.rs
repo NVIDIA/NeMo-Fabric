@@ -692,7 +692,8 @@ fn decode_sdk_command_response(
 fn valid_diagnostic_code(code: &str) -> bool {
     matches!(
         code,
-        "platform_unsupported"
+        "invocation_storage_unavailable"
+            | "platform_unsupported"
             | "state_in_use"
             | "session_not_found"
             | "session_incompatible"
@@ -2847,6 +2848,7 @@ mod tests {
     #[test]
     fn retained_state_rejections_preserve_their_known_effects() {
         for code in [
+            "invocation_storage_unavailable",
             "state_in_use",
             "session_not_found",
             "session_incompatible",
