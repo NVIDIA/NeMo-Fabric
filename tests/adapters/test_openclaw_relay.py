@@ -680,6 +680,78 @@ async def test_relay_stop_without_turns_does_not_warn(
     assert "ATIF" not in caplog.text
 
 
+@posix_only
+async def test_relay_starts_on_openclaw_2026_11_13(
+    mock_openclaw, plugin_dir, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FAKE_OPENCLAW_VERSION", "2026.11.13")
+    runtime = adapter.OpenClawRuntime()
+    await runtime.start(
+        _payload(_config(mock_openclaw, plugin_dir), _context(tmp_path), tmp_path)
+    )
+    await runtime.stop()
+
+    plugins = json.loads((tmp_path / "config.json").read_text())["plugins"]
+    # 2026.11.13 renames allowPromptInjection; conversation access is unchanged.
+    assert plugins["entries"]["nemo-relay"]["hooks"] == {
+        "allowConversationAccess": True
+    }
+    assert str(plugin_dir.resolve()) in plugins["load"]["paths"]
+    assert _commands(tmp_path) == ["plugins.list", "nemoRelay.status"]
+
+
+@posix_only
+async def test_relay_names_its_setting_when_openclaw_rejects_the_plugin_entry(
+    mock_openclaw, plugin_dir, tmp_path, monkeypatch
+):
+    monkeypatch.setenv(
+        "FAKE_OPENCLAW_CONFIG_ISSUES",
+        json.dumps(
+            [
+                {
+                    "path": "plugins.entries.nemo-relay.config.plugins",
+                    "message": "unknown component key",
+                }
+            ]
+        ),
+    )
+
+    error = await _start_error(
+        _payload(_config(mock_openclaw, plugin_dir), _context(tmp_path), tmp_path)
+    )
+
+    assert error.code == "openclaw_invalid_configuration"
+    assert error.metadata["field"] == "harness.settings.relay_plugin_path"
+
+
+@pytest.mark.parametrize(
+    ("native_path", "field"),
+    [
+        ("plugins.load.paths.1", "harness.settings.relay_plugin_path"),
+        ("plugins.load.paths[1]", "harness.settings.relay_plugin_path"),
+        ("plugins.load.paths.0", "harness.settings.plugins.external.paths"),
+        ("plugins.entries.nemo-relay.enabled", "harness.settings.relay_plugin_path"),
+    ],
+)
+def test_relay_load_path_issues_name_the_relay_setting(native_path, field):
+    assert (
+        adapter._plugin_setting_field(
+            {},
+            native_path,
+            load_paths=["/plugins/mine", "/plugins/nemo-relay-openclaw"],
+            relay_path="/plugins/nemo-relay-openclaw",
+        )
+        == field
+    )
+
+
+def test_relay_off_keeps_plugin_issue_fields():
+    assert (
+        adapter._plugin_setting_field({}, "plugins.entries.nemo-relay.enabled")
+        == "harness.settings.plugins"
+    )
+
+
 # Shared and caller-owned Gateways
 
 
