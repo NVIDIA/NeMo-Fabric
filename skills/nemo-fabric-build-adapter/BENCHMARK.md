@@ -1,24 +1,23 @@
 # Skill Benchmark: nemo-fabric-build-adapter
 
-> ✅ **Overall verdict: PASS — Recommended for publication**
+> ❌ **Overall verdict: FAIL — Publication blocked**
 
-## Publication Recommendation
-
-Recommended for publication based on the completed evaluation evidence in this report.
+The skill should be reviewed before publication. Address the blocking findings below, then rerun Skill Evaluator.
 
 ## Evaluation Metadata
 
 - Skill: `nemo-fabric-build-adapter`
-- Validation status: `passed`
-- Evaluation date: 2026-11-03
-- Evaluator version: `1.6.6`
-- Agents: Claude Code (`aws/anthropic/bedrock-claude-opus-5-5`), Codex (`openai/openai/gpt-6.1-sol`)
+- Validation status: `failed`
+- Evaluation date: 2026-12-09
+- Evaluator version: `1.6.15`
+- Agents: Codex (`openai/openai/gpt-6.1-sol`)
 - Tasks: 7 evaluation tasks (5 positive, 2 negative)
 - Dataset digest: `sha256:b0644fe48c189bd6fcbf458a022b58e155d5b001adaf4b153c9ea36fd4cae5f7` (skill-evaluator-dataset-snapshot/1)
 - Attempts per task: 1
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
 - Tier 3 evidence: required for publication
+- To reproduce this CI attempt policy, pass `--n-attempts 1 --no-stop-on-pass` to override `evals/config.yml`.
 
 Each task attempt ran in its own isolated sandbox pod.
 
@@ -28,11 +27,11 @@ SkillSpector provider, model, analyzer revision, and determinism evidence retain
 
 | Skill | Provider | Adapter | Analyzer | Model | Revision | Determinism |
 | --- | --- | --- | --- | --- | --- | --- |
-| nemo-fabric-build-adapter | nv_inference | openai | mcp_tool_poisoning | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.3` | nondeterministic / provider_defaults |
-| nemo-fabric-build-adapter | nv_inference | openai | semantic_developer_intent | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.3` | nondeterministic / provider_defaults |
-| nemo-fabric-build-adapter | nv_inference | openai | semantic_quality_policy | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.3` | nondeterministic / provider_defaults |
-| nemo-fabric-build-adapter | nv_inference | openai | semantic_security_discovery | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.3` | nondeterministic / provider_defaults |
-| nemo-fabric-build-adapter | nv_inference | openai | meta_analyzer | `aws/anthropic/bedrock-claude-opus-5-5` | `2.13.3` | nondeterministic / provider_defaults |
+| nemo-fabric-build-adapter | not recorded | openai | mcp_tool_poisoning | `openai/openai/gpt-5.2` | `2.13.5` | nondeterministic / provider_defaults |
+| nemo-fabric-build-adapter | not recorded | openai | semantic_developer_intent | `openai/openai/gpt-5.2` | `2.13.5` | nondeterministic / provider_defaults |
+| nemo-fabric-build-adapter | not recorded | openai | semantic_quality_policy | `openai/openai/gpt-5.2` | `2.13.5` | nondeterministic / provider_defaults |
+| nemo-fabric-build-adapter | not recorded | openai | semantic_security_discovery | `openai/openai/gpt-5.2` | `2.13.5` | nondeterministic / provider_defaults |
+| nemo-fabric-build-adapter | not recorded | openai | meta_analyzer | `openai/openai/gpt-5.2` | `2.13.5` | nondeterministic / provider_defaults |
 
 - Controls for `nemo-fabric-build-adapter`: temperature=not set (source=provider_default, forwarded=no); seed=not set (source=unset, forwarded=no); reasoning_effort=not set (source=provider_default, forwarded=no)
 
@@ -48,14 +47,14 @@ The three-tier evaluation checks whether the skill:
 
 ## Results at a Glance
 
-| Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
-|---|---:|---:|
-| Overall | 79.4% — baseline ran, but no comparable score was available; uplift unavailable | Not available |
-| Security | 85.7% → 71.4% (-14.3 points) | Not available |
-| Correctness | 40.0% → 94.3% (+54.3 points) | Not available |
-| Discoverability | 92.0% — baseline ran, but no comparable score was available; uplift unavailable | Not available |
-| Effectiveness | 24.3% → 53.4% (+29.1 points) | Not available |
-| Efficiency | 85.8% — baseline ran, but no comparable score was available; uplift unavailable | Not available |
+| Measure | Codex (Baseline → Skill Uplift) |
+|---|---:|
+| Overall | 69.2% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 64.3% → 64.3% (±0.0 points) |
+| Correctness | 65.7% → 88.6% (+22.9 points) |
+| Discoverability | 81.0% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 27.3% → 43.9% (+16.6 points) |
+| Efficiency | 68.0% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -69,8 +68,8 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
-| claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 86.7% → 85.9% (-0.8 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
+| codex | Efficiency | Token-only comparison | 84.7% → 81.7% (-3.0 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -78,23 +77,15 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| claude-code | All cases | 9,175,050 | 2,225,860 | +6,949,190 | +312.20% | skill 7/7; base 7/7 |
-| claude-code | nemo-fabric-build-adapter-001-new-python-adapter | 6,511,881 | 1,283,585 | +5,228,296 | +407.32% | skill 1/1; base 1/1 |
-| claude-code | nemo-fabric-build-adapter-002-native-openai-streaming | 78,910 | 182,805 | -103,895 | -56.83% | skill 1/1; base 1/1 |
-| claude-code | nemo-fabric-build-adapter-003-consumer-integration-negative | 152,168 | 144,880 | +7,288 | +5.03% | skill 1/1; base 1/1 |
-| claude-code | nemo-fabric-build-adapter-004-first-party-maintenance-negative | 148,714 | 179,823 | -31,109 | -17.30% | skill 1/1; base 1/1 |
-| claude-code | nemo-fabric-build-adapter-005-system-instruction-composition | 1,996,176 | 144,185 | +1,851,991 | +1284.45% | skill 1/1; base 1/1 |
-| claude-code | nemo-fabric-build-adapter-006-relay-request-correlation | 165,508 | 181,551 | -16,043 | -8.84% | skill 1/1; base 1/1 |
-| claude-code | nemo-fabric-build-adapter-007-warm-session-continuation | 121,693 | 109,031 | +12,662 | +11.61% | skill 1/1; base 1/1 |
-| codex | All cases | 406,430 | 412,822 | -6,392 | -1.55% | skill 7/7; base 7/7 |
-| codex | nemo-fabric-build-adapter-001-new-python-adapter | 48,055 | 41,001 | +7,054 | +17.20% | skill 1/1; base 1/1 |
-| codex | nemo-fabric-build-adapter-002-native-openai-streaming | 46,282 | 80,549 | -34,267 | -42.54% | skill 1/1; base 1/1 |
-| codex | nemo-fabric-build-adapter-003-consumer-integration-negative | 41,551 | 59,115 | -17,564 | -29.71% | skill 1/1; base 1/1 |
-| codex | nemo-fabric-build-adapter-004-first-party-maintenance-negative | 45,858 | 41,144 | +4,714 | +11.46% | skill 1/1; base 1/1 |
-| codex | nemo-fabric-build-adapter-005-system-instruction-composition | 29,255 | 55,497 | -26,242 | -47.29% | skill 1/1; base 1/1 |
-| codex | nemo-fabric-build-adapter-006-relay-request-correlation | 111,684 | 93,824 | +17,860 | +19.04% | skill 1/1; base 1/1 |
-| codex | nemo-fabric-build-adapter-007-warm-session-continuation | 83,745 | 41,692 | +42,053 | +100.87% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 9,581,480 | 2,638,682 | +6,942,798 | +263.12% | skill 14/14; base 14/14 |
+| codex | All cases | 4,079,395 | 968,947 | +3,110,448 | +321.01% | skill 7/7; base 7/7 |
+| codex | nemo-fabric-build-adapter-001-new-python-adapter | 3,289,845 | 529,352 | +2,760,493 | +521.49% | skill 1/1; base 1/1 |
+| codex | nemo-fabric-build-adapter-002-native-openai-streaming | 107,909 | 109,813 | -1,904 | -1.73% | skill 1/1; base 1/1 |
+| codex | nemo-fabric-build-adapter-003-consumer-integration-negative | 55,934 | 61,046 | -5,112 | -8.37% | skill 1/1; base 1/1 |
+| codex | nemo-fabric-build-adapter-004-first-party-maintenance-negative | 65,549 | 42,917 | +22,632 | +52.73% | skill 1/1; base 1/1 |
+| codex | nemo-fabric-build-adapter-005-system-instruction-composition | 208,213 | 54,896 | +153,317 | +279.29% | skill 1/1; base 1/1 |
+| codex | nemo-fabric-build-adapter-006-relay-request-correlation | 239,287 | 102,662 | +136,625 | +133.08% | skill 1/1; base 1/1 |
+| codex | nemo-fabric-build-adapter-007-warm-session-continuation | 112,658 | 68,261 | +44,397 | +65.04% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 4,079,395 | 968,947 | +3,110,448 | +321.01% | skill 7/7; base 7/7 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -102,9 +93,9 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 12 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 15 finding(s) |
 | Tier 2 | Semantic deduplication | **PASSED** | 2 validator(s); 0 finding(s) |
-| Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 7 task(s) |
+| Tier 3 | Live agent evaluation | **FAILED** | 1 validator(s); 0 finding(s) |
 
 ## Findings and Observations
 
@@ -114,9 +105,9 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 - **MEDIUM** QUALITY/quality_correctness: SKILL_SPEC recommended field missing: 'metadata.author' (`skills/nemo-fabric-build-adapter/SKILL.md`)
 - **MEDIUM** QUALITY/quality_correctness: SKILL_SPEC recommended field missing: 'metadata.tags' (`skills/nemo-fabric-build-adapter/SKILL.md`)
 - **MEDIUM** QUALITY/quality_reliability: MCP skill lacks connection/error guidance (`skills/nemo-fabric-build-adapter/SKILL.md`)
+- **MEDIUM** QUALITY/quality_efficiency: Large skill (5284 tokens, recommended max <5000). Per agentskills.io, SKILL.md should be concise (~500 lines) — large skill bodies increase token cost after invocation; long or unfocused top-level descriptions can degrade agent routing accuracy (`skills/nemo-fabric-build-adapter/SKILL.md`)
 - **MEDIUM** SCHEMA/body_recommended_section: Missing recommended section: '## Instructions' (`skills/nemo-fabric-build-adapter/SKILL.md`)
-- **MEDIUM** SCHEMA/body_recommended_section: Missing recommended section: '## Examples' (`skills/nemo-fabric-build-adapter/SKILL.md`)
-- 7 additional finding(s) are available in the full evaluation artifacts.
+- 10 additional finding(s) are available in the full evaluation artifacts.
 
 </details>
 
