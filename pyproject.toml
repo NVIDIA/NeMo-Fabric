@@ -146,7 +146,7 @@ test-common = [
 [tool.uv]
 package = false
 default-groups = ["adapters", "collector", "dev", "test"]
-# Harbor 0.27 requires MCP 2, while the harness test and example environments use MCP 1.
+# Harbor 0.28 requires MCP 2, while the harness test and example environments use MCP 1.
 conflicts = [
   [{ extra = "harbor" }, { group = "test" }],
   [{ extra = "harbor" }, { group = "langgraph-example" }],

@@ -148,7 +148,7 @@ if _HARBOR_IMPORT_ERROR is not None:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             raise ModuleNotFoundError(
                 "nemo_fabric.integrations.harbor requires the Harbor optional "
-                "dependency and a compatible Harbor release (0.27.x) on Python "
+                "dependency and a compatible Harbor release (0.28.x) on Python "
                 "3.12 or later; install nemo-fabric[harbor] on a supported interpreter"
             ) from _HARBOR_IMPORT_ERROR
 
@@ -1433,7 +1433,7 @@ def fabric_install_command(*, fabric_python: str, package: str, venv_path: str) 
 class RuntimeRequestError(RuntimeError):
     """Bridge execution failure that Harbor records without grading the trial.
 
-    Harbor 0.27 selects its error policy by exception class name.
+    Harbor 0.28 selects its error policy by exception class name.
     """
 
 

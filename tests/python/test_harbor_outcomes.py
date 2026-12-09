@@ -451,6 +451,9 @@ async def test_inner_deadline_enters_harbor_agent_timeout_path(
     mock_trial._now.return_value = datetime.now(timezone.utc)
     mock_trial._phase_network_policy = MagicMock(return_value=AsyncExitStack())
     mock_trial._log_context.return_value = nullcontext()
+    mock_trial.config = MagicMock()
+    mock_trial.config.environment.record = False
+    mock_trial.config.environment.stream = False
     target = MagicMock(spec=TrialResult)
 
     with pytest.raises(AgentTimeoutError) as caught:

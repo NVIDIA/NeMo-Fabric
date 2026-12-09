@@ -1767,7 +1767,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## cachetools (8.0.4)
+## cachetools (8.0.5)
 
 ### Licenses
 License: `MIT`
@@ -2039,6 +2039,36 @@ one at http://mozilla.org/MPL/2.0/.
 
 ### Licenses
 License: `MIT`
+
+  - `LICENSE`:
+```
+Except when otherwise stated (look for LICENSE files in directories or
+information at the beginning of each file) all software and
+documentation is licensed as follows:
+
+    MIT No Attribution
+
+    Permission is hereby granted, free of charge, to any person
+    obtaining a copy of this software and associated documentation
+    files (the "Software"), to deal in the Software without
+    restriction, including without limitation the rights to use,
+    copy, modify, merge, publish, distribute, sublicense, and/or
+    sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+    OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+```
+
+## cffi (2.1.1)
+
+### Licenses
+License: `MIT-0`
 
   - `LICENSE`:
 ```
@@ -2411,18 +2441,6 @@ Apache License
    END OF TERMS AND CONDITIONS
 ```
 
-## cryptography (49.0.0)
-
-### Licenses
-License: `Apache-2.0 OR BSD-3-Clause`
-
-  - `LICENSE`:
-```
-This software is made available under the terms of *either* of the licenses
-found in LICENSE.APACHE or LICENSE.BSD. Contributions to cryptography are made
-under the terms of *both* these licenses.
-```
-
 ## cryptography (50.0.0)
 
 ### Licenses
@@ -2435,7 +2453,7 @@ found in LICENSE.APACHE or LICENSE.BSD. Contributions to cryptography are made
 under the terms of *both* these licenses.
 ```
 
-## cryptography (50.0.2)
+## cryptography (51.0.1)
 
 ### Licenses
 License: `Apache-2.0 OR BSD-3-Clause`
@@ -2447,7 +2465,7 @@ found in LICENSE.APACHE or LICENSE.BSD. Contributions to cryptography are made
 under the terms of *both* these licenses.
 ```
 
-## cyclopts (5.6.0)
+## cyclopts (5.7.3)
 
 ### Licenses
 License: `Apache-2.0`
@@ -3791,7 +3809,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-## fastmcp (4.2.6)
+## fastmcp (4.2.7)
 
 ### Licenses
 License: `Apache-2.0`
@@ -4001,7 +4019,7 @@ Apache License
    limitations under the License.
 ```
 
-## fastmcp-slim (4.2.6)
+## fastmcp-slim (4.2.7)
 
 ### Licenses
 License: `Apache-2.0`
@@ -4860,7 +4878,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-## harbor (0.27.0)
+## harbor (0.28.0)
 
 ### Licenses
 License: `Apache-2.0`
@@ -9452,7 +9470,7 @@ Apache License
    limitations under the License.
 ```
 
-## opentelemetry-api (1.45.3)
+## opentelemetry-api (1.46.1)
 
 ### Licenses
 License: `Apache-2.0`
@@ -9872,7 +9890,7 @@ Apache License
    limitations under the License.
 ```
 
-## opentelemetry-instrumentation (0.66b3)
+## opentelemetry-instrumentation (0.67b1)
 
 ### Licenses
 License: `Apache-2.0`
@@ -10292,7 +10310,7 @@ Apache License
    limitations under the License.
 ```
 
-## opentelemetry-sdk (1.45.3)
+## opentelemetry-sdk (1.46.1)
 
 ### Licenses
 License: `Apache-2.0`
@@ -10712,7 +10730,7 @@ Apache License
    limitations under the License.
 ```
 
-## opentelemetry-semantic-conventions (0.66b3)
+## opentelemetry-semantic-conventions (0.67b1)
 
 ### Licenses
 License: `Apache-2.0`
@@ -19219,7 +19237,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## uncalled-for (0.6.3)
+## uncalled-for (0.6.4)
 
 ### Licenses
 License: `MIT`
