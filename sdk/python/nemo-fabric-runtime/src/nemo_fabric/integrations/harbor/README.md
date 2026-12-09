@@ -120,6 +120,23 @@ prevented. The
 completed invocation's accounting is kept, invocation failures take
 precedence, and the verdict is recorded as `metadata.fabric.trajectory_evidence`.
 
+### Trajectory Retention
+
+`fabric_trajectory.retention` controls the promoted trajectory's source. The
+default, `"diagnostic"`, copies the validated Relay ATIF to `trajectory.json`
+and keeps the Relay file. `"canonical"` moves it instead, so the trial keeps
+one ATIF file: the runner renames the source into place (or copies, syncs and
+swaps it in across devices), checks the canonical file's sha256 against the
+validated source, and removes the source only after the hashes match. Any
+failure keeps the source and reports `trajectory_promotion_failed`, which a
+required trajectory raises like any other `trajectory_*` code. The verdict
+records `source.retained` and a `relocated` map, and the host applies that map
+to the artifact references in `metadata.fabric.artifacts`. The `RunResult`
+file keeps the paths the runtime emitted. Choose `"diagnostic"` when debugging
+Relay output. Canonical retention requires a task runner from the same
+release; the host omits the field in diagnostic mode so older runners still
+accept the payload.
+
 ## Native Resource Stats
 
 `fabric_system_stats` configures the task-local runner's `FabricConfig.system_stats`. Omission collects all metric groups before and after the invocation. Use `--ak 'fabric_system_stats={"sampling":{"interval_ms":1000,"max_samples":10000}}'` to enable periodic sampling, or `--ak fabric_system_stats=null` to disable invocation stats. Add `"collect":["process","cgroup.cpu"]` to the JSON object to select groups. Empty, duplicate, unknown, and invalid sampling selections fail host preflight.

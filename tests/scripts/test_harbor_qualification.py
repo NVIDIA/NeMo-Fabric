@@ -1209,7 +1209,9 @@ def test_required_trajectory_row_selects_relay_in_command_and_report(
     [
         ("native", "none", {"required": True}),
         ("sdk", "none", {"required": "yes"}),
-        ("sdk", "none", {"required": True, "retention": "canonical"}),
+        ("sdk", "none", {"required": True, "retention": "single"}),
+        ("sdk", "none", {"required": True, "keep": "all"}),
+        ("sdk", "none", {"retention": "canonical"}),
         ("sdk", None, None),
         ("sdk", None, {"required": False}),
     ],

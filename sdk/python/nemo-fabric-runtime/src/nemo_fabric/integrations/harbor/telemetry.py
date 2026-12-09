@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import tomllib
@@ -14,6 +15,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from typing import Literal
 from uuid import UUID
 
 from nemo_fabric import RunResult
@@ -27,12 +29,20 @@ class AmbiguousTrajectoryError(TelemetryValidationError):
     """Raised when a run emits more than one ATIF trajectory."""
 
 
+class TrajectoryPromotionError(TelemetryValidationError):
+    """Raised when a valid trajectory cannot be moved to the canonical path."""
+
+
+TrajectoryRetention = Literal["diagnostic", "canonical"]
+
+
 TRAJECTORY_CODES = {
     "missing": "trajectory_missing",
     "atof_only": "trajectory_atof_only",
     "invalid": "trajectory_invalid",
     "ambiguous": "trajectory_ambiguous",
 }
+TRAJECTORY_PROMOTION_FAILED = "trajectory_promotion_failed"
 
 
 def publish_telemetry_evidence(
@@ -43,8 +53,14 @@ def publish_telemetry_evidence(
     harbor_session_id: str | None = None,
     harbor_context_id: str | None = None,
     runtime_stopped: bool = False,
+    retention: TrajectoryRetention = "diagnostic",
 ) -> dict[str, Any]:
     """Validate telemetry, promote ATIF, and write a machine-readable summary.
+
+    ``retention="diagnostic"`` copies the validated trajectory to the canonical
+    path and keeps the source. ``retention="canonical"`` moves it, so the trial
+    keeps one ATIF file; the source is removed only after the canonical file's
+    hash matches, and any failure keeps the source.
 
     Telemetry quality is deliberately independent from Harbor task correctness.
     By default validation failures are recorded instead of changing the task reward.
@@ -59,6 +75,7 @@ def publish_telemetry_evidence(
             harbor_session_id=harbor_session_id,
             harbor_context_id=harbor_context_id,
             runtime_stopped=runtime_stopped,
+            retention=retention,
         )
     except (
         OSError,
@@ -97,6 +114,7 @@ def validate_telemetry(
     harbor_session_id: str | None = None,
     harbor_context_id: str | None = None,
     runtime_stopped: bool = False,
+    retention: TrajectoryRetention = "diagnostic",
 ) -> dict[str, Any]:
     """Validate telemetry artifacts and promote exactly one valid ATIF trajectory."""
 
@@ -119,10 +137,7 @@ def validate_telemetry(
     summary["harbor_session_id"] = harbor_session_id
     summary["harbor_context_id"] = harbor_context_id
     summary["atof"] = _validate_atof(atof_paths)
-    summary["atif"] = _validate_atif(
-        atif_paths,
-        logs_dir,
-    )
+    summary["atif"] = _validate_atif(atif_paths, logs_dir, retention)
     summary["status"] = (
         "not_emitted" if not atof_paths and not atif_paths else "succeeded"
     )
@@ -142,12 +157,14 @@ def _trajectory_verdict(atif: dict[str, Any], atof: dict[str, Any]) -> dict[str,
         "status": "valid",
         "code": None,
         "reason": None,
-        "source": {"path": atif["files"][0]},
+        "retention": atif["retention"],
+        "source": atif["source"],
         "canonical": {
             "path": str(canonical),
             "sha256": hashlib.sha256(data).hexdigest(),
             "bytes": len(data),
         },
+        "relocated": atif["relocated"],
         "schema_version": atif["schema_version"],
         "session_id": atif["session_id"],
         "steps": atif["steps"],
@@ -156,7 +173,12 @@ def _trajectory_verdict(atif: dict[str, Any], atof: dict[str, Any]) -> dict[str,
 
 def _failed_trajectory(error: BaseException) -> dict[str, Any]:
     status = "ambiguous" if isinstance(error, AmbiguousTrajectoryError) else "invalid"
-    return {"status": status, "code": TRAJECTORY_CODES[status], "reason": str(error)}
+    code = (
+        TRAJECTORY_PROMOTION_FAILED
+        if isinstance(error, TrajectoryPromotionError)
+        else TRAJECTORY_CODES[status]
+    )
+    return {"status": status, "code": code, "reason": str(error)}
 
 
 def _finalized_relay_atif_paths(result: RunResult, logs_dir: Path) -> list[Path]:
@@ -332,6 +354,7 @@ def _validate_atof_record(value: dict[str, Any], path: Path, line_number: int) -
 def _validate_atif(
     paths: list[Path],
     logs_dir: Path,
+    retention: TrajectoryRetention = "diagnostic",
 ) -> dict[str, Any]:
     if len(paths) > 1:
         raise AmbiguousTrajectoryError(
@@ -344,16 +367,37 @@ def _validate_atif(
     if not path.is_file():
         raise TelemetryValidationError(f"ATIF artifact does not exist: {path}")
 
-    text = path.read_text(encoding="utf-8")
+    data = path.read_bytes()
+    text = data.decode("utf-8")
     _reject_obvious_secrets(text, path)
     trajectory = _validate_atif_structure(json.loads(text), path)
     session_id = trajectory.get("session_id")
     canonical = logs_dir / "trajectory.json"
+    source = {
+        "path": str(path),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "bytes": len(data),
+        "retained": True,
+    }
+    relocated: list[dict[str, str]] = []
     if path.resolve() != canonical.resolve():
-        shutil.copyfile(path, canonical)
+        if retention == "canonical":
+            if _move_to_canonical(path, canonical, source["sha256"]):
+                source["retained"] = False
+                relocated.append(
+                    {
+                        "from": _task_path(path, logs_dir),
+                        "to": _task_path(canonical, logs_dir),
+                    }
+                )
+        else:
+            shutil.copyfile(path, canonical)
     return {
         "files": [str(path)],
         "promoted": str(canonical),
+        "retention": retention,
+        "source": source,
+        "relocated": relocated,
         "validator": "fabric_structural",
         "schema_version": trajectory["schema_version"],
         "session_id": session_id,
@@ -361,6 +405,70 @@ def _validate_atif(
         "steps": len(trajectory["steps"]),
         "final_metrics": trajectory.get("final_metrics"),
     }
+
+
+def _move_to_canonical(source: Path, canonical: Path, sha256: str) -> bool:
+    """Move a validated trajectory into place; keep the source on any failure.
+
+    Returns whether the source is gone. A verified copy whose source cannot be
+    removed is still a valid canonical trajectory; the source is then retained.
+    """
+
+    try:
+        os.replace(source, canonical)
+    except OSError:
+        # A different device or filesystem: copy, sync, swap in, then verify.
+        temporary = canonical.with_name(f".{canonical.name}.{os.getpid()}.tmp")
+        try:
+            with source.open("rb") as reader, temporary.open("wb") as writer:
+                shutil.copyfileobj(reader, writer)
+                writer.flush()
+                os.fsync(writer.fileno())
+            os.replace(temporary, canonical)
+        except OSError as error:
+            temporary.unlink(missing_ok=True)
+            raise TrajectoryPromotionError(
+                f"could not move the trajectory to {canonical}; "
+                f"the source is kept at {source}: {error}"
+            ) from error
+        if _sha256(canonical) != sha256:
+            canonical.unlink(missing_ok=True)
+            raise TrajectoryPromotionError(
+                f"canonical trajectory {canonical} does not match its source; "
+                f"the source is kept at {source}"
+            )
+        try:
+            source.unlink()
+        except OSError:
+            return False
+        return True
+    if _sha256(canonical) != sha256:
+        # A rename keeps the bytes, so a mismatch means a concurrent writer.
+        try:
+            os.replace(canonical, source)
+        except OSError:
+            pass
+        raise TrajectoryPromotionError(
+            f"canonical trajectory {canonical} does not match its validated source"
+        )
+    return True
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _task_path(path: Path, logs_dir: Path) -> str:
+    """Express a host-side path in the task's /logs/agent namespace."""
+
+    task_logs = Path("/logs/agent")
+    if logs_dir == task_logs:
+        return str(path)
+    return str(task_logs / path.relative_to(logs_dir))
 
 
 def _validate_atif_structure(value: Any, path: Path) -> dict[str, Any]:

@@ -219,7 +219,8 @@ def test_default_options_leave_telemetry_off(tmp_path: Path):
     ("trajectory", "error"),
     [
         ({"required": "yes"}, "valid boolean"),
-        ({"retention": "canonical"}, "Unknown option"),
+        ({"retention": "single"}, "diagnostic"),
+        ({"required": True, "keep": "all"}, "Unknown option"),
     ],
 )
 def test_harbor_rejects_invalid_trajectory_options(trajectory, error):

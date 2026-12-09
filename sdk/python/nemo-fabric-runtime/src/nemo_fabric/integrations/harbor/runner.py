@@ -103,6 +103,7 @@ async def run(payload: FabricRunPayload) -> RunResult:
             harbor_session_id=payload.request.context.get("harbor_session_id"),
             harbor_context_id=payload.request.context.get("harbor_context_id"),
             runtime_stopped=True,
+            retention=payload.trajectory_retention,
         )
     except BaseException as error:
         error._fabric_partial_result = result.to_mapping()
