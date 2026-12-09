@@ -1911,6 +1911,83 @@ print(json.dumps({'protocol_version': request['protocol_version'], 'request_id':
     }
 
     #[test]
+    fn cancel_rabbit_control_reply_loss_is_uncertain_after_dispatch() {
+        for reply in ["timeout", "closed", "invalid", "mismatch", "failed"] {
+            let body = format!(
+                r#"
+import json, sys, time
+from pathlib import Path
+request = json.loads(sys.stdin.readline())
+Path(__file__).with_name('received').touch()
+mode = {reply:?}
+if mode == 'timeout': time.sleep(30)
+elif mode == 'closed': pass
+elif mode == 'invalid': print('PRIVATE native response', flush=True)
+elif mode == 'mismatch': print(json.dumps({{'protocol_version': request['protocol_version'], 'request_id': 'wrong', 'status': 'succeeded', 'output': {{}}}}), flush=True)
+else: print(json.dumps({{'protocol_version': request['protocol_version'], 'request_id': request['request_id'], 'status': 'failed', 'error': {{'code': 'gateway_timeout', 'message': 'PRIVATE'}}}}), flush=True)
+"#
+            );
+            let (directory, command) = provider_script(&body);
+            let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"reply-loss", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+            let task = TaskCommand::Cancel {
+                agent: "a".into(),
+                runtime_id: "r".into(),
+                request_id: "q".into(),
+                timeout_seconds: 5.0,
+            };
+            let result = request_check_provider_process::<crate::task_command::TaskCommandResponse>(
+                command,
+                ProviderOperation::RuntimeCommand {
+                    environment: &environment,
+                    command: &task,
+                    timeout_seconds: Some(5),
+                    response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                    deadline_millis: None,
+                },
+                5.0,
+            );
+            let dispatched = directory.join("received").exists();
+            fs::remove_dir_all(directory).unwrap();
+            assert!(dispatched, "provider did not read the {reply} request");
+            let crate::task_command::TaskCommandResponse::Rejected { error } =
+                result.expect("lost reply is a report")
+            else {
+                panic!("expected uncertain report")
+            };
+            assert_eq!(error.code, "control_unconfirmed");
+            assert_eq!(error.effects, "unknown");
+            assert!(!format!("{error:?}").contains("PRIVATE"));
+        }
+    }
+
+    #[test]
+    fn cancel_rabbit_control_failure_before_dispatch_stays_an_error() {
+        let (directory, command) = provider_script("import sys\nsys.stdin.readline()");
+        let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"pre-dispatch", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+        let task = TaskCommand::Cancel {
+            agent: "a".into(),
+            runtime_id: "r".into(),
+            request_id: "x".repeat(MAX_PROVIDER_REQUEST_BYTES + 1),
+            timeout_seconds: 1.0,
+        };
+        let result = request_check_provider_process::<crate::task_command::TaskCommandResponse>(
+            command,
+            ProviderOperation::RuntimeCommand {
+                environment: &environment,
+                command: &task,
+                timeout_seconds: Some(1),
+                response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                    deadline_millis: None,
+            },
+            1.0,
+        );
+        fs::remove_dir_all(directory).unwrap();
+        assert!(
+            matches!(result, Err(FabricError::EnvironmentProviderOperation {code,..}) if code == "request_too_large")
+        );
+    }
+
+    #[test]
     fn cancel_provider_inherits_original_control_expiry() {
         let (directory, command) = provider_script(
             r#"
