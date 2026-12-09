@@ -225,16 +225,27 @@ def test_explicit_relay_keeps_its_atof_default(tmp_path: Path):
     assert agent._build_config().relay.observability.atof.enabled is True
 
 
-def test_required_trajectory_rejects_disabled_telemetry(tmp_path: Path):
+@pytest.mark.parametrize("export", [None, {"atof": {"enabled": False}}])
+def test_required_trajectory_rejects_disabled_telemetry(tmp_path: Path, export):
+    from harbor.agents.factory import AgentFactory
+    from harbor.models.trial.config import AgentConfig
     from nemo_fabric.integrations.harbor import FabricAgent
 
-    with pytest.raises(FabricConfigError) as raised:
-        FabricAgent(
-            logs_dir=tmp_path,
-            fabric_adapter_id="nvidia.fabric.codex",
-            fabric_telemetry="none",
-            fabric_trajectory={"required": True},
+    kwargs = {
+        "fabric_adapter_id": "nvidia.fabric.codex",
+        "fabric_telemetry": "none",
+        "fabric_trajectory": {"required": True},
+        "fabric_relay_export": export,
+    }
+    # Option validation leaves the conflict to the coded construction error.
+    AgentFactory.run_preflight(
+        AgentConfig(
+            import_path="nemo_fabric.integrations.harbor:FabricAgent",
+            kwargs={key: value for key, value in kwargs.items() if value is not None},
         )
+    )
+    with pytest.raises(FabricConfigError) as raised:
+        FabricAgent(logs_dir=tmp_path, **kwargs)
     assert raised.value.code == "trajectory_source_disabled"
 
 

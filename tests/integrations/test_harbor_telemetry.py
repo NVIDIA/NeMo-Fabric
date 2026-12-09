@@ -467,6 +467,35 @@ def test_unhashable_atif_fields_are_invalid_trajectories(tmp_path: Path, mutatio
     assert not (logs / "trajectory.json").exists()
 
 
+def test_invalid_atof_path_does_not_block_a_valid_trajectory(tmp_path: Path):
+    logs = tmp_path / "agent"
+    logs.mkdir()
+    atif = logs / "relay" / "trajectory-run.atif.json"
+    atif.parent.mkdir()
+    atif.write_text(
+        json.dumps(
+            {
+                "schema_version": "ATIF-v1.7",
+                "session_id": "runtime-1",
+                "agent": {"name": "fabric", "version": "0.1.0"},
+                "steps": [{"step_id": 1, "source": "agent", "message": "done"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = make_result(
+        artifact("atof", "atof", Path("/etc/events.atof.jsonl")),
+        task_artifact("atif", "atif", atif, logs),
+    )
+
+    summary = publish_telemetry_evidence(result, logs)
+
+    assert summary["status"] == "failed"
+    assert "escapes /logs/agent" in summary["atof"]["error"]
+    assert summary["trajectory"]["status"] == "valid"
+    assert (logs / "trajectory.json").read_bytes() == atif.read_bytes()
+
+
 def test_publish_telemetry_rejects_ambiguous_atif(tmp_path: Path):
     logs = tmp_path / "agent"
     logs.mkdir()

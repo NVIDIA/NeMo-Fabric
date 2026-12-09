@@ -119,6 +119,9 @@ agent error, so there the error and verdict are recorded but scoring is not
 prevented. The
 completed invocation's accounting is kept, invocation failures take
 precedence, and the verdict is recorded as `metadata.fabric.trajectory_evidence`.
+The recorded SHA-256 covers the task-side `trajectory.json` before Harbor's
+final credential scrub. Harbor may change the archived file's bytes when it
+scrubs, so compare the digest with the task-side file rather than the archive.
 
 ### Trajectory Retention
 

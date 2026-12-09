@@ -394,8 +394,11 @@ else:
             if (
                 self.fabric_relay_export is not None
                 and self.fabric_telemetry != "relay"
-                # A required trajectory selects Relay when telemetry is unset.
-                and not (self.fabric_telemetry is None and trajectory_required)
+                # A required trajectory selects Relay when telemetry is unset, and
+                # disabled telemetry is reported as trajectory_source_disabled.
+                and not (
+                    trajectory_required and self.fabric_telemetry in (None, "none")
+                )
             ):
                 raise ValueError(
                     "fabric_relay_export requires fabric_telemetry='relay'"

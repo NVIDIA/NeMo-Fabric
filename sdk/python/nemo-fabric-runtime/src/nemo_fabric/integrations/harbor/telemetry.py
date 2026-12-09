@@ -123,10 +123,8 @@ def validate_telemetry(
     """Validate telemetry artifacts and promote exactly one valid ATIF trajectory."""
 
     artifacts = tuple(result.artifacts.artifacts)
-    atof_paths = [
-        _resolve_artifact_path(Path(artifact.path), logs_dir)
-        for artifact in artifacts
-        if artifact.kind == "atof"
+    atof_artifacts = [
+        Path(artifact.path) for artifact in artifacts if artifact.kind == "atof"
     ]
     atif_paths = [
         _resolve_artifact_path(Path(artifact.path), logs_dir)
@@ -144,6 +142,7 @@ def validate_telemetry(
     # it does not block validating and promoting the trajectory.
     atof_error = None
     try:
+        atof_paths = [_resolve_artifact_path(path, logs_dir) for path in atof_artifacts]
         summary["atof"] = _validate_atof(atof_paths)
     except (
         OSError,
@@ -154,14 +153,14 @@ def validate_telemetry(
     ) as error:
         atof_error = str(error)
         summary["atof"] = {
-            "files": [str(path) for path in atof_paths],
+            "files": [str(path) for path in atof_artifacts],
             "records": None,
             "kinds": None,
             "error": atof_error,
         }
     summary["atif"] = _validate_atif(atif_paths, logs_dir, retention)
     summary["status"] = (
-        "not_emitted" if not atof_paths and not atif_paths else "succeeded"
+        "not_emitted" if not atof_artifacts and not atif_paths else "succeeded"
     )
     if atof_error is not None:
         summary["status"] = "failed"
