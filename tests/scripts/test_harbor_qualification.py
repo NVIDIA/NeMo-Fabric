@@ -707,6 +707,30 @@ def test_task_failure_and_usage_limit_do_not_mask_transport_failure(
 
 
 @pytest.mark.usefixtures("requires_harbor")
+def test_required_trajectory_verdict_survives_missing_canonical_file(
+    qualification_job,
+):
+    job, row, identity, _, selection = qualification_job
+    row.update(telemetry=None, trajectory={"required": True})
+    trial = qualify.load(job / "trial/result.json")
+    evidence = {
+        "status": "ambiguous",
+        "code": "trajectory_ambiguous",
+        "reason": "expected at most one ATIF artifact, found 2",
+        "required": True,
+    }
+    trial["agent_result"]["metadata"]["fabric"]["trajectory_evidence"] = evidence
+    qualify.save(job / "trial/result.json", trial)
+    summary = qualify.inspect_results(job, row, identity, selection)
+    assert summary["trajectory_evidence"] == evidence
+    assert summary["checks"]["trajectory_required"] is False
+    assert {f["category"] for f in summary["failures"]} == {
+        "telemetry_export",
+        "transport_runner",
+    }
+
+
+@pytest.mark.usefixtures("requires_harbor")
 def test_admission_compares_normalized_descriptor_not_raw_catalog_hash(
     qualification_job,
 ):
@@ -1142,6 +1166,69 @@ def test_model_settings_and_bound_match_command_selection_and_report(
     assert selected["max_turns"] == 100
 
 
+@pytest.mark.usefixtures("clean_qualification_checkout")
+def test_required_trajectory_row_selects_relay_in_command_and_report(
+    qualification_plan, tmp_path
+):
+    qualification_plan["bridge"] = "sdk"
+    row = next(
+        r
+        for r in qualification_plan["adapters"]
+        if r["adapter_id"] == "nvidia.fabric.codex"
+    )
+    row.update(telemetry=None, trajectory={"required": True})
+    qualify.validate_plan(qualification_plan)
+    command = qualify.harbor_command(
+        qualification_plan, row, "python", tmp_path, tmp_path, "trial"
+    )
+    assert 'fabric_trajectory={"required": true}' in command
+    assert not any(arg.startswith("fabric_telemetry=") for arg in command)
+    payload = qualify.selection_payload(qualification_plan, row)
+    assert payload["config"]["relay"]["observability"]["atif"]["enabled"] is True
+    assert payload["config"]["relay"]["observability"]["atof"]["enabled"] is False
+    assert (
+        qualify.run(
+            qualification_plan,
+            {"plan": qualification_plan},
+            tmp_path / "out",
+            [row["adapter_id"]],
+        )
+        == 1
+    )
+    report = qualify.load(tmp_path / "out/report.json")
+    selected = next(
+        r["selected"]
+        for r in report["adapters"]
+        if r["adapter_id"] == row["adapter_id"]
+    )
+    assert selected["trajectory"] == {"required": True}
+
+
+@pytest.mark.usefixtures("clean_qualification_checkout")
+@pytest.mark.parametrize(
+    ("bridge", "telemetry", "trajectory"),
+    [
+        ("native", "none", {"required": True}),
+        ("sdk", "none", {"required": "yes"}),
+        ("sdk", "none", {"required": True, "retention": "canonical"}),
+        ("sdk", None, None),
+        ("sdk", None, {"required": False}),
+    ],
+)
+def test_invalid_trajectory_rows_are_rejected(
+    qualification_plan, bridge, telemetry, trajectory
+):
+    qualification_plan["bridge"] = bridge
+    row = next(
+        r
+        for r in qualification_plan["adapters"]
+        if r["adapter_id"] == "nvidia.fabric.codex"
+    )
+    row.update(telemetry=telemetry, trajectory=trajectory)
+    with pytest.raises(ValueError, match="trajectory|telemetry"):
+        qualify.validate_plan(qualification_plan)
+
+
 def pi_model_config(row: dict) -> dict:
     return {
         "provider": "openai",
@@ -1496,3 +1583,78 @@ def test_trial_finalizes_cleanup_scrubbing_and_report(
         assert any(f["category"] == "cancelled" for f in result["failures"])
     artifact = next(output.glob("*/artifact.txt"))
     assert "private-test-credential" not in artifact.read_text()
+
+
+def _row(plan: dict, adapter_id: str) -> dict:
+    return next(r for r in plan["adapters"] if r["adapter_id"] == adapter_id)
+
+
+@pytest.mark.parametrize(
+    ("telemetry", "configured", "expected"),
+    [
+        ("relay", None, qualify.PI_RELAY_EXTENSION),
+        ("relay", "/opt/custom/pi-extension", "/opt/custom/pi-extension"),
+        ("none", None, None),
+    ],
+)
+def test_pi_relay_rows_receive_the_installed_extension_path(
+    qualification_plan, tmp_path, telemetry, configured, expected
+):
+    qualification_plan["bridge"] = "sdk"
+    row = _row(qualification_plan, "nvidia.fabric.pi")
+    row["telemetry"] = telemetry
+    if configured is not None:
+        row["harness_settings"]["relay_extension_path"] = configured
+    command = qualify.harbor_command(
+        qualification_plan, row, "python", tmp_path, tmp_path, "trial"
+    )
+    sent = json.loads(
+        next(
+            arg.split("=", 1)[1]
+            for arg in command
+            if arg.startswith("fabric_harness_settings=")
+        )
+    )
+    assert sent.get("relay_extension_path") == expected
+    payload = qualify.selection_payload(qualification_plan, row)
+    assert (
+        payload["config"]["harness"].get("settings", {}).get("relay_extension_path")
+        == expected
+    )
+    dockerfile = adapter_dockerfile(qualification_plan, row, "base:exact")
+    assert (f"test -d {qualify.PI_RELAY_EXTENSION}" in dockerfile) is (
+        telemetry == "relay"
+    )
+
+
+@pytest.mark.parametrize(
+    ("adapter_id", "telemetry", "trajectory", "expected"),
+    [
+        ("nvidia.fabric.codex", None, {"required": True}, "relay"),
+        ("nvidia.fabric.openclaw", None, {"required": True}, "none"),
+        ("nvidia.fabric.codex", "none", None, "none"),
+        ("nvidia.fabric.openclaw", "relay", None, "relay"),
+    ],
+)
+def test_effective_telemetry_follows_bridge_selection(
+    qualification_plan, adapter_id, telemetry, trajectory, expected
+):
+    row = _row(qualification_plan, adapter_id)
+    row.update(telemetry=telemetry, trajectory=trajectory)
+    assert qualify.effective_telemetry(row) == expected
+
+
+@pytest.mark.parametrize("relay", [False, True])
+def test_relay_rows_install_adapter_relay_dependencies(qualification_plan, relay):
+    deepagents = _row(qualification_plan, "nvidia.fabric.langchain.deepagents")
+    pi = _row(qualification_plan, "nvidia.fabric.pi")
+    for row in (deepagents, pi):
+        row["telemetry"] = "relay" if relay else "none"
+    deepagents_file = adapter_dockerfile(qualification_plan, deepagents, "base:exact")
+    pi_file = adapter_dockerfile(qualification_plan, pi, "base:exact")
+    assert ("nemo-fabric-adapters-deepagents[full]" in deepagents_file) is relay
+    assert ("nemo-fabric-adapters-deepagents[harness]" in deepagents_file) is not relay
+    assert ('"nemo-relay-cli-bin==0.11.3"' in pi_file) is relay
+    assert (
+        "--branch 0.11.3 https://github.com/NVIDIA/NeMo-Relay.git" in pi_file
+    ) is relay
