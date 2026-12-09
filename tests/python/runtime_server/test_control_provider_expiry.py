@@ -63,6 +63,7 @@ def test_provider_expiry_becomes_guest_monotonic_deadline(monkeypatch):
     assert before + 1.4 < request["deadline_monotonic"] <= time.monotonic() + 1.5
 
 
+@pytest.mark.skipif(transport.fcntl is None, reason="Unix socket transport")
 async def test_transport_preserves_provider_expiry_before_connect(
     monkeypatch, socket_path
 ):
