@@ -644,23 +644,33 @@ def _license_path_depth(path: str) -> int:
     return normalized.count("/") if normalized else 0
 
 
-def _choose_declared_license(candidates: list[tuple[int, str, str, str]]) -> tuple[str, str] | None:
-    """Choose one canonical declared License-File match.
+def _choose_declared_license(candidates: list[tuple[int, str, str, str]]) -> list[tuple[str, str]]:
+    """Choose the canonical declared License-File match and the files it names.
 
     Candidates are ``(declared_index, relative_path, display_path, text)``.
     Only ``LICENSE``-style basenames participate so metadata does not pull in
-    vendored subtree notices when a package-level license exists.
+    vendored subtree notices when a package-level license exists. A dual-licensed
+    package's ``LICENSE`` can defer to sibling files (``LICENSE.APACHE``,
+    ``LICENSE.BSD``); declared siblings that the chosen text names are included.
     """
     license_named = [
         candidate for candidate in candidates if "license" in Path(candidate[1].replace("\\", "/")).name.lower()
     ]
     if not license_named:
-        return None
-    _, _, display_path, text = min(
+        return []
+    chosen = min(
         license_named,
         key=lambda candidate: (_license_path_depth(candidate[1]), candidate[0], candidate[1].lower()),
     )
-    return display_path, text
+    chosen_parent = Path(chosen[1].replace("\\", "/")).parent
+    referenced = [
+        candidate
+        for candidate in sorted(license_named, key=lambda candidate: candidate[0])
+        if candidate is not chosen
+        and Path(candidate[1].replace("\\", "/")).parent == chosen_parent
+        and re.search(rf"(?<![\w.]){re.escape(Path(candidate[1]).name)}(?![\w])", chosen[3])
+    ]
+    return [(display_path, text) for _, _, display_path, text in (chosen, *referenced)]
 
 
 def _choose_heuristic_license(candidates: list[tuple[str, str, str]]) -> tuple[str, str] | None:
@@ -695,8 +705,7 @@ def _declared_wheel_license_texts(
                     (declared_index, rel, _pypi_license_path_display(candidate), text),
                 )
                 break
-    selected_declared = _choose_declared_license(declared_candidates)
-    return [selected_declared] if selected_declared else []
+    return _choose_declared_license(declared_candidates)
 
 
 def _heuristic_wheel_license_texts(zf: zipfile.ZipFile, dist_info_dir: str) -> list[tuple[str, str]]:
@@ -747,8 +756,7 @@ def _declared_sdist_license_texts(
             declared_candidates.append(
                 (declared_index, rel, _relative_archive_path_display(candidate), text),
             )
-    selected_declared = _choose_declared_license(declared_candidates)
-    return [selected_declared] if selected_declared else []
+    return _choose_declared_license(declared_candidates)
 
 
 def _heuristic_sdist_license_texts(tf: tarfile.TarFile, root_dir: str) -> list[tuple[str, str]]:
