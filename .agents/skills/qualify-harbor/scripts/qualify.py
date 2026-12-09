@@ -721,6 +721,21 @@ def make_plan(args: argparse.Namespace) -> dict:
     }
 
 
+PI_RELAY_VERSION = "0.11.3"
+PI_RELAY_EXTENSION = "/opt/nemo-relay/crates/cli/assets/pi-extension"
+
+
+def harness_settings(row: dict) -> dict:
+    """Row settings plus the Relay extension path Pi needs when Relay is active.
+
+    An explicitly configured path is kept.
+    """
+    settings = dict(row["harness_settings"])
+    if row["adapter_id"] == "nvidia.fabric.pi" and effective_telemetry(row) == "relay":
+        settings.setdefault("relay_extension_path", PI_RELAY_EXTENSION)
+    return settings
+
+
 def trajectory_required(row: dict) -> bool:
     return bool((row.get("trajectory") or {}).get("required"))
 
@@ -767,7 +782,7 @@ def harbor_command(
         "fabric_adapter_id": row["adapter_id"],
         "fabric_workspace": "/app",
         "fabric_config_base_dir": "/app",
-        "fabric_harness_settings": row["harness_settings"],
+        "fabric_harness_settings": harness_settings(row),
         "fabric_runtime_timeout_seconds": plan["runtime_timeout_seconds"],
         "fabric_timeout_sec": plan["runtime_timeout_seconds"] + 60,
     }
@@ -950,7 +965,7 @@ def selection_payload(plan: dict, row: dict) -> dict:
     config = build_harbor_config(
         adapter_id=row["adapter_id"],
         workspace="/app",
-        harness_settings=row["harness_settings"],
+        harness_settings=harness_settings(row),
         model_name=row["model"],
         # validate_plan treats empty values as absent; forward them the same way so
         # a complete model_config without these fields does not see a conflict.

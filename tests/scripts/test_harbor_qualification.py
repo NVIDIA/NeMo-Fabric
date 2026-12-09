@@ -1589,6 +1589,44 @@ def _row(plan: dict, adapter_id: str) -> dict:
 
 
 @pytest.mark.parametrize(
+    ("telemetry", "configured", "expected"),
+    [
+        ("relay", None, qualify.PI_RELAY_EXTENSION),
+        ("relay", "/opt/custom/pi-extension", "/opt/custom/pi-extension"),
+        ("none", None, None),
+    ],
+)
+def test_pi_relay_rows_receive_the_installed_extension_path(
+    qualification_plan, tmp_path, telemetry, configured, expected
+):
+    qualification_plan["bridge"] = "sdk"
+    row = _row(qualification_plan, "nvidia.fabric.pi")
+    row["telemetry"] = telemetry
+    if configured is not None:
+        row["harness_settings"]["relay_extension_path"] = configured
+    command = qualify.harbor_command(
+        qualification_plan, row, "python", tmp_path, tmp_path, "trial"
+    )
+    sent = json.loads(
+        next(
+            arg.split("=", 1)[1]
+            for arg in command
+            if arg.startswith("fabric_harness_settings=")
+        )
+    )
+    assert sent.get("relay_extension_path") == expected
+    payload = qualify.selection_payload(qualification_plan, row)
+    assert (
+        payload["config"]["harness"].get("settings", {}).get("relay_extension_path")
+        == expected
+    )
+    dockerfile = adapter_dockerfile(qualification_plan, row, "base:exact")
+    assert (f"test -d {qualify.PI_RELAY_EXTENSION}" in dockerfile) is (
+        telemetry == "relay"
+    )
+
+
+@pytest.mark.parametrize(
     ("adapter_id", "telemetry", "trajectory", "expected"),
     [
         ("nvidia.fabric.codex", None, {"required": True}, "relay"),

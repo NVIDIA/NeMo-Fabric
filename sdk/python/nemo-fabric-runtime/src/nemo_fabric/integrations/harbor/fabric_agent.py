@@ -814,10 +814,13 @@ else:
                 )
             ensure_success("NeMo Fabric run failed", result)
             if self._trajectory_required:
-                await self._require_trajectory(environment, spec.logs_dir)
+                await self._require_trajectory(environment, spec.logs_dir, normalized)
 
         async def _require_trajectory(
-            self, environment: BaseEnvironment, task_logs_dir: PurePosixPath
+            self,
+            environment: BaseEnvironment,
+            task_logs_dir: PurePosixPath,
+            result: RunResult,
         ) -> None:
             """Fetch the task-side verdict and raise unless the trajectory is valid."""
 
@@ -847,7 +850,7 @@ else:
                         trajectory_path = local / "trajectory.json"
                     except Exception:
                         trajectory_path = None
-                evidence = trajectory_evidence(summary, trajectory_path)
+                evidence = trajectory_evidence(summary, trajectory_path, result=result)
             evidence["required"] = True
             self._trajectory_evidence = evidence
             if evidence["code"] is not None:
@@ -1437,9 +1440,17 @@ def select_trajectory_source(
 
 
 def trajectory_evidence(
-    summary: Mapping[str, Any] | None, trajectory_path: Path | None
+    summary: Mapping[str, Any] | None,
+    trajectory_path: Path | None,
+    *,
+    result: RunResult | None = None,
 ) -> dict[str, Any]:
-    """Combine the task-side verdict with Harbor's own validation of the canonical file."""
+    """Combine the task-side verdict with Harbor's own validation of the canonical file.
+
+    With ``result``, the verdict counts only when the summary names the same
+    runtime, invocation and request, so evidence left by an earlier invocation
+    is never accepted for this one.
+    """
 
     block = summary.get("trajectory") if isinstance(summary, Mapping) else None
     if not isinstance(block, Mapping) or block.get("status") not in {
@@ -1450,6 +1461,15 @@ def trajectory_evidence(
             "status": "missing",
             "code": TRAJECTORY_CODES["missing"],
             "reason": "the task-side runner did not report a trajectory verdict",
+        }
+    if result is not None and any(
+        summary.get(key) != getattr(result, key)
+        for key in ("runtime_id", "invocation_id", "request_id")
+    ):
+        return {
+            "status": "missing",
+            "code": TRAJECTORY_CODES["missing"],
+            "reason": "the telemetry summary belongs to a different invocation",
         }
     evidence = dict(block)
     if evidence["status"] != "valid":
