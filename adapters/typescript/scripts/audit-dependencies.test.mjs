@@ -370,7 +370,13 @@ test("tar: allows the enumerated advisories and exact development parent paths b
   assert.equal(checkAudit(audit, lock, "adapters", tarDeadline - 1).high, 4);
 });
 
-for (const id of ["GHSA-xm6h-2993-3ch9", "GHSA-9hmx-4f52-v64x"]) {
+for (const id of [
+  "GHSA-xm6h-2993-3ch9",
+  "GHSA-9hmx-4f52-v64x",
+  "GHSA-9239-v992-p74f",
+  "GHSA-5qxq-cgm8-6j7r",
+  "GHSA-343g-5v7x-x325",
+]) {
   test(`tar: allows reviewed ${id} only with the approved range and severity`, () => {
     const { audit, lock } = tarFixture();
     const cause = {
@@ -386,6 +392,8 @@ for (const id of ["GHSA-xm6h-2993-3ch9", "GHSA-9hmx-4f52-v64x"]) {
     cause.range = "*";
     assert.throws(() => checkAudit(audit, lock, "adapters", tarNow));
     cause.range = "<8.0.0";
+    cause.severity = "moderate";
+    assert.throws(() => checkAudit(audit, lock, "adapters", tarNow));
     cause.severity = "critical";
     assert.throws(() => checkAudit(audit, lock, "adapters", tarNow));
   });
