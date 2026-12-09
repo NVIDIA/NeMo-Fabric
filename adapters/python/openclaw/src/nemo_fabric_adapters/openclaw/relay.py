@@ -35,6 +35,7 @@ SETTING = "relay_plugin_path"
 FIELD = f"harness.settings.{SETTING}"
 EMITTER = "openclaw/nemo-relay"
 STATUS_METHOD = "nemoRelay.status"
+MANIFEST = "openclaw.plugin.json"
 # Stable plugin releases on the Relay line NeMo Fabric supports (nemo-relay <0.12).
 SUPPORTED_VERSION = re.compile(r"0\.11\.(0|[1-9]\d*)")
 SUPPORTED_VERSIONS = "0.11.x"
@@ -213,15 +214,36 @@ def check_effective_plugins(section: Mapping[str, Any], plugin: RelayPlugin) -> 
     load = section.get("load")
     paths = load.get("paths") if isinstance(load, dict) else None
     for path in paths if isinstance(paths, list) else []:
-        if not isinstance(path, str) or Path(path) == plugin.path:
+        if not isinstance(path, str):
             continue
-        if _read_json(Path(path) / "openclaw.plugin.json").get("id") == PLUGIN_ID:
-            raise lifecycle.LifecycleError(
-                "openclaw_relay_plugin_conflict",
-                f"OpenClaw plugin path {path} is another copy of the {PLUGIN_ID} "
-                f"plugin; with Relay on, NeMo Fabric loads only {FIELD}",
-                metadata={"field": FIELD, "path": path},
-            )
+        for root in _plugin_roots(Path(path)):
+            if root == plugin.path.resolve():
+                continue
+            if _read_json(root / MANIFEST).get("id") == PLUGIN_ID:
+                raise lifecycle.LifecycleError(
+                    "openclaw_relay_plugin_conflict",
+                    f"OpenClaw plugin path {path} holds another copy of the "
+                    f"{PLUGIN_ID} plugin at {root}; with Relay on, NeMo Fabric "
+                    f"loads only {FIELD}",
+                    metadata={"field": FIELD, "path": str(root)},
+                )
+
+
+def _plugin_roots(path: Path) -> list[Path]:
+    """Return the plugin folders OpenClaw discovers from one load path.
+
+    A folder with a plugin manifest is a plugin; otherwise OpenClaw scans its
+    child folders, one level deep.
+    """
+    try:
+        resolved = path.resolve()
+        if (resolved / MANIFEST).is_file():
+            return [resolved]
+        if not resolved.is_dir():
+            return []
+        return [child.resolve() for child in resolved.iterdir() if child.is_dir()]
+    except OSError:
+        return []
 
 
 async def verify(call: Any, *, timeout: float) -> None:

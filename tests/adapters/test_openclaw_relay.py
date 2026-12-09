@@ -384,6 +384,30 @@ def test_relay_rejects_another_copy_of_the_plugin(mock_openclaw, plugin_dir, tmp
     assert caught.value.metadata["path"] == str(other)
 
 
+def test_relay_rejects_another_copy_under_a_plugin_folder(
+    mock_openclaw, plugin_dir, tmp_path
+):
+    # OpenClaw scans the child folders of a load path that isn't a plugin.
+    other = _plugin(tmp_path / "plugins/other", "0.11.1")
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+    section["load"]["paths"].insert(0, str(tmp_path / "plugins"))
+
+    with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+        relay.check_effective_plugins(section, plugin)
+
+    assert caught.value.code == "openclaw_relay_plugin_conflict"
+    assert caught.value.metadata["path"] == str(other.resolve())
+
+
+def test_relay_accepts_a_plugin_folder_holding_only_its_own_copy(
+    mock_openclaw, plugin_dir, tmp_path
+):
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+    section["load"]["paths"].insert(0, str(plugin_dir.parent))
+
+    relay.check_effective_plugins(section, plugin)
+
+
 @posix_only
 async def test_relay_start_rejects_another_plugin_copy_before_launch(
     mock_openclaw, plugin_dir, tmp_path
