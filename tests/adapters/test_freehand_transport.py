@@ -15,7 +15,11 @@ from urllib.request import Request, build_opener
 import pytest
 from jsonschema import Draft202012Validator
 from nemo_fabric_adapters.common.lifecycle import LifecycleError
-from nemo_fabric_adapters.freehand.transport import endpoint, protect_opener
+from nemo_fabric_adapters.freehand.transport import (
+    endpoint,
+    protect_opener,
+    resolve_endpoint,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -245,3 +249,19 @@ def test_anthropic_sdk_credentials_stay_on_origin(redirect_servers, path, blocke
             assert received == [(origin, "fixture")]
     finally:
         client.close()
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("${FREEHAND_TEST_ENDPOINT}", "https://example.test/v1"),
+        ("https://example.test/v1/$USER", "https://example.test/v1/$USER"),
+        ("https://example.test/v1/${USER}", "https://example.test/v1/${USER}"),
+        ("${FREEHAND_TEST_MISSING_ENDPOINT}", "${FREEHAND_TEST_MISSING_ENDPOINT}"),
+    ],
+)
+def test_endpoint_expansion_preserves_literal_url_paths(monkeypatch, value, expected):
+    monkeypatch.setenv("USER", "alice")
+    monkeypatch.setenv("FREEHAND_TEST_ENDPOINT", "https://example.test/v1")
+    monkeypatch.delenv("FREEHAND_TEST_MISSING_ENDPOINT", raising=False)
+    assert resolve_endpoint(value) == expected
