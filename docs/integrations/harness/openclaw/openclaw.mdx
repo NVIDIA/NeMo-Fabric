@@ -337,7 +337,7 @@ Each managed runtime invocation reports these fields in `output`. A runtime conn
 | `relay_runtime.plugin_config_path` | A TOML copy of the plugin's Relay configuration. Harbor reads it to find the trajectory after stop. |
 | `relay_artifacts` | Files already written, such as ATOF and OpenTelemetry file sinks. |
 
-Exporters send OpenTelemetry and OpenInference spans while the Gateway runs, but the plugin writes the ATIF trajectory only when the Gateway stops. So ATIF is not in `relay_artifacts` or in NeMo Fabric's artifact manifest. After stop, read it from `./artifacts/relay/<runtime_id>/` with the configuration above; `atif.filename_template` names the file. A long session that OpenClaw compacts can produce more than one trajectory. If a managed runtime served SDK invocations and its Gateway left no new trajectory, such as after a forced stop, stop logs a warning.
+Exporters send OpenTelemetry and OpenInference spans while the Gateway runs. The plugin writes the ATIF trajectory only when OpenClaw ends a session or the Gateway stops, and a runtime's warm turns share one session, so expect it at stop. ATIF is not in `relay_artifacts` or in NeMo Fabric's artifact manifest. After stop, read it from `./artifacts/relay/<runtime_id>/` with the configuration above; `atif.filename_template` names the file. A long session that OpenClaw compacts can produce more than one trajectory. If a managed runtime served SDK invocations and its Gateway left no new trajectory, such as after a forced stop, stop logs a warning.
 
 The plugin's own limits apply:
 
