@@ -1935,15 +1935,26 @@ class OpenClawRuntime:
             # The agent's plugin commands write through the include.
             state_config = openclaw_plugins.state_folder(state_dir)
             plugin_section = openclaw_plugins.prepare(
-                state_config, generated.pop("plugins", {}), openclaw_version=version
+                state_config,
+                generated.pop("plugins", {}),
+                openclaw_version=version,
+                # Checked before plugins.json is written, so a conflict
+                # leaves the retained settings as they were.
+                check=(
+                    lambda merged, record: openclaw_relay.check_effective_plugins(
+                        merged, relay_plugin, record
+                    )
+                )
+                if relay_plugin is not None
+                else None,
             )
             generated["plugins"] = dict(openclaw_plugins.INCLUDE)
             config_path = state_config / openclaw_plugins.CONFIG_FILE
             self._state_config_path = config_path
         else:
             config_path = Path(temp_dir.name) / "openclaw.json"
-        if relay_plugin is not None:
-            openclaw_relay.check_effective_plugins(plugin_section, relay_plugin)
+            if relay_plugin is not None:
+                openclaw_relay.check_effective_plugins(plugin_section, relay_plugin)
 
         def write_config() -> None:
             text = json.dumps(generated, indent=2) + "\n"

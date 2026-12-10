@@ -396,6 +396,70 @@ def test_relay_rejects_a_retained_native_relay_entry(
     assert caught.value.metadata["field"] == "harness.settings.relay_plugin_path"
 
 
+def _retained_plugins(tmp_path: Path, section: dict[str, Any] | None) -> Path:
+    (tmp_path / "state").mkdir()
+    folder = openclaw_plugins.state_folder(tmp_path / "state")
+    folder.mkdir(parents=True, exist_ok=True)
+    if section is not None:
+        (folder / openclaw_plugins.PLUGINS_FILE).write_text(json.dumps(section))
+    return folder
+
+
+def _prepare_with_check(folder: Path, section: dict, plugin: relay.RelayPlugin):
+    return openclaw_plugins.prepare(
+        folder,
+        section,
+        check=lambda merged, record: relay.check_effective_plugins(
+            merged, plugin, record
+        ),
+    )
+
+
+def test_relay_keeps_a_retained_conversation_access_refusal(
+    mock_openclaw, plugin_dir, tmp_path
+):
+    # The agent's own policy refused the plugin conversation access.
+    retained = {
+        "allow": ["nemo-relay"],
+        "entries": {"nemo-relay": {"hooks": {"allowConversationAccess": False}}},
+    }
+    folder = _retained_plugins(tmp_path, retained)
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+
+    with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+        _prepare_with_check(folder, section, plugin)
+
+    assert caught.value.code == "openclaw_relay_plugin_conflict"
+    assert caught.value.metadata == {
+        "field": "harness.settings.relay_plugin_path",
+        "setting": "entries.nemo-relay.hooks.allowConversationAccess",
+    }
+    # Nothing was written, so the refusal stays in the retained settings.
+    assert json.loads((folder / openclaw_plugins.PLUGINS_FILE).read_text()) == retained
+    assert not (folder / openclaw_plugins.OWNED_FILE).exists()
+
+
+@pytest.mark.parametrize(
+    "retained",
+    [
+        None,
+        # The agent's own grant matches the generated entry.
+        {"entries": {"nemo-relay": {"hooks": {"allowConversationAccess": True}}}},
+    ],
+)
+def test_relay_accepts_retained_values_it_would_not_replace(
+    mock_openclaw, plugin_dir, tmp_path, retained
+):
+    folder = _retained_plugins(tmp_path, retained)
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+
+    _prepare_with_check(folder, section, plugin)
+    # A later start finds NeMo Fabric's own entry from the first one.
+    merged = _prepare_with_check(folder, section, plugin)
+
+    assert merged["entries"]["nemo-relay"]["hooks"] == {"allowConversationAccess": True}
+
+
 def test_relay_rejects_another_copy_of_the_plugin(mock_openclaw, plugin_dir, tmp_path):
     other = _plugin(tmp_path / "other/nemo-relay-openclaw", "0.11.1")
     section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)

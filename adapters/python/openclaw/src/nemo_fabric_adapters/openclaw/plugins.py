@@ -9,6 +9,7 @@ import copy
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -283,9 +284,17 @@ def _prompt_permission(section: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def prepare(
-    folder: Path, fabric: dict[str, Any], *, openclaw_version: str = "2026.9.34"
+    folder: Path,
+    fabric: dict[str, Any],
+    *,
+    openclaw_version: str = "2026.9.34",
+    check: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Merge NeMo Fabric's plugin settings into ``plugins.json`` and return them."""
+    """Merge NeMo Fabric's plugin settings into ``plugins.json`` and return them.
+
+    ``check`` receives the merged section and the new ownership record before
+    anything is written, so a rejected start leaves the retained files alone.
+    """
     policy_path = folder / PLUGINS_FILE
     owned_path = folder / OWNED_FILE
     agent = _read_object(policy_path, kind="plugin settings")
@@ -326,6 +335,8 @@ def prepare(
     merged, record = merge_plugins(agent, fabric, owned)
     if openclaw_version == "2026.11.13":
         merged = _prompt_permission(merged, "allowPromptModification")
+    if check is not None:
+        check(merged, record)
     text = json.dumps(merged, indent=2) + "\n"
     staged = {**owned, "pending": {**record, "sha256": _digest(text)}}
     for path, content in (
