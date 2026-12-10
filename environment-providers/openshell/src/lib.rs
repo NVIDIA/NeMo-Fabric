@@ -307,6 +307,28 @@ async fn runtime_command<F: GatewayFactory>(
     .await
 }
 
+fn control_remaining(duration: Duration, expiry: Option<u128>) -> Result<Duration, ProviderError> {
+    let duration = if let Some(expiry) = expiry {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| ProviderError::contract("probe_timeout", "control deadline expired"))?
+            .as_millis();
+        duration.min(Duration::from_millis(
+            u64::try_from(expiry.saturating_sub(now)).unwrap_or(u64::MAX),
+        ))
+    } else {
+        duration
+    };
+    if duration.is_zero() {
+        Err(ProviderError::contract(
+            "probe_timeout",
+            "health deadline expired",
+        ))
+    } else {
+        Ok(duration)
+    }
+}
+
 async fn runtime_command_with_limit<F: GatewayFactory>(
     environment: EnvironmentHandle,
     command: TaskCommand,
@@ -344,7 +366,7 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
                 })?;
             expiry = expiry.min(inherited);
         }
-        Some(expiry.to_string())
+        Some(expiry)
     } else {
         None
     };
@@ -352,14 +374,7 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
         let duration = health_budget
             .map(|budget| budget.saturating_sub(started.elapsed()).min(maximum))
             .unwrap_or(maximum);
-        if duration.is_zero() {
-            Err(ProviderError::contract(
-                "probe_timeout",
-                "health deadline expired",
-            ))
-        } else {
-            Ok(duration)
-        }
+        control_remaining(duration, control_expiry)
     };
     let (operation, mut arguments, payload) = command.arguments()?;
     let binding = SandboxBinding::from_environment(&environment)?;
@@ -410,7 +425,10 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
         response_limit_bytes.to_string(),
     )]);
     if let Some(expiry) = control_expiry {
-        exec_environment.insert("FABRIC_CONTROL_EXPIRES_AT_UNIX_MS".into(), expiry);
+        exec_environment.insert(
+            "FABRIC_CONTROL_EXPIRES_AT_UNIX_MS".into(),
+            expiry.to_string(),
+        );
     }
     let executed = optional_gateway_call(
         "exec",
@@ -3955,6 +3973,24 @@ mod tests {
                 .any(|call| call.contains(
                     "fabric-agent-ctl invoke --agent echo --runtime-id runtime-task --request -"
                 ))
+        );
+    }
+
+    #[test]
+    fn inherited_control_expiry_caps_every_gateway_phase() {
+        assert_eq!(
+            control_remaining(Duration::from_secs(3), Some(1))
+                .unwrap_err()
+                .code(),
+            "probe_timeout"
+        );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        assert!(
+            control_remaining(Duration::from_secs(3), Some(now + 1000)).unwrap()
+                <= Duration::from_secs(1)
         );
     }
 

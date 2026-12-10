@@ -595,7 +595,9 @@ class HermesRuntime:
                 with self._turn_control_lock:
                     self._control_invocation_id = runtime_context.invocation_id
                     self._steer_observations.clear()
-                    self._steer_observation_invocation_id = runtime_context.invocation_id
+                    self._steer_observation_invocation_id = (
+                        runtime_context.invocation_id
+                    )
                 try:
                     result = _invoke_hermes_turn(
                         agent=self._agent,
@@ -1052,12 +1054,22 @@ class HermesRuntime:
             else time.monotonic() + 3.0
         )
         cleaned = message.strip()
+        selected = None
 
         def observe() -> tuple[bool, bool]:
+            nonlocal selected
             with self._turn_control_lock:
-                observation = self._steer_observations.get(cleaned)
+                if (
+                    self._steer_observation_invocation_id != context.invocation_id
+                    or self._runtime_id != context.runtime_id
+                ):
+                    return False, False
+                if selected is None:
+                    selected = self._steer_observations.get(cleaned)
+                observation = selected
                 if (
                     observation is None
+                    or self._steer_observations.get(cleaned) is not observation
                     or self._agent is None
                     or self._steer_observation_invocation_id != context.invocation_id
                     or self._runtime_id != context.runtime_id
@@ -1073,12 +1085,17 @@ class HermesRuntime:
                 )
                 return applied, active
 
-        while time.monotonic() < deadline:
-            applied, active = await asyncio.to_thread(observe)
-            if applied or not active:
-                return applied
-            await asyncio.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
-        return False
+        try:
+            while time.monotonic() < deadline:
+                applied, active = await asyncio.to_thread(observe)
+                if applied or not active:
+                    return applied
+                await asyncio.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
+            return False
+        finally:
+            if selected is not None:
+                # Observers hold an immutable local copy while reading the snapshot.
+                selected.previous_uids = None
 
     async def check(self, level: str) -> dict[str, Any]:
         """Observe SDK health when enabled, otherwise the native backends."""

@@ -17,7 +17,7 @@ pub struct SteerRequest {
     #[schemars(
         length(min = 1),
         regex(
-            pattern = r"^[^\u0000]*[^\u0000\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\u0000]*$"
+            pattern = r"^[^\u0000]*[^\u0000\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\u0000]*$"
         )
     )]
     pub request_id: String,
@@ -96,11 +96,7 @@ pub fn steer_runtime_with_deadline(
 ) -> Result<SteerReport> {
     let entered_at = SystemTime::now();
     let started = Instant::now();
-    if request
-        .request_id
-        .chars()
-        .all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-        || request.request_id.contains('\0')
+    if !super::valid_request_id(&request.request_id)
         || !request.timeout_seconds.is_finite()
         || !(0.0 < request.timeout_seconds && request.timeout_seconds <= 300.0)
         || runtime.agent_name != plan.agent_name
@@ -158,10 +154,15 @@ pub fn steer_runtime_with_deadline(
             Some(remaining.ceil() as u64),
             crate::config::ResponseLimits::default(),
             deadline_millis,
-        )?;
-        return checked_command_response(response, report);
+        );
+        return checked_provider_response(response, report);
     }
-    if !plan.capabilities.steering {
+    if !plan.capabilities.steering
+        || !plan
+            .adapter_descriptor
+            .as_ref()
+            .is_some_and(|adapter| adapter.descriptor.capabilities.steering)
+    {
         report.outcome = SteerOutcome::Unsupported;
         report.reason_code = Some("unsupported_adapter".into());
         return Ok(report);
@@ -202,7 +203,11 @@ pub fn steer_runtime_with_deadline(
     if let Some(expiry) = deadline_millis {
         payload["deadline_millis"] = json!(expiry);
     }
-    match crate::check::adapter_request(&runtime.runtime_id, &payload, remaining) {
+    match crate::check::adapter_request(
+        &runtime.runtime_id,
+        &payload,
+        Duration::from_secs_f64(remaining),
+    ) {
         Ok(value) => checked_adapter_response(value, report),
         Err(_) => {
             report.outcome = SteerOutcome::Unknown;
@@ -229,7 +234,7 @@ fn checked_adapter_response(value: Value, mut report: SteerReport) -> Result<Ste
     let mut full = serde_json::to_value(&report).map_err(FabricError::SerializeJson)?;
     let Some(fields) = value
         .as_object()
-        .filter(|fields| fields.contains_key("outcome"))
+        .filter(|fields| fields.contains_key("outcome") && fields.contains_key("reason_code"))
     else {
         report.outcome = SteerOutcome::Unknown;
         report.reason_code = Some("control_unconfirmed".into());
@@ -244,6 +249,21 @@ fn checked_adapter_response(value: Value, mut report: SteerReport) -> Result<Ste
         full[key] = value.clone();
     }
     checked_report(full, report)
+}
+
+fn checked_provider_response(
+    response: Result<crate::task_command::TaskCommandResponse>,
+    mut report: SteerReport,
+) -> Result<SteerReport> {
+    match response {
+        Ok(value) => checked_command_response(value, report),
+        Err(FabricError::EnvironmentProviderOperation { code, .. }) if code == "probe_timeout" => {
+            report.outcome = SteerOutcome::Unknown;
+            report.reason_code = Some("control_timeout".into());
+            Ok(report)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn checked_command_response(
@@ -270,7 +290,10 @@ fn checked_command_response(
 }
 
 fn checked_report(value: Value, mut fallback: SteerReport) -> Result<SteerReport> {
-    if let Ok(report) = serde_json::from_value::<SteerReport>(value) {
+    if value.get("invocation_id").is_some()
+        && value.get("reason_code").is_some()
+        && let Ok(report) = serde_json::from_value::<SteerReport>(value)
+    {
         if report.agent_name == fallback.agent_name
             && report.runtime_id == fallback.runtime_id
             && report.request_id == fallback.request_id
@@ -302,6 +325,43 @@ fn valid_reason_code(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_timeout_returns_a_typed_control_report() {
+        let fallback: SteerReport = serde_json::from_value(json!({"agent_name":"a", "runtime_id":"r", "request_id":"q", "invocation_id":null, "outcome":"rejected", "reason_code":"target_inactive"})).unwrap();
+        let report = checked_provider_response(
+            Err(FabricError::EnvironmentProviderOperation {
+                operation: "command".into(),
+                provider: "openshell".into(),
+                code: "probe_timeout".into(),
+                message: "deadline expired".into(),
+            }),
+            fallback,
+        )
+        .unwrap();
+        assert_eq!(report.outcome, SteerOutcome::Unknown);
+        assert_eq!(report.reason_code.as_deref(), Some("control_timeout"));
+    }
+
+    #[test]
+    fn remote_reports_require_explicit_nullable_fields() {
+        let value = json!({"agent_name":"agent", "runtime_id":"runtime", "request_id":"request", "invocation_id":null, "outcome":"rejected", "reason_code":null });
+        let fallback: SteerReport = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            checked_report(value.clone(), fallback.clone())
+                .unwrap()
+                .outcome,
+            SteerOutcome::Rejected
+        );
+        for key in ["reason_code", "invocation_id"] {
+            let mut missing = value.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert_eq!(
+                checked_report(missing, fallback.clone()).unwrap().outcome,
+                SteerOutcome::Unknown
+            );
+        }
+    }
 
     #[test]
     fn steering_deadline_stays_at_api_entry_and_preserves_earlier_expiry() {

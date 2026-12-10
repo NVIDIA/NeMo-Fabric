@@ -78,3 +78,23 @@ def test_similar_or_rewritten_history_does_not_confirm(old_correction):
 def test_missing_native_message_identity_cannot_confirm(messages, old_correction):
     observation = ContextObservation.capture(messages)
     assert not observation.observe([old_correction], "Tuesday")
+
+
+def test_redirect_text_can_contain_the_native_batch_separator(old_correction):
+    message = "Tuesday\n\n[Additional user correction]\nWednesday"
+    observation = ContextObservation.capture([])
+    assert observation.observe([{**old_correction, "content": message}], message)
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"_compressed_summary": True},
+        {"display_metadata": {"compaction_inflight_task_restatement": True}},
+    ],
+)
+def test_native_compaction_rows_do_not_disable_confirmation(old_correction, metadata):
+    observation = ContextObservation.capture(
+        [{"role": "user", "content": "compaction", **metadata}]
+    )
+    assert observation.observe([old_correction], "Tuesday")

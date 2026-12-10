@@ -90,7 +90,7 @@ async def serve_health(
     """
     token = secrets.token_hex(32)
     state = _HealthServer(Path(directory) / "health.endpoint.json")
-    control_nonces: dict[str, None] = {}
+    control_nonces: dict[str, int] = {}
 
     def proof(direction: str, nonce: str, payload: str) -> str:
         return hmac.new(
@@ -143,11 +143,14 @@ async def serve_health(
                         "runtime_id",
                         "invocation_id",
                         "timeout_seconds",
+                        "deadline_millis",
                         "message",
                     }
                     timeout = decoded.get("timeout_seconds")
+                    expiry = decoded.get("deadline_millis")
+                    now = int(time.time() * 1000)
                     if (
-                        set(decoded) - {"deadline_millis"} != required
+                        set(decoded) != required
                         or decoded.get("runtime_id") != runtime_id
                         or any(
                             not isinstance(decoded.get(key), str)
@@ -159,22 +162,20 @@ async def serve_health(
                         or type(timeout) not in (int, float)
                         or not math.isfinite(timeout)
                         or not 0 < timeout <= 300
-                        or (
-                            "deadline_millis" in decoded
-                            and (
-                                type(decoded["deadline_millis"]) is not int
-                                or not 0 < decoded["deadline_millis"] < (1 << 64)
-                            )
-                        )
+                        or type(expiry) is not int
+                        or not now < expiry <= now + 300_000
                         or nonce in control_nonces
                         or not isinstance(decoded.get("message"), str)
                         or not decoded["message"].strip()
                         or len(decoded["message"]) > 2048
                     ):
                         return
+                    for previous, expires in tuple(control_nonces.items()):
+                        if expires <= now:
+                            del control_nonces[previous]
                     if len(control_nonces) >= 1024:
-                        control_nonces.pop(next(iter(control_nonces)))
-                    control_nonces[nonce] = None
+                        return
+                    control_nonces[nonce] = expiry
                     deadline = decoded.get("deadline_millis")
                     control_timeout = (
                         min(timeout, max(0.0, deadline / 1000 - time.time()))

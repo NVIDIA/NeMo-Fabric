@@ -678,7 +678,7 @@ async def _control_invocation(state, operation, request):
         and not state.failed
         and request.get("runtime_id") == state.runtime_id
     ):
-        if context is None:
+        if context is None or request.get("invocation_id") != context.invocation_id:
             return {
                 **result,
                 "reason_code": "target_completed"

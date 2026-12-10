@@ -240,6 +240,10 @@ impl Default for RunRequest {
     }
 }
 
+fn valid_request_id(request_id: &str) -> bool {
+    !request_id.trim().is_empty() && !request_id.contains('\0')
+}
+
 impl RunRequest {
     /// Build a text request.
     pub fn text(input: impl Into<String>) -> Self {
@@ -1190,7 +1194,7 @@ pub fn begin_run_result(
     request: &RunRequest,
 ) -> Result<()> {
     validate_runtime_handle(plan, runtime)?;
-    if request.request_id.trim().is_empty() || request.request_id.contains('\0') {
+    if !valid_request_id(&request.request_id) {
         return Err(FabricError::InvalidConfig {
             field: "request_id".into(),
             reason: "must not be blank or contain NUL".into(),
@@ -3074,7 +3078,7 @@ fn run_local_host_invocation_with_timeout(
     invoke_timeout: impl Into<Option<Duration>>,
 ) -> Result<RunResult> {
     let invoke_timeout = invoke_timeout.into();
-    if request.request_id.trim().is_empty() || request.request_id.contains('\0') {
+    if !valid_request_id(&request.request_id) {
         return Err(FabricError::InvalidConfig {
             field: "request_id".into(),
             reason: "must not be blank or contain NUL".into(),
@@ -3117,7 +3121,18 @@ fn run_local_host_invocation_with_timeout(
                 "",
             )
         })?;
-    let host_guard = host.lock().unwrap_or_else(|error| error.into_inner());
+    let host_guard = match lock_invocation_or_existing(&host, || {
+        results::existing_request(
+            &root,
+            runtime,
+            &request,
+            matches!(&invocation_kind, LocalHostInvocation::OpenAiStream(_)),
+            max_result_bytes,
+        )
+    })? {
+        std::ops::ControlFlow::Break(result) => return Ok(result),
+        std::ops::ControlFlow::Continue(guard) => guard,
+    };
     // reserve rechecks the request after acquiring the single-writer lock.
     let mut reservation = match results::reserve(
         &root,
@@ -3206,6 +3221,27 @@ fn run_local_host_invocation_with_timeout(
         results::save(&root, &result, max_result_bytes)?;
     }
     outcome
+}
+
+// A racing duplicate can discover a newly published reservation while the owner runs.
+fn lock_invocation_or_existing<T, R>(
+    host: &Mutex<T>,
+    mut lookup: impl FnMut() -> Result<Option<R>>,
+) -> Result<std::ops::ControlFlow<R, std::sync::MutexGuard<'_, T>>> {
+    loop {
+        match host.try_lock() {
+            Ok(guard) => return Ok(std::ops::ControlFlow::Continue(guard)),
+            Err(std::sync::TryLockError::Poisoned(error)) => {
+                return Ok(std::ops::ControlFlow::Continue(error.into_inner()));
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if let Some(result) = lookup()? {
+                    return Ok(std::ops::ControlFlow::Break(result));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6516,6 +6552,65 @@ else:
     }
 
     #[test]
+    fn steer_requires_the_descriptor_to_opt_in() {
+        let (root, mut plan) = local_host_plan("success");
+        plan.capabilities.steering = true;
+        assert!(
+            !plan
+                .adapter_descriptor
+                .as_ref()
+                .unwrap()
+                .descriptor
+                .capabilities
+                .steering
+        );
+        let runtime = start_runtime(&plan).unwrap();
+        let report = crate::steer_runtime(
+            &plan,
+            &runtime,
+            &crate::SteerRequest {
+                request_id: "q".into(),
+                timeout_seconds: 1.0,
+                message: "Tuesday".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            report.outcome,
+            crate::runtime::steer::SteerOutcome::Unsupported
+        );
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn request_lookup_can_finish_while_invocation_lock_is_held() {
+        let lock = Arc::new(Mutex::new(()));
+        let guard = lock.lock().unwrap();
+        let worker_lock = lock.clone();
+        let (checked_tx, checked_rx) = mpsc::channel();
+        let (publish_tx, publish_rx) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = lock_invocation_or_existing(&worker_lock, || {
+                checked_tx.send(()).unwrap();
+                publish_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                Ok(Some(42))
+            });
+            result_tx
+                .send(matches!(result, Ok(std::ops::ControlFlow::Break(42))))
+                .unwrap();
+        });
+        checked_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("lookup must run while lock is held");
+        publish_tx.send(()).unwrap();
+        assert!(result_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        drop(guard);
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn adapter_lifecycle_always_receives_southbound_agent_config() {
         let (root, plan) = local_host_plan("success");
 
@@ -8064,11 +8159,13 @@ else:
         let artifacts = root.join("artifacts");
         let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let reading = running.clone();
+        let (observed_tx, observed_rx) = std::sync::mpsc::channel();
         let requests = artifacts
             .join(".fabric")
             .join(&runtime.runtime_id)
             .join("requests");
         let reader = std::thread::spawn(move || {
+            let mut first_observation = Some(observed_tx);
             while reading.load(std::sync::atomic::Ordering::SeqCst) {
                 if let Ok(entries) = fs::read_dir(&requests) {
                     for entry in entries {
@@ -8079,6 +8176,9 @@ else:
                                     serde_json::from_slice::<Value>(&bytes).is_ok(),
                                     "published partial reservation"
                                 );
+                                if let Some(sender) = first_observation.take() {
+                                    sender.send(()).unwrap();
+                                }
                             }
                         }
                     }
@@ -8095,6 +8195,11 @@ else:
             };
             let pending =
                 results::reserve(&artifacts, &runtime, &request, &handle, false, None).unwrap();
+            if index == 0 {
+                observed_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("reader must parse a live reservation");
+            }
             drop(pending);
         }
         running.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -9600,6 +9705,12 @@ else:
         ] {
             let (root, mut plan) = local_host_plan("success");
             plan.capabilities.steering = true;
+            plan.adapter_descriptor
+                .as_mut()
+                .unwrap()
+                .descriptor
+                .capabilities
+                .steering = true;
             let runtime = start_runtime(&plan).unwrap();
             let mut request = RunRequest::text("first");
             request.request_id = request_id;

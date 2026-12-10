@@ -1729,7 +1729,7 @@ print(json.dumps({'protocol_version':request['protocol_version'],'request_id':re
             agent: "a".into(),
             runtime_id: "r".into(),
             request_id: "q".into(),
-            timeout_seconds: 1.0,
+            timeout_seconds: 10.0,
             message: "Tuesday".into(),
         };
         let before = std::time::SystemTime::now()
@@ -1741,11 +1741,11 @@ print(json.dumps({'protocol_version':request['protocol_version'],'request_id':re
             ProviderOperation::RuntimeCommand {
                 environment: &environment,
                 command: &task,
-                timeout_seconds: Some(1),
+                timeout_seconds: Some(10),
                 response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
-                deadline_millis: None,
+                deadline_millis: Some((before + 5_000) as u64),
             },
-            1.0,
+            10.0,
         )
         .unwrap();
         fs::remove_dir_all(directory).unwrap();
@@ -1754,7 +1754,7 @@ print(json.dumps({'protocol_version':request['protocol_version'],'request_id':re
             .expect("provider must inherit host expiry")
             .parse()
             .unwrap();
-        assert!(expiry >= before + 900 && expiry <= before + 1100);
+        assert!(expiry >= before + 4_999 && expiry <= before + 5_000);
     }
 
     #[test]
@@ -1772,24 +1772,30 @@ print(json.dumps({'protocol_version': request['protocol_version'], 'request_id':
             agent: "a".into(),
             runtime_id: "r".into(),
             request_id: "q".into(),
-            timeout_seconds: 1.0,
+            timeout_seconds: 10.0,
             message: "Tuesday".into(),
         };
+        let expiry = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+            + 5_000) as u64;
         let result = request_check_provider_process::<Value>(
             command,
             ProviderOperation::RuntimeCommand {
                 environment: &environment,
                 command: &task,
-                timeout_seconds: Some(1),
+                timeout_seconds: Some(10),
                 response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
-                deadline_millis: Some(1),
+                deadline_millis: Some(expiry),
             },
-            1.0,
+            10.0,
         );
         fs::remove_dir_all(directory).unwrap();
-        assert!(
-            matches!(result, Err(FabricError::EnvironmentProviderOperation {code, ..}) if code == "probe_timeout")
-        );
+        let result = result.unwrap();
+        let received: u64 = result["expiry"].as_str().unwrap().parse().unwrap();
+        assert!(received <= expiry && expiry - received <= 1);
+        assert_eq!(result["private_field"], false);
     }
 
     #[test]

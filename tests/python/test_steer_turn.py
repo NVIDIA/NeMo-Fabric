@@ -243,7 +243,7 @@ def test_steer_command_accepts_private_stdin_payload(monkeypatch):
     "request_id, valid",
     [
         (" ", False),
-        ("\x1c", False),
+        ("\x1c", True),
         ("\x85", False),
         ("\x00", False),
         ("a\x00b", False),

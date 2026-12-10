@@ -23,6 +23,13 @@ class ContextObservation:
         for row in tuple(messages):
             if not isinstance(row, dict) or row.get("role") != "user":
                 continue
+            metadata = row.get("display_metadata")
+            # Pinned Hermes deliberately leaves compaction scaffolding unstamped.
+            if row.get("_compressed_summary") or (
+                isinstance(metadata, dict)
+                and metadata.get("compaction_inflight_task_restatement")
+            ):
+                continue
             uid = row.get("message_uid")
             if not isinstance(uid, str) or not uid:
                 # An older row could receive its first UID after this snapshot.
@@ -33,11 +40,8 @@ class ContextObservation:
     def observe(self, messages: Any, message: str) -> bool:
         if self.applied:
             return True
-        if (
-            self.ambiguous
-            or self.previous_uids is None
-            or not isinstance(messages, list)
-        ):
+        previous_uids = self.previous_uids
+        if self.ambiguous or previous_uids is None or not isinstance(messages, list):
             return False
         for row in tuple(messages):
             if not isinstance(row, dict) or row.get("role") != "user":
@@ -46,7 +50,7 @@ class ContextObservation:
             if (
                 not isinstance(uid, str)
                 or not uid
-                or uid in self.previous_uids
+                or uid in previous_uids
                 or not isinstance(content, str)
             ):
                 continue
@@ -70,7 +74,9 @@ class ContextObservation:
                     "[Context from the interrupted assistant response]\n"
                 ):
                     continue
-                matches = message in content.split("\n\n[Additional user correction]\n")
+                matches = content == message or message in content.split(
+                    "\n\n[Additional user correction]\n"
+                )
             if matches:
                 self.applied = True
                 return True

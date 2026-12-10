@@ -218,6 +218,8 @@ async def client(
                     "runtime_id": request["runtime_id"],
                     "request_id": request["request"]["request_id"],
                 }
+            if operation == "steer" and time.monotonic() >= deadline:
+                raise TimeoutError()
             return response
     except (OSError, ValueError, TypeError, KeyError, TimeoutError) as error:
         if operation == "check" and isinstance(error, TimeoutError):
@@ -241,6 +243,8 @@ async def client(
                 server_report("unknown", started),
                 error=ProtocolError("probe_timeout", "check"),
             )
+        if operation == "steer" and isinstance(error, TimeoutError):
+            error = ProtocolError("control_timeout", "steer")
         if not isinstance(error, ProtocolError):
             error = ProtocolError(
                 "invocation_timeout"

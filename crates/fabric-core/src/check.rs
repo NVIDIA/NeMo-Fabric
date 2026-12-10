@@ -1122,7 +1122,7 @@ fn probe_target(
             &serde_json::json!({
                 "runtime_id": runtime_id, "level": level, "timeout_seconds": remaining().as_secs_f64(),
             }),
-            remaining().as_secs_f64(),
+            remaining(),
         )?;
         let observation: AdapterCheckResult = serde_json::from_value(raw)?;
         let valid_time = observation.observed_at.as_ref().is_some_and(|value| {
@@ -1174,11 +1174,9 @@ fn probe_target(
 pub(crate) fn adapter_request(
     runtime_id: &str,
     payload: &serde_json::Value,
-    timeout: f64,
+    budget: Duration,
 ) -> std::io::Result<serde_json::Value> {
     let started = Instant::now();
-    let budget = Duration::try_from_secs_f64(timeout)
-        .map_err(|_| std::io::Error::other("invalid deadline"))?;
     let control_deadline = if matches!(
         payload.get("operation").and_then(serde_json::Value::as_str),
         Some("cancel" | "steer")
@@ -1355,7 +1353,7 @@ mod tests {
         let error = adapter_request(
             &runtime.runtime_id,
             &serde_json::json!({"operation":"check"}),
-            20_000_000_000_000_000.0,
+            Duration::from_secs(20_000_000_000_000_000),
         )
         .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
@@ -1366,7 +1364,8 @@ mod tests {
         let runtime = runtime();
         let listener = endpoint(&runtime);
         let payload = serde_json::json!({"message": "x".repeat(128 * 1024)});
-        let error = adapter_request(&runtime.runtime_id, &payload, 2.0).unwrap_err();
+        let error =
+            adapter_request(&runtime.runtime_id, &payload, Duration::from_secs(2)).unwrap_err();
         assert_eq!(error.to_string(), "oversized adapter request");
         let (mut socket, _) = listener.accept().unwrap();
         socket
@@ -1455,7 +1454,7 @@ mod tests {
                 )
                 .unwrap();
             });
-            let response = adapter_request(&runtime.runtime_id, &payload, 2.0);
+            let response = adapter_request(&runtime.runtime_id, &payload, Duration::from_secs(2));
             let joined = worker.join();
             assert_eq!(response.unwrap()["outcome"], "accepted");
             joined.unwrap();
@@ -1827,6 +1826,23 @@ mod tests {
             vec![CheckLevel::Live, CheckLevel::Active]
         );
         cleanup(&runtime);
+    }
+
+    #[test]
+    fn saturated_health_timeout_still_contacts_the_adapter() {
+        let runtime = runtime();
+        register(&runtime, vec![CheckLevel::Live]);
+        let peer = peer(&runtime, 1, |_, level| passed(level));
+        let report = probe_target(
+            &runtime.runtime_id,
+            CheckLevel::Live,
+            2e19,
+            CheckScope::Runtime,
+        );
+        let calls = peer.join().unwrap();
+        cleanup(&runtime);
+        assert_eq!(report.outcome, CheckOutcome::Passed);
+        assert_eq!(calls, vec![CheckLevel::Live]);
     }
 
     #[test]

@@ -34,6 +34,7 @@ CONFIG_OPERATIONS = ("start",)
 LIFECYCLE_OPERATIONS = ("start", "stop")
 
 MESSAGES = {
+    "control_timeout": "The control deadline expired.",
     "invocation_storage_unavailable": "Invocation storage is unavailable; check its path, permissions, and file-renaming support.",
     "state_in_use": "Another runtime still owns the supplied retained storage.",
     "session_not_found": "The selected session was not found in the supplied retained storage.",
