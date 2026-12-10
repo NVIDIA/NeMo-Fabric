@@ -52,6 +52,43 @@ async def test_invoke_forwards_complete_sdk_request_without_translation(
     )
 
 
+async def test_invoke_with_deadline_rejects_expired_requests_before_sdk_work(
+    host, host_request, mock_runtime, monkeypatch
+):
+    from nemo_fabric.runtime_server import state
+
+    monkeypatch.setattr(state.time, "time_ns", lambda: 10_000_000_000)
+    await host.handle(host_request("start"))
+    response = await host.handle(
+        host_request("invoke", input="review", deadline_millis=9_999)
+    )
+    assert response["error"]["code"] == "timeout"
+    assert response["error"]["effects"] == "none"
+    mock_runtime.invoke.assert_not_awaited()
+    mock_runtime._invoke_payload.assert_not_awaited()
+
+
+def test_invoke_cli_reads_deadline_separately_from_request(tmp_path):
+    payload = RunRequest(input="review", request_id="continuation").to_mapping()
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(payload))
+    command = cli.parse_command(
+        [
+            "invoke",
+            "--agent",
+            "researcher",
+            "--runtime-id",
+            "r",
+            "--request",
+            str(path),
+            "--deadline-millis",
+            "45600",
+        ]
+    )
+    assert command["request"] == payload
+    assert command["deadline_millis"] == 45_600
+
+
 @pytest.mark.parametrize(
     "value", ["review", ["review", 42], 42, False, None, {"stream": True}]
 )

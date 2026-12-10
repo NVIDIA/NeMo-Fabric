@@ -9,7 +9,9 @@ import json
 import hashlib
 from pathlib import Path
 import re
+from time import monotonic
 from typing import Any, Callable
+from uuid import uuid4
 
 from nemo_fabric.errors import FabricRuntimeError
 
@@ -96,13 +98,14 @@ def invoke_with_resume(
                 code="request_conflict",
             )
         owner = previous["runtime_id"]
+        saved_request_id = previous.get("request_id", request["request_id"])
         if owner != runtime["runtime_id"]:
             environment = runtime.get("environment", {})
             agent = plan["agent_name"]
             try:
                 if environment.get("provider") == "openshell":
                     encoded = native.invocation_result_environment(
-                        json.dumps(environment), agent, owner, request["request_id"]
+                        json.dumps(environment), agent, owner, saved_request_id
                     )
                 else:
                     artifacts = plan.get("config", {}).get("runtime", {}).get(
@@ -114,7 +117,7 @@ def invoke_with_resume(
                         else None
                     )
                     encoded = native.invocation_result(
-                        root, agent, owner, request["request_id"]
+                        root, agent, owner, saved_request_id
                     )
                 saved = json.loads(encoded)
             except Exception:
@@ -131,7 +134,7 @@ def invoke_with_resume(
                 )
             if (
                 saved.get("runtime_id") != owner
-                or saved.get("request_id") != request["request_id"]
+                or saved.get("request_id") != saved_request_id
             ):
                 raise FabricRuntimeError(
                     "Saved result does not match its request",
@@ -141,28 +144,55 @@ def invoke_with_resume(
             if "terminal_error" in previous:
                 saved["error"] = deepcopy(previous["terminal_error"])
             return saved
+        current_request["request_id"] = saved_request_id
         if previous.get("continued"):
-            current_request.update(input=CONTINUATION, acknowledge_recovery=True)
+            current_request.update(input=CONTINUATION)
+            if previous.get("acknowledged"):
+                current_request["acknowledge_recovery"] = True
+            else:
+                current_request.pop("acknowledge_recovery", None)
 
-    def remember() -> dict:
+    def remember(result: dict | None = None, *, submitted: dict | None = None) -> dict:
+        submitted = current_request if submitted is None else submitted
         record = {
             "fingerprint": fingerprint,
-            "runtime_id": current_runtime["runtime_id"],
+            "runtime_id": (result or {}).get(
+                "runtime_id", current_runtime["runtime_id"]
+            ),
+            "request_id": (result or {}).get("request_id", submitted["request_id"]),
         }
-        if current_request != request:
+        if submitted.get("input") == CONTINUATION and submitted != request:
             record["continued"] = True
+            record["acknowledged"] = submitted.get("acknowledge_recovery", False)
         logical_requests[request_key] = record
         return record
 
     def finish(result: dict) -> dict:
         # Core owns the full persisted result. Keep only the original request's
         # fingerprint and owning runtime, so later replacements cannot replay it.
-        record = remember()
+        record = remember(result, submitted=last_submitted)
         if (result.get("error") or {}).get("code") == "hermes_plugin_restart_loop":
             record["terminal_error"] = deepcopy(result["error"])
         return result
 
+    timeout = plan.get("config", {}).get("runtime", {}).get("timeout_seconds")
+    deadline = monotonic() + timeout if timeout is not None else None
+
+    def remaining_time(pause: dict) -> float | None:
+        if deadline is None:
+            return None
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            remember(pause, submitted=last_submitted)
+            raise FabricRuntimeError(
+                "The invocation deadline expired before Hermes could continue",
+                stage="invoke",
+                code="timeout",
+            )
+        return remaining
+
     result = None
+    last_submitted = current_request
     for _ in range(32):
         if result is not None and not should_resume():
             return finish(result)
@@ -170,11 +200,18 @@ def invoke_with_resume(
             before_invoke(current_plan, current_runtime, current_request)
         if result is not None and not should_resume():
             return finish(result)
+        budget = remaining_time(result) if result is not None else None
+        # Record the submitted identity before dispatch. An indeterminate result
+        # must not turn a retry of the original ID into a fresh invocation.
+        if result is not None:
+            remember()
+        last_submitted = current_request
         result = json.loads(
             native.invoke_runtime(
                 json.dumps(current_plan),
                 json.dumps(current_runtime),
                 json.dumps(current_request),
+                **({"timeout_seconds": budget} if budget is not None else {}),
             )
         )
         marker = restart_marker(current_plan, current_runtime, result)
@@ -192,6 +229,7 @@ def invoke_with_resume(
         with replacement_lock if replacement_lock is not None else nullcontext():
             if not should_resume():
                 return finish(result)
+            remaining_time(result)
             attempted.add(key)
             # A failed or unconfirmed stop must never be followed by another writer.
             stop_events = json.loads(
@@ -203,6 +241,7 @@ def invoke_with_resume(
                 on_stopped(current_plan, current_runtime, result, stop_events)
             if not should_resume():
                 return finish(result)
+            remaining_time(result)
             current_plan["session_ref"] = current_runtime["session_ref"]
             environment = current_runtime.get("environment", {})
             try:
@@ -222,15 +261,34 @@ def invoke_with_resume(
                     stage="start",
                     code="session_resume_unconfirmed",
                 )
+        if not should_resume():
+            return finish(result)
+        remaining_time(result)
+        warnings = [
+            warning.get("metadata", {})
+            for warning in current_runtime.get("recovery_warnings", [])
+            if warning.get("code") == "session_recovery_required"
+        ]
+        if warnings and (
+            marker["before_invocation"]
+            or len(warnings) != 1
+            or not result.get("invocation_id")
+            or warnings[0].get("invocation_id") != result["invocation_id"]
+            or warnings[0].get("request_id") != current_request["request_id"]
+            or warnings[0].get("pending_tool_call_ids") != []
+        ):
+            remember(result)
+            raise FabricRuntimeError(
+                "Inspect the restored session and explicitly acknowledge recovery before continuing",
+                stage="invoke",
+                code="session_recovery_required",
+            )
+        current_request = {**current_request, "request_id": uuid4().hex}
         if not marker["before_invocation"]:
-            current_request = {
-                **current_request,
-                "input": CONTINUATION,
-                "acknowledge_recovery": True,
-            }
-            # Core fingerprints the submitted request. Retain the mapping so an
-            # identical logical retry submits that same continuation to core.
-            remember()
+            current_request["input"] = CONTINUATION
+            current_request.pop("acknowledge_recovery", None)
+            if warnings:
+                current_request["acknowledge_recovery"] = True
     raise FabricRuntimeError(
         "Plugin changes exceeded the automatic replacement limit",
         stage="invoke",

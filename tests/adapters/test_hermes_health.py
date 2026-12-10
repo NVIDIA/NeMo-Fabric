@@ -380,7 +380,9 @@ async def test_readiness_observes_plugin_enablement_committed_during_diagnostics
 
     agent.get_activity_summary.side_effect = diagnostic
     observed = [True]
-    monkeypatch.setattr(runtime, "_observed_plugins", lambda: [{"loaded": observed[0]}])
+    monkeypatch.setattr(
+        runtime, "_observed_plugins", lambda: [{"enabled": True, "loaded": observed[0]}]
+    )
     task = asyncio.create_task(runtime.check("ready"))
     try:
         async with asyncio.timeout(3):

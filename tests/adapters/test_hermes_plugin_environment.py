@@ -830,6 +830,8 @@ def test_inspection_uses_native_manifest_winners(tmp_path, monkeypatch, genuine)
     "command",
     [
         "printf '%s\n' 'hermes plugins enable example'",
+        "printf '%s\\n' '&&' hermes plugins enable example",
+        r"printf '%s\n' \&\& hermes plugins enable example",
         "echo 'plugins install example'",
         "python -c 'print(\"hermes plugins update x\")'",
     ],
@@ -844,6 +846,59 @@ def test_mentioning_a_plugin_command_does_not_require_persistence(
         )
         is None
     )
+
+
+def test_inspection_detects_source_changes_and_disabled_loaded_plugins(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("run_agent")
+    from hermes_cli import plugins as native, plugins_loader
+    from hermes_cli.plugins_manifest import PluginManifest
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    config = tmp_path / "config.yaml"
+    config.write_text("plugins: {enabled: [probe]}\n")
+    directory = tmp_path / "plugins" / "probe"
+    directory.mkdir(parents=True)
+    source = directory / "__init__.py"
+    source.write_text("def register(ctx): pass\n")
+    manifest = PluginManifest(name="probe", source="user", path=str(directory))
+    manager = MagicMock()
+    manager._plugins = {"probe": MagicMock(manifest=manifest)}
+    manager.list_plugins.return_value = [
+        {"key": "probe", "name": "probe", "enabled": True, "error": None}
+    ]
+    monkeypatch.setattr(native, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(native, "collect_directory_manifests", lambda: [manifest])
+    monkeypatch.setattr(
+        plugins_loader, "missing_python_dependencies", lambda _: [], raising=False
+    )
+
+    monitor = plugin_environment.PluginMonitor(tmp_path, enabled=True)
+    monitor.capture_loaded_sources()
+    assert monitor.check()["restart_required"] is False
+    source.write_text("def register(ctx): return None\n")
+    assert monitor.check()["restart_required"] is True
+
+    monitor.capture_loaded_sources()
+    config.write_text("plugins: {enabled: [], disabled: [probe]}\n")
+    disabled = monitor.check()
+    assert disabled["restart_required"] is True
+    assert disabled["plugins"] == [{"name": "probe", "enabled": False, "loaded": True}]
+
+
+def test_native_plugin_diagnostics_are_filtered_during_fabric_ownership(caplog):
+    import logging
+
+    logger = logging.getLogger("hermes_cli.plugins")
+    restore = plugins.sanitize_native_diagnostics()
+    try:
+        logger.warning("opaque native load diagnostic: %s", "TEST_SENTINEL")
+        assert "TEST_SENTINEL" not in caplog.text
+    finally:
+        restore()
+    logger.warning("unrelated later diagnostic")
+    assert "unrelated later diagnostic" in caplog.text
 
 
 @pytest.mark.parametrize(

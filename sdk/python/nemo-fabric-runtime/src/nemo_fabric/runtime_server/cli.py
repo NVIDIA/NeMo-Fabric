@@ -97,6 +97,7 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
             "--input",
             "--request",
             "--timeout-seconds",
+            "--deadline-millis",
         ):
             if index + 1 == len(arguments) or (
                 flag not in ("--request-id", "--message")
@@ -142,6 +143,7 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
         if len(payload_flags) != 1:
             raise ProtocolError()
         allowed.update(payload_flags)
+        allowed.add("--deadline-millis")
     if not required <= flags.keys() or not flags.keys() <= allowed:
         raise ProtocolError()
     request = {
@@ -153,6 +155,11 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
     if "--timeout-seconds" in flags:
         try:
             request["timeout_seconds"] = float(flags["--timeout-seconds"])
+        except ValueError as error:
+            raise ProtocolError() from error
+    if "--deadline-millis" in flags:
+        try:
+            request["deadline_millis"] = int(flags["--deadline-millis"])
         except ValueError as error:
             raise ProtocolError() from error
     for flag in (

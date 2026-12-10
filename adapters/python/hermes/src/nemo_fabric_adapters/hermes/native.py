@@ -117,6 +117,7 @@ def main() -> None:
     options, arguments = parser.parse_known_args()
     config = AgentConfig.from_mapping(json.loads(options.fabric_config.read_text()))
 
+    plugins.sanitize_native_diagnostics()
     plugin_environment.bootstrap()
     configure_plugin_guard(config)
 

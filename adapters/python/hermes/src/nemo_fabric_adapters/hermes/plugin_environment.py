@@ -48,7 +48,7 @@ def _sync_environment(root: Path) -> None:
             str(root),
         ],
         check=True,
-        timeout=600,
+        timeout=180,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -176,7 +176,7 @@ def prepare(home: Path, *, relay_enabled: bool) -> None:
                         json.dumps(expected),
                     ],
                     check=True,
-                    timeout=30,
+                    timeout=15,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
@@ -252,9 +252,13 @@ def inspect_state(home: Path) -> dict[str, Any]:
     ]
     manager = get_plugin_manager()
     listed = manager.list_plugins()
-    observed = plugins.observed_plugins(enabled, listed)
+    disabled = section.get("disabled", [])
+    observed = plugins.observed_plugins(enabled, listed, disabled=disabled)
     manifests = list(resolve_manifest_winners(collect_directory_manifests()).values())
-    restart = False
+    restart = any(
+        row["loaded"] and not row["enabled"] and row["name"] != plugins.SUPPORT_PLUGIN
+        for row in observed
+    )
     for name in enabled:
         matches = [
             item
@@ -296,6 +300,19 @@ def inspect_state(home: Path) -> dict[str, Any]:
     return {"plugins": observed, "restart_required": restart}
 
 
+def _source_paths(root: Path) -> list[Path]:
+    return sorted(path for path in root.rglob("*.py") if path.is_file())
+
+
+def _source_digest(root: Path) -> str:
+    content = hashlib.sha256()
+    for path in _source_paths(root):
+        with path.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").digest()
+        content.update(path.relative_to(root).as_posix().encode() + b"\0" + digest)
+    return content.hexdigest()
+
+
 class PluginMonitor:
     """Cache verification until native environment or plugin inputs change."""
 
@@ -304,6 +321,35 @@ class PluginMonitor:
         self.enabled = enabled
         self._verified: tuple[Any, ...] | None = None
         self.latest: dict[str, Any] | None = None
+        self._loaded_sources: dict[Path, str] = {}
+
+    def capture_loaded_sources(self) -> None:
+        if not self.enabled:
+            return
+        from hermes_cli.plugins import get_plugin_manager
+
+        manager = get_plugin_manager()
+        selected = plugins.read_native_section(self.home)
+        enabled = set(selected.get("enabled", [])) - {
+            plugins.SUPPORT_PLUGIN,
+            *selected.get("disabled", []),
+        }
+        loaded = getattr(manager, "_plugins", {})
+        self._loaded_sources = {}
+        if not enabled or not isinstance(loaded, dict):
+            return
+        rows = manager.list_plugins()
+        for key, plugin in loaded.items():
+            manifest = plugin.manifest
+            if (
+                enabled.intersection({key, manifest.name})
+                and manifest.source in {"user", "project"}
+                and manifest.path
+                and any(row["loaded"] for row in plugins.observed_plugins([key], rows))
+            ):
+                root = Path(manifest.path)
+                self._loaded_sources[root] = _source_digest(root)
+        self._verified = None
 
     def _signature(self) -> tuple[Any, ...]:
         paths = [
@@ -338,6 +384,8 @@ class PluginMonitor:
                                 "__init__.py",
                             )
                         )
+        for root in self._loaded_sources:
+            paths.extend(_source_paths(root))
         result = []
         for path in sorted(set(paths)):
             try:
@@ -393,6 +441,11 @@ class PluginMonitor:
         if before == self._verified:
             return self.latest
         result = inspect_state(self.home)
+        if any(
+            _source_digest(root) != digest
+            for root, digest in self._loaded_sources.items()
+        ):
+            result["restart_required"] = True
         fingerprint = self._fingerprint(before)
         if before != self._signature() or any(
             self.home.glob("installs/*/publication.json")

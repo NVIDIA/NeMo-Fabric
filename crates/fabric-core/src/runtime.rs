@@ -156,6 +156,10 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 const ADAPTER_PYTHON_ENV: &str = "ADAPTER_PYTHON";
 const VIRTUAL_ENV_ENV: &str = "VIRTUAL_ENV";
 const LOCAL_HOST_START_TIMEOUT: Duration = Duration::from_secs(90);
+// Retained Hermes homes may need to rebuild the selected plugin environment.
+const HERMES_RETAINED_START_TIMEOUT: Duration = Duration::from_secs(300);
+const HERMES_ADAPTER_ID: &str = "nvidia.fabric.hermes";
+const HERMES_SKIP_PLUGIN_RESTART: &str = "_fabric_hermes_skip_plugin_restart";
 // Adapters receive a deadline this much earlier than the host timeout so they
 // can interrupt native work and return a normalized result before it fires.
 const LOCAL_HOST_ADAPTER_RESERVE: Duration = Duration::from_secs(10);
@@ -1013,6 +1017,7 @@ trait RuntimeAdapter {
         plan: &RunPlan,
         runtime: &RuntimeHandle,
         request: RunRequest,
+        timeout_seconds: Option<f64>,
     ) -> Result<RunResult>;
     fn invoke_openai_stream(
         &self,
@@ -1162,8 +1167,14 @@ enum LocalServiceState {
 /// If stopping leaves owned cleanup pending, returns
 /// [`FabricError::RuntimeCleanupPending`] with the original runtime handle and
 /// any completed result. Retry [`stop_runtime`] with that handle and this plan.
-pub fn run_plan(plan: &RunPlan, request: RunRequest) -> Result<RunResult> {
+pub fn run_plan(plan: &RunPlan, mut request: RunRequest) -> Result<RunResult> {
     let runtime = start_runtime(plan)?;
+    if runtime.adapter_id.as_deref() == Some(HERMES_ADAPTER_ID) {
+        // The one-shot Rust caller has no replacement owner to consume a pause.
+        request
+            .context
+            .insert(HERMES_SKIP_PLUGIN_RESTART.into(), Value::Bool(true));
+    }
     let original_request = request.clone();
     let invoked = begin_run_result(plan, &runtime, &request)
         .and_then(|()| invoke_runtime(plan, &runtime, request));
@@ -1770,18 +1781,29 @@ pub fn invoke_runtime(
     runtime: &RuntimeHandle,
     request: RunRequest,
 ) -> Result<RunResult> {
+    invoke_runtime_with_timeout(plan, runtime, request, None)
+}
+
+/// Invoke with a smaller remaining deadline while keeping the runtime's original plan.
+pub fn invoke_runtime_with_timeout(
+    plan: &RunPlan,
+    runtime: &RuntimeHandle,
+    request: RunRequest,
+    timeout_seconds: Option<f64>,
+) -> Result<RunResult> {
     validate_adapter_compatibility(plan)?;
     validate_runtime_handle(plan, runtime)?;
     if uses_local_host(plan) {
         if runtime.environment.provider == "openshell" {
-            let mut result = OpenShellRuntimeAdapter.invoke(plan, runtime, request)?;
+            let mut result =
+                OpenShellRuntimeAdapter.invoke(plan, runtime, request, timeout_seconds)?;
             response_limits::enforce_response(
                 &mut result,
                 plan.config.runtime.response_limits.unwrap_or_default(),
             )?;
             return Ok(result);
         }
-        let mut result = LocalHostAdapter.invoke(plan, runtime, request)?;
+        let mut result = LocalHostAdapter.invoke(plan, runtime, request, timeout_seconds)?;
         if let Some(limits) = plan.config.runtime.response_limits {
             response_limits::enforce_response(&mut result, limits)?;
         }
@@ -2347,8 +2369,17 @@ impl RuntimeAdapter for LocalHostAdapter {
         plan: &RunPlan,
         runtime: &RuntimeHandle,
         request: RunRequest,
+        timeout_seconds: Option<f64>,
     ) -> Result<RunResult> {
-        run_local_host_adapter(plan, runtime, request)
+        if timeout_seconds.is_none() {
+            return run_local_host_adapter(plan, runtime, request);
+        }
+        run_local_host_adapter_with_timeout(
+            plan,
+            runtime,
+            request,
+            bounded_invoke_timeout(plan, timeout_seconds)?,
+        )
     }
 
     fn invoke_openai_stream(
@@ -2862,7 +2893,7 @@ fn start_local_runtime(
         &mut host,
         &runtime.runtime_id,
         &request,
-        LOCAL_HOST_START_TIMEOUT,
+        host_start_timeout(plan),
     )
     .and_then(|output| confirm_native_session(plan, &mut runtime, &mut host, output));
     if let Err(error) = started {
@@ -3120,6 +3151,29 @@ fn local_host_invoke_timeout(plan: &RunPlan) -> Result<Option<Duration>> {
                 })
         }
         None => Ok(None),
+    }
+}
+
+fn bounded_invoke_timeout(plan: &RunPlan, remaining: Option<f64>) -> Result<Option<Duration>> {
+    let configured = local_host_invoke_timeout(plan)?;
+    let Some(seconds) = remaining else {
+        return Ok(configured);
+    };
+    let timeout = Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|duration| !duration.is_zero())
+        .ok_or_else(|| FabricError::InvalidConfig {
+            field: "timeout_seconds".to_string(),
+            reason: "must be a positive, finite, representable timeout".to_string(),
+        })?;
+    Ok(Some(configured.map_or(timeout, |limit| limit.min(timeout))))
+}
+
+fn host_start_timeout(plan: &RunPlan) -> Duration {
+    if plan.config.runtime.keep_state && adapter_id(plan).as_deref() == Some(HERMES_ADAPTER_ID) {
+        HERMES_RETAINED_START_TIMEOUT
+    } else {
+        LOCAL_HOST_START_TIMEOUT
     }
 }
 
@@ -10670,6 +10724,27 @@ else:
             let deadline = u128::from(result.output["deadline_millis"].as_u64().unwrap());
             // Adapters must return before Fabric's own 60-second timeout fires.
             assert!((before + 50_000..=now_millis() + 50_000).contains(&deadline));
+        }
+        stop_runtime(&plan, &runtime).expect("stop local host");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn remaining_invocation_budget_does_not_change_the_bound_plan() {
+        let (root, mut plan) = local_host_plan("success");
+        plan.config.runtime.timeout_seconds = Some(60.0);
+        let runtime = start_runtime(&plan).expect("start local host");
+        for (remaining, effective) in [(4.0, 2_000), (80.0, 50_000)] {
+            let before = now_millis();
+            let result = invoke_runtime_with_timeout(
+                &plan,
+                &runtime,
+                RunRequest::text("bounded"),
+                Some(remaining),
+            )
+            .expect("invoke");
+            let deadline = u128::from(result.output["deadline_millis"].as_u64().unwrap());
+            assert!((before + effective..=now_millis() + effective).contains(&deadline));
         }
         stop_runtime(&plan, &runtime).expect("stop local host");
         let _ = fs::remove_dir_all(root);

@@ -1414,7 +1414,7 @@
             },
             "startup_timeout_seconds": {
               "default": 60,
-              "description": "Time from the start of the runtime for every enabled interface to pass its health check, within NeMo Fabric's 90-second start limit.",
+              "description": "Time for every enabled interface to pass its health check. Managed plugin package preparation has a separate startup allowance.",
               "exclusiveMinimum": 0,
               "maximum": 75,
               "type": "number"
@@ -1513,7 +1513,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "7d09c7c1d2febc338e34023dab400af3e54870e4a16a8073c330df34630f3461",
+      "sha256": "7666a28605d62df52f8be2aae0624d978e389bf5a9c5b12fc03f0c830bf73f74",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {

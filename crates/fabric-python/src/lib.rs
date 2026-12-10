@@ -484,17 +484,26 @@ fn check_service(py: Python<'_>, service_json: String, request_json: String) -> 
 
 /// Invoke a previously started runtime and return RunResult JSON.
 #[pyfunction]
+#[pyo3(signature = (plan_json, runtime_json, request_json, *, timeout_seconds = None))]
 fn invoke_runtime(
     py: Python<'_>,
     plan_json: String,
     runtime_json: String,
     request_json: String,
+    timeout_seconds: Option<f64>,
 ) -> PyResult<String> {
     let plan = parse_run_plan(plan_json)?;
     let runtime = parse_runtime_handle(runtime_json)?;
     let request = parse_run_request(request_json)?;
     let result = py
-        .detach(|| nemo_fabric_core::invoke_runtime(&plan, &runtime, request))
+        .detach(|| {
+            nemo_fabric_core::runtime::invoke_runtime_with_timeout(
+                &plan,
+                &runtime,
+                request,
+                timeout_seconds,
+            )
+        })
         .map_err(to_py_error)?;
     to_json(&result)
 }

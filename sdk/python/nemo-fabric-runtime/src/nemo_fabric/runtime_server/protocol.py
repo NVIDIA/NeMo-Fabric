@@ -201,6 +201,13 @@ def validate_request(request: Any) -> str:
     allowed = required.copy()
     if operation == "start":
         allowed.add("session_ref")
+    if operation == "invoke":
+        allowed.add("deadline_millis")
+        if "deadline_millis" in request and (
+            type(request["deadline_millis"]) is not int
+            or not 0 < request["deadline_millis"] <= 2**53
+        ):
+            raise ProtocolError()
     if operation == "steer":
         allowed.add("timeout_seconds")
         allowed.add("deadline_monotonic")

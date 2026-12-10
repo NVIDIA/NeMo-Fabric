@@ -164,9 +164,9 @@ def _runtime_wrapper(
     )
 
 
-@pytest.mark.parametrize("failed_start", [False, True])
+@pytest.mark.parametrize("outcome", ["resumed", "start_failed", "stream_finished"])
 async def test_plugin_cold_resume_updates_the_handle_and_client_registry(
-    native_client, mock_native, failed_start, monkeypatch
+    native_client, mock_native, outcome, monkeypatch
 ):
     reference = {
         "schema_version": "fabric.session_ref/v1alpha1",
@@ -209,6 +209,27 @@ async def test_plugin_cold_resume_updates_the_handle_and_client_registry(
     mock_native.start_runtime.return_value = json.dumps(replacement)
     runtime = Runtime(client=native_client, plan=plan, runtime=handle)
     native_client._runtimes["runtime-1"] = runtime
+    if outcome == "stream_finished":
+        collector = MagicMock()
+        collector.register = AsyncMock()
+        collector.deregister = AsyncMock()
+
+        async def records(*_args, **_kwargs):
+            yield {"record": "old invocation"}
+
+        collector.stream = records
+        runtime._collector_client = collector
+        stream = runtime.invoke_stream(
+            request=RunRequest(request_id="stream", input="task")
+        )
+        assert [record async for record in stream] == [{"record": "old invocation"}]
+        result = await stream.result()
+        assert result.request_id == "stream"
+        assert result.error.code == "hermes_plugin_restart_required"
+        assert runtime.runtime_id == "runtime-1"
+        mock_native.start_runtime_in.assert_not_called()
+        mock_native.stop_runtime.assert_not_called()
+        return
     original_record = native_client._record_stopped_runtime
 
     def record(owner, **kwargs):
@@ -217,7 +238,7 @@ async def test_plugin_cold_resume_updates_the_handle_and_client_registry(
         return original_record(owner, **kwargs)
 
     monkeypatch.setattr(native_client, "_record_stopped_runtime", record)
-    if failed_start:
+    if outcome == "start_failed":
         error = RuntimeError("cleanup unconfirmed")
         error.code = "cleanup_unconfirmed"
         error._fabric_cleanup_runtime_handle = replacement

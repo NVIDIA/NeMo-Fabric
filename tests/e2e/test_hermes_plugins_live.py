@@ -171,16 +171,19 @@ async def test_agent_calls_a_mounted_plugin_tool(tmp_path: Path):
     async with await Fabric().start_runtime(config, base_dir=tmp_path) as runtime:
         result = await runtime.invoke(
             input=(
-                "Call the hermes_mounted tool with word 'fabric' and reply with "
-                "the result text verbatim."
+                "Use tool_search to find hermes_mounted, then call it through "
+                "tool_call with word 'fabric'. Reply with the actual tool result."
             )
         )
 
     mapping = result.to_mapping()
     assert result["status"] == "succeeded", mapping
-    assert any("HERMES-MOUNTED-OK:fabric" in text for text in _tool_results(result)), (
-        mapping
-    )
+    assert any(
+        row["role"] == "tool"
+        and row.get("name") == "hermes_mounted"
+        and "HERMES-MOUNTED-OK:fabric" in str(row["content"])
+        for row in result["output"]["messages"]
+    ), mapping
     home = Path(result["output"]["hermes_home"])
     assert not (home / "plugins" / "hermes-mounted").is_symlink(), mapping
     assert (mount / "plugin.yaml").is_file()
@@ -206,8 +209,9 @@ def _git_source(tmp_path: Path, name: str) -> str:
     return repo.as_uri()
 
 
-async def test_agent_plugin_install_survives_cold_resume(tmp_path: Path):
-    from nemo_fabric import Fabric
+@pytest.fixture
+async def installed_plugin_session(tmp_path: Path):
+    from nemo_fabric import Fabric, RunRequest
 
     source = _git_source(tmp_path, "hermes-installed")
     install = _config(
@@ -222,23 +226,37 @@ async def test_agent_plugin_install_survives_cold_resume(tmp_path: Path):
     install.environment.env["PATH"] = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
 
     async with await Fabric().start_runtime(install, base_dir=tmp_path) as runtime:
-        first = await runtime.invoke(
+        original_runtime = runtime.runtime_id
+        session_ref = runtime.session_ref
+        request = RunRequest(
             input=(
                 "Run exactly this shell command with the terminal tool, then reply "
-                f"with its last line:\n\nhermes plugins install {source} --enable"
+                f"with its last line:\n\nhermes plugins install {source} --enable --yes-deps"
             )
         )
+        first = await runtime.invoke(request=request)
+        assert runtime.runtime_id != original_runtime, first.to_mapping()
+        assert runtime.session_ref == session_ref
+        assert first.request_id != request.request_id
 
     assert first["status"] == "succeeded", first.to_mapping()
     home = Path(first["output"]["hermes_home"])
     assert (home / "installs").is_dir(), first.to_mapping()
+    assert (home / "plugins" / "hermes-installed" / "plugin.yaml").is_file()
+    return install, home, session_ref
 
+
+async def test_agent_plugin_install_survives_cold_resume(
+    tmp_path: Path, installed_plugin_session
+):
+    from nemo_fabric import Fabric
+
+    install, _, session_ref = installed_plugin_session
     install.tools.enabled = ["hermes_installed"]
     async with await Fabric().start_runtime(
-        install, base_dir=tmp_path, session_ref=runtime.session_ref
+        install, base_dir=tmp_path, session_ref=session_ref
     ) as resumed:
-        assert resumed.session_ref == runtime.session_ref
-        assert (home / "plugins" / "hermes-installed" / "plugin.yaml").is_file()
+        assert resumed.session_ref == session_ref
         observed = await resumed.invoke(
             input=(
                 "Use tool_search to discover hermes_installed, then call that tool "
@@ -252,6 +270,23 @@ async def test_agent_plugin_install_survives_cold_resume(tmp_path: Path):
         assert any(
             row["role"] == "tool"
             and row.get("name") == "hermes_installed"
-            and "HERMES-INSTALLED-OK:retained" in str(row["content"])
+            and "HERMES-INSTALLED-OK:retained:1,234" in str(row["content"])
             for row in messages[last_user + 1 :]
         )
+
+
+async def test_agent_plugin_hook_runs_after_cold_resume(
+    tmp_path: Path, installed_plugin_session
+):
+    from nemo_fabric import Fabric
+
+    install, home, session_ref = installed_plugin_session
+    marker = home / "hermes-installed-hook.txt"
+    marker.unlink(missing_ok=True)
+    install.tools.enabled = []
+    async with await Fabric().start_runtime(
+        install, base_dir=tmp_path, session_ref=session_ref
+    ) as resumed:
+        result = await resumed.invoke(input="Reply with the word ready.")
+        assert result.status == "succeeded", result.to_mapping()
+        assert marker.read_text() == "HERMES-INSTALLED-HOOK:1,234\n"

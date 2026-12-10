@@ -423,7 +423,11 @@ impl RuntimeAdapter for OpenShellRuntimeAdapter {
             agent: plan.agent_name.clone(),
             config,
         };
-        let response = command_runtime(&environment, &command, Some(105));
+        let response = command_runtime(
+            &environment,
+            &command,
+            Some(host_start_timeout(plan).as_secs() + 15),
+        );
         if let Ok(TaskCommandResponse::Rejected { error }) = &response
             && error.effects == "none"
             && !matches!(
@@ -532,8 +536,19 @@ impl RuntimeAdapter for OpenShellRuntimeAdapter {
         plan: &RunPlan,
         runtime: &RuntimeHandle,
         mut request: RunRequest,
+        timeout_seconds: Option<f64>,
     ) -> Result<RunResult> {
-        let timeout = invoke_seconds(plan)?;
+        let timeout = match timeout_seconds {
+            Some(_) => bounded_invoke_timeout(plan, timeout_seconds)?,
+            None => None,
+        };
+        let deadline_millis = timeout
+            .and_then(|budget| SystemTime::now().checked_add(budget))
+            .and_then(|deadline| deadline.duration_since(UNIX_EPOCH).ok())
+            .and_then(|deadline| u64::try_from(deadline.as_millis()).ok());
+        let transport_timeout = timeout
+            .map(|budget| budget.as_secs_f64().ceil() as u64)
+            .or(invoke_seconds(plan)?);
         if request.request_id.is_empty() {
             request.request_id = new_id("request");
         }
@@ -541,6 +556,7 @@ impl RuntimeAdapter for OpenShellRuntimeAdapter {
             agent: runtime.agent_name.clone(),
             runtime_id: runtime.runtime_id.clone(),
             request: serde_json::to_value(&request).map_err(FabricError::SerializeJson)?,
+            deadline_millis,
         };
         let (key, _) = claim(runtime, false)?.expect("active invocation binding");
         let mut confirmed = false;
@@ -549,7 +565,7 @@ impl RuntimeAdapter for OpenShellRuntimeAdapter {
             let response = command_runtime_with_limits(
                 &runtime.environment,
                 &command,
-                timeout.map(|seconds| seconds.saturating_add(15)),
+                transport_timeout.map(|seconds| seconds.saturating_add(15)),
                 plan.config.runtime.response_limits.unwrap_or_default(),
             )?;
             if let TaskCommandResponse::Rejected { error } = &response {

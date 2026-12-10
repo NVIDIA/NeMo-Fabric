@@ -56,6 +56,7 @@ _INVOCATION_REJECTION_CODES = (
     "stream_replay_unsupported",
     "result_unavailable",
     "invalid_result_target",
+    "session_recovery_required",
 )
 
 
@@ -256,6 +257,8 @@ class Runtime:
         openai_stream_transport: Mapping[str, Any] | None = None,
         absorb_result: bool = True,
         invocation_claimed: bool = False,
+        allow_plugin_resume: bool = True,
+        timeout_seconds: float | None = None,
     ) -> RunResult:
         cancelled = threading.Event()
         if not invocation_claimed:
@@ -278,7 +281,8 @@ class Runtime:
                     request_json = json.dumps(payload)
                     if openai_stream_transport is None:
                         if (
-                            self._automatic_plugin_resume
+                            allow_plugin_resume
+                            and self._automatic_plugin_resume
                             and self._runtime.adapter_id == "nvidia.fabric.hermes"
                         ):
                             from nemo_fabric._plugin_resume import invoke_with_resume
@@ -298,7 +302,14 @@ class Runtime:
                             )
                             return native_result
                         encoded = native.invoke_runtime(
-                            plan_json, runtime_json, request_json
+                            plan_json,
+                            runtime_json,
+                            request_json,
+                            **(
+                                {"timeout_seconds": timeout_seconds}
+                                if timeout_seconds is not None
+                                else {}
+                            ),
                         )
                     else:
                         encoded = native.invoke_openai_stream(
@@ -484,6 +495,7 @@ class Runtime:
             result = await self._invoke_payload(
                 payload,
                 invocation_claimed=invocation_claimed,
+                allow_plugin_resume=not capture_records,
             )
         except BaseException as error:
             try:
@@ -1225,12 +1237,15 @@ async def _run_native_lifecycle(
 
         result: dict[str, Any] | None = None
         invoke_error: FabricError | None = None
+        submitted_request = dict(request)
         try:
             try:
 
                 def begin_result(
                     next_plan: dict, next_runtime: dict, submitted: dict
                 ) -> None:
+                    nonlocal submitted_request
+                    submitted_request = submitted
                     if next_runtime.get("environment", {}).get("provider") == "local":
                         native._begin_run_result(
                             json.dumps(next_plan),
@@ -1361,7 +1376,7 @@ async def _run_native_lifecycle(
                             native._finish_failed_run_result(
                                 plan_json,
                                 runtime_json,
-                                json.dumps(dict(request)),
+                                json.dumps(submitted_request),
                                 json.dumps(
                                     stop_events if isinstance(stop_events, list) else []
                                 ),
@@ -1390,7 +1405,7 @@ async def _run_native_lifecycle(
                         native._finish_failed_run_result(
                             plan_json,
                             runtime_json,
-                            json.dumps(dict(request)),
+                            json.dumps(submitted_request),
                             json.dumps(
                                 stop_events if isinstance(stop_events, list) else []
                             ),

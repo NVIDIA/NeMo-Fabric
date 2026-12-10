@@ -37,6 +37,7 @@ from nemo_fabric.runtime_server.health import (
     runtime_report,
     server_report,
 )
+from nemo_fabric.runtime import _run_request_payload
 
 MAX_STOPPED_RUNTIME_RECORDS = 128
 START_REJECTIONS = frozenset(
@@ -316,8 +317,23 @@ class RuntimeServer:
                 else:
                     RunRequest(input=request["input"])
                     invoke_arguments = {"input": request["input"]}
-                changed, effects, stage = None, "unknown", "invoke"
-                result = (await owned.runtime.invoke(**invoke_arguments)).to_mapping()
+                deadline = request.get("deadline_millis")
+                if deadline is None:
+                    changed, effects, stage = None, "unknown", "invoke"
+                    invoked = await owned.runtime.invoke(**invoke_arguments)
+                else:
+                    remaining = (deadline - time.time_ns() // 1_000_000) / 1000
+                    if remaining <= 0:
+                        raise ProtocolError("timeout", "invoke")
+                    changed, effects, stage = None, "unknown", "invoke"
+                    invoked = await owned.runtime._invoke_payload(
+                        _run_request_payload(
+                            input=invoke_arguments.get("input"),
+                            request=invoke_arguments.get("request"),
+                        ),
+                        timeout_seconds=remaining,
+                    )
+                result = invoked.to_mapping()
                 return envelope(operation, result, changed=None)
         except Exception as error:
             if isinstance(error, FabricStateError) and error.code in (

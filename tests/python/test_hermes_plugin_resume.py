@@ -37,13 +37,29 @@ def plugin_lifecycle_fixture():
         "runtime_id": "runtime-1",
         "session_ref": reference,
         "request_id": "request-1",
+        "invocation_id": "invocation-1",
         "status": "failed",
         "error": {"code": "hermes_plugin_restart_required"},
         "output": {
             "plugin_restart": {"fingerprint": "a" * 64, "before_invocation": False}
         },
     }
-    replacement = {**runtime, "runtime_id": "runtime-2"}
+    replacement = {
+        **runtime,
+        "runtime_id": "runtime-2",
+        "recovery_warnings": [
+            {
+                "stage": "start",
+                "code": "session_recovery_required",
+                "message": "Restore the saved turn",
+                "metadata": {
+                    "request_id": "request-1",
+                    "invocation_id": "invocation-1",
+                    "pending_tool_call_ids": [],
+                },
+            }
+        ],
+    }
     completed = {
         "status": "succeeded",
         "runtime_id": "runtime-2",
@@ -79,7 +95,7 @@ def test_plugin_pause_uses_cold_resume_without_replaying_original_work(
     assert started["session_ref"] == runtime["session_ref"]
     continuation = json.loads(native.invoke_runtime.call_args.args[2])
     assert continuation["input"] != request["input"]
-    assert continuation["request_id"] == request["request_id"]
+    assert continuation["request_id"] != request["request_id"]
     assert continuation["acknowledge_recovery"] is True
     assert continuation["context"] == request["context"]
     adopted.assert_called_once()
@@ -93,12 +109,80 @@ def test_change_detected_before_invocation_preserves_the_unsubmitted_request(
 
     native, plan, runtime, request, pause = plugin_lifecycle
     pause["output"]["plugin_restart"]["before_invocation"] = True
+    replacement = json.loads(native.start_runtime.return_value)
+    replacement.pop("recovery_warnings")
+    native.start_runtime.return_value = json.dumps(replacement)
     native.invoke_runtime.side_effect = [
         json.dumps(pause),
         json.dumps({"status": "succeeded"}),
     ]
     invoke_with_resume(native, plan, runtime, request, on_replacement=MagicMock())
-    assert json.loads(native.invoke_runtime.call_args.args[2]) == request
+    submitted = json.loads(native.invoke_runtime.call_args.args[2])
+    assert submitted.pop("request_id") != request["request_id"]
+    assert submitted == {
+        key: value for key, value in request.items() if key != "request_id"
+    }
+
+
+@pytest.mark.parametrize(
+    "wrong_field, bad_value",
+    [
+        ("invocation_id", "unrelated-turn"),
+        ("pending_tool_call_ids", ["pending-tool"]),
+    ],
+)
+def test_replacement_does_not_acknowledge_unverified_recovery(
+    plugin_lifecycle, wrong_field, bad_value
+):
+    from nemo_fabric import FabricRuntimeError
+    from nemo_fabric._plugin_resume import invoke_with_resume
+
+    native, plan, runtime, request, _ = plugin_lifecycle
+    replacement = json.loads(native.start_runtime.return_value)
+    replacement["recovery_warnings"][0]["metadata"][wrong_field] = bad_value
+    native.start_runtime.return_value = json.dumps(replacement)
+    with pytest.raises(FabricRuntimeError) as caught:
+        invoke_with_resume(native, plan, runtime, request, on_replacement=MagicMock())
+    assert caught.value.code == "session_recovery_required"
+    native.invoke_runtime.assert_called_once()
+
+
+@pytest.mark.parametrize("start_ends", [18.0, 22.0])
+def test_replacement_shares_the_original_invocation_deadline(
+    plugin_lifecycle, monkeypatch, start_ends
+):
+    from nemo_fabric import FabricRuntimeError
+    from nemo_fabric import _plugin_resume
+
+    native, plan, runtime, request, _ = plugin_lifecycle
+    clock = [12.0]
+    monkeypatch.setattr(_plugin_resume, "monotonic", lambda: clock[0], raising=False)
+    plan["config"]["runtime"]["timeout_seconds"] = 9.0
+    replacement = native.start_runtime.return_value
+
+    def start(*_args):
+        clock[0] = start_ends
+        return replacement
+
+    native.start_runtime_in.side_effect = start
+    if start_ends > 21.0:
+        with pytest.raises(FabricRuntimeError) as caught:
+            _plugin_resume.invoke_with_resume(
+                native, plan, runtime, request, on_replacement=MagicMock()
+            )
+        assert caught.value.code == "timeout"
+        native.invoke_runtime.assert_called_once()
+    else:
+        _plugin_resume.invoke_with_resume(
+            native, plan, runtime, request, on_replacement=MagicMock()
+        )
+        assert native.invoke_runtime.call_args.kwargs == {"timeout_seconds": 3.0}
+        assert (
+            json.loads(native.invoke_runtime.call_args.args[0])["config"]["runtime"][
+                "timeout_seconds"
+            ]
+            == 9.0
+        )
 
 
 @pytest.mark.parametrize(
@@ -746,7 +830,6 @@ def test_large_saved_history_cannot_erase_a_plugin_pause(plugin_lifecycle, monke
         agent_name="agent",
         harness="hermes",
         adapter_kind="python",
-        invocation_id="invoke-1",
         output=observed.output,
     )
     pause["error"].update(stage="invoke", message="restart")

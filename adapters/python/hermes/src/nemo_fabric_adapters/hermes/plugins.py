@@ -443,19 +443,20 @@ def validate_persistence(
 
 def _enabling_shell_command(command: str) -> bool:
     """Inspect literal command boundaries, rather than text in quoted arguments."""
+    separators = re.compile(
+        r"""'[^']*'|"(?:\\.|[^"\\])*"|\\[\s\S]|(?<!\S)#[^\n]*|[;&|()\n]+"""
+    )
+    start = 0
+    segments = []
+    for match in separators.finditer(command):
+        if match[0][0] in ";&|()\n":
+            segments.append(command[start : match.start()])
+            start = match.end()
+    segments.append(command[start:])
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
-        lexer.whitespace = " \t\r"
-        lexer.whitespace_split = True
-        tokens = list(lexer)
+        commands = [shlex.split(segment, comments=True) for segment in segments]
     except ValueError:
         return False
-    commands: list[list[str]] = [[]]
-    for token in tokens:
-        if token in {";", "&&", "||", "|", "&", "(", ")", "\n"}:
-            commands.append([])
-        else:
-            commands[-1].append(token)
     for words in commands:
         while words and (
             re.match(r"^[A-Za-z_][A-Za-z_0-9]*=", words[0])
@@ -531,17 +532,40 @@ def install_tool_guard(manager: Any, guard: Any) -> Any:
     return restore
 
 
+def sanitize_native_diagnostics() -> Any:
+    """Keep Hermes registry exceptions out of Fabric's retained diagnostics."""
+    logger = logging.getLogger("hermes_cli.plugins")
+
+    # The native loader logs arbitrary exception text, including error arguments
+    # from third-party packages. Fabric reports the safe load status separately.
+    def drop_native_diagnostic(_record: logging.LogRecord) -> bool:
+        return False
+
+    logger.addFilter(drop_native_diagnostic)
+
+    def restore() -> None:
+        logger.removeFilter(drop_native_diagnostic)
+
+    return restore
+
+
 def observed_plugins(
-    enabled: Iterable[str], listed: Iterable[Mapping[str, Any]]
+    enabled: Iterable[str],
+    listed: Iterable[Mapping[str, Any]],
+    *,
+    disabled: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
     """Report observations without copying arbitrary plugin exceptions into results."""
     listed = list(listed)
+    enabled = set(enabled)
+    disabled = set(disabled)
     result = []
-    for name in dict.fromkeys(enabled):
+    for name in sorted(enabled | disabled):
         matches = _matches(name, listed)
         loaded = any(row.get("enabled") and not row.get("error") for row in matches)
-        row: dict[str, Any] = {"name": name, "enabled": True, "loaded": loaded}
-        if not loaded:
+        selected = name in enabled and name not in disabled
+        row: dict[str, Any] = {"name": name, "enabled": selected, "loaded": loaded}
+        if selected and not loaded:
             row["error"] = {
                 "code": "hermes_plugin_load_failed",
                 "message": "Enabled plugin failed to load",
