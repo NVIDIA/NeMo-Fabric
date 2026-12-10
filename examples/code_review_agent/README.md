@@ -509,15 +509,15 @@ bash examples/openshell/run-demo.sh \
 
 The model address must be reachable from the sandbox. Unauthenticated mode needs no dummy API key. The launcher generates an endpoint-specific network policy; all command binaries may use that destination, leaving Freehand free to choose its commands. Set `OPENSHELL_CODE_REVIEW_POLICY` to an explicit policy file when the task needs additional network destinations or different filesystem access. Policy controls the environment; it does not filter individual MCP tools.
 
-For authenticated access, set `OPENSHELL_CODE_REVIEW_AUTH=api_key` and use the provider profile setup described above. The default profile uses `NVIDIA_API_KEY`; a custom `OPENSHELL_MODEL_PROVIDER_PROFILE` uses `OPENAI_API_KEY`. Credentials are supplied through OpenShell's provider mechanism rather than copied from the host's Freehand home.
+For authenticated access, select an HTTPS model endpoint allowed by the provider profile, then set `OPENSHELL_CODE_REVIEW_AUTH=api_key` and use the provider profile setup described above. The default profile uses `NVIDIA_API_KEY`; a custom `OPENSHELL_MODEL_PROVIDER_PROFILE` uses `OPENAI_API_KEY`. Credentials are supplied through OpenShell's provider mechanism rather than copied from the host's Freehand home. The supplied provider profile targets NVIDIA's HTTPS endpoint on port 443 and gives the agent a shadow credential. A custom profile must protect the external hop carrying the real credential; the unauthenticated HTTP example above must not be reused for a credentialed remote service.
 
 Both ownership modes run two review turns through `fabric-agent-ctl`, preserving the native session between calls. `OPENSHELL_EXAMPLE_MODE` selects one mode or both. Reports and declared native evidence are saved under `.tmp/code-review-freehand/`; the task uses native command/retry defaults and an explicit 900-second invocation deadline. NeMo Fabric-owned release deletes its sandbox; caller-owned release detaches, and the launcher subsequently cleans up the sandbox it created. Freehand Relay and NeMo Fabric event streaming remain deferred.
 
 
-After building the Freehand example image, the opt-in native qualification checks MCP transports, policy enforcement, warm context, separate runtimes, busy-stop behavior and total deadlines:
+After building the Freehand example image, select an endpoint that accepts unauthenticated Chat Completions requests. The qualification fixture always uses `auth="none"`; an endpoint requiring an API key will not work, even if the earlier code-review example used authenticated access. The opt-in qualification checks MCP transports, policy enforcement, warm context, separate runtimes, busy-stop behavior and total deadlines:
 
 ```bash
-OPENSHELL_EXAMPLE_MODE=fabric_owned \
+OPENSHELL_CODE_REVIEW_AUTH=none OPENSHELL_EXAMPLE_MODE=fabric_owned \
   bash examples/openshell/run-demo.sh tests/e2e/openshell-freehand-workload.sh
 ```
 

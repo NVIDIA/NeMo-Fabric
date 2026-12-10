@@ -40,7 +40,7 @@ The workspace-local `TMPDIR` keeps Harbor's generated Compose files visible to S
 
 ## Prepare the Host and Model
 
-Install the same wheels into an isolated host environment and select the live model. The example below selects explicit no-auth mode. For an authenticated endpoint, select `settings.auth="api_key"`, add `api_key_env="MODEL_API_KEY"`, and pass `--ae 'MODEL_API_KEY=${MODEL_API_KEY}'` to Harbor using your normal credential source.
+Install the same wheels into an isolated host environment and select the live model. The example below selects explicit no-auth mode. For an authenticated remote endpoint, first set `FREEHAND_BASE_URL` to its HTTPS URL, then select `settings.auth="api_key"`, add `api_key_env="MODEL_API_KEY"`, and pass `--ae 'MODEL_API_KEY=${MODEL_API_KEY}'` to Harbor using your normal credential source.
 
 ```bash
 uv venv --python 3.12 "$FREEHAND_RUN_ROOT/host"
