@@ -32,7 +32,7 @@ fn default_timeout() -> f64 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SteerOutcome {
-    /// Hermes accepted the correction for processing.
+    /// Hermes accepted the correction; a turn may finish before consuming it.
     Accepted,
     /// The correction was observed in the active turn context.
     Applied,
@@ -145,13 +145,7 @@ pub fn steer_runtime_with_deadline(
         )?;
         return checked_command_response(response, report);
     }
-    if plan
-        .capabilities
-        .metadata
-        .get("steering")
-        .and_then(Value::as_bool)
-        != Some(true)
-    {
+    if !plan.capabilities.steering {
         report.outcome = SteerOutcome::Unsupported;
         report.reason_code = Some("unsupported_adapter".into());
         return Ok(report);

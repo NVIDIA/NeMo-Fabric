@@ -409,6 +409,8 @@ class _HostState:
     stopping: bool = False
     active_context: RuntimeContext | None = None
     active_result: asyncio.Future | None = None
+    active_stream: bool = False
+    last_invocation_id: str | None = None
     health: health_transport._HealthServer | None = None
     execution: dict[str, Any] | None = None
 
@@ -417,6 +419,10 @@ class _HostState:
         self.runtime_id = None
         self.failed = False
         self.execution = None
+        self.active_context = None
+        self.active_result = None
+        self.active_stream = False
+        self.last_invocation_id = None
 
 
 def _error(
@@ -667,6 +673,28 @@ async def _control_invocation(state, operation, request):
     result = {"outcome": "rejected", "reason_code": "target_inactive"}
 
     if (
+        operation == "steer"
+        and not state.stopping
+        and not state.failed
+        and request.get("runtime_id") == state.runtime_id
+    ):
+        if context is None:
+            return {
+                **result,
+                "reason_code": "target_completed"
+                if request.get("invocation_id") == state.last_invocation_id
+                else "target_starting",
+            }
+        if (
+            state.active_stream
+            and request.get("invocation_id") == context.invocation_id
+        ):
+            return {
+                **result,
+                "outcome": "unsupported",
+                "reason_code": "streaming_unsupported",
+            }
+    if (
         operation != "steer"
         or state.stopping
         or state.failed
@@ -744,6 +772,7 @@ async def _handle_invoke(
         if not done.done():
             done.set_result(None)
         if state.active_result is done:
+            state.last_invocation_id = context.invocation_id
             state.active_context = None
             state.active_result = None
 
@@ -766,26 +795,33 @@ async def _handle_invoke_openai_stream(
         )
     writer, adapter_payload = await _OpenAIStreamWriter.connect(payload)
     request, context = _typed_invocation(adapter_payload)
-    adapter_error: BaseException | None = None
-    output: Any = None
+    state.active_context = context
+    state.active_stream = True
     try:
-        with _invocation_environment(adapter_payload):
-            output = await _adapter_call(
-                "invoke_openai_stream",
-                lambda: invoke(request, context, writer.emit),
-            )
-    except BaseException as error:
-        adapter_error = error
-    try:
-        await writer.finish()
-    except BaseException as finish_error:
+        adapter_error: BaseException | None = None
+        output: Any = None
+        try:
+            with _invocation_environment(adapter_payload):
+                output = await _adapter_call(
+                    "invoke_openai_stream",
+                    lambda: invoke(request, context, writer.emit),
+                )
+        except BaseException as error:
+            adapter_error = error
+        try:
+            await writer.finish()
+        except BaseException as finish_error:
+            if adapter_error is not None:
+                traceback.print_exception(finish_error, file=sys.stderr)
+                raise adapter_error from finish_error
+            raise
         if adapter_error is not None:
-            traceback.print_exception(finish_error, file=sys.stderr)
-            raise adapter_error from finish_error
-        raise
-    if adapter_error is not None:
-        raise adapter_error
-    return _response("invoke_openai_stream", output=_typed_result(output))
+            raise adapter_error
+        return _response("invoke_openai_stream", output=_typed_result(output))
+    finally:
+        state.last_invocation_id = context.invocation_id
+        state.active_context = None
+        state.active_stream = False
 
 
 def _typed_invocation(

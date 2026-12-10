@@ -1179,7 +1179,6 @@ pub(crate) fn adapter_request(
     let started = Instant::now();
     let budget = Duration::try_from_secs_f64(timeout)
         .map_err(|_| std::io::Error::other("invalid deadline"))?;
-    let remaining = || budget.saturating_sub(started.elapsed());
     let control_deadline = if matches!(
         payload.get("operation").and_then(serde_json::Value::as_str),
         Some("cancel" | "steer")
@@ -1205,6 +1204,15 @@ pub(crate) fn adapter_request(
         Some((expires, control_budget))
     } else {
         None
+    };
+    let remaining = || {
+        let relative = budget.saturating_sub(started.elapsed());
+        control_deadline.map_or(relative, |(expiry, _)| {
+            let now = SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            relative.min(Duration::from_millis(expiry).saturating_sub(now))
+        })
     };
     let path = crate::runtime::local_host_directory(runtime_id)
         .map_err(|_| std::io::Error::other("default host storage unavailable"))?

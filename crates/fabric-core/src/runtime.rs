@@ -9599,9 +9599,7 @@ else:
             "q".repeat(131073),
         ] {
             let (root, mut plan) = local_host_plan("success");
-            plan.capabilities
-                .metadata
-                .insert("steering".into(), Value::Bool(true));
+            plan.capabilities.steering = true;
             let runtime = start_runtime(&plan).unwrap();
             let mut request = RunRequest::text("first");
             request.request_id = request_id;

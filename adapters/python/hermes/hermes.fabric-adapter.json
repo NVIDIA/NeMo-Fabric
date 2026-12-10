@@ -516,9 +516,9 @@
         "live",
         "active",
         "ready"
-      ],
-      "steering": true
+      ]
     },
-    "session_resume": true
+    "session_resume": true,
+    "steering": true
   }
 }

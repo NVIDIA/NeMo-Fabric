@@ -35,7 +35,11 @@ class SteerRequest(BaseModel):
 
 
 class SteerReport(BaseModel):
-    """Outcome for the selected invocation; acceptance does not establish application."""
+    """Outcome for the selected invocation.
+
+    ``accepted`` confirms receipt. Hermes may discard an unconsumed correction
+    when the turn ends. ``applied`` confirms observation in the turn context.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     agent_name: str = Field(min_length=1)

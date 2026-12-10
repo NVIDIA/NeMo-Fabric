@@ -829,6 +829,7 @@ class Runtime:
 
         The request ID identifies the original invoke. One deadline covers routing
         and acknowledgement. A lost reply leaves the control outcome uncertain.
+        An accepted correction may be discarded if the turn ends before consuming it.
         """
         return await self._steer(
             request_id=request_id, message=message, timeout_seconds=timeout_seconds

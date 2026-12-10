@@ -222,3 +222,63 @@ async def test_steer_control_reports_only_observed_application(
     finally:
         release.set()
         await invocation
+
+
+async def test_control_distinguishes_starting_from_completed(turn_payload):
+    runtime = MagicMock(spec=["invoke", "steer"])
+    runtime.invoke = AsyncMock(
+        return_value=AgentRunResult(status=AgentRunStatus.SUCCEEDED, output={})
+    )
+    runtime.steer = AsyncMock(return_value=True)
+    state = lifecycle._HostState(runtime=runtime, runtime_id="r")
+    request = dict(
+        runtime_id="r", invocation_id="i", timeout_seconds=1, message="Tuesday"
+    )
+    starting = await lifecycle._control_invocation(state, "steer", request)
+    assert starting["outcome"] == "rejected"
+    assert starting["reason_code"] == "target_starting"
+    runtime.steer.assert_not_awaited()
+    await lifecycle._handle_invoke(state, runtime, turn_payload)
+    completed = await lifecycle._control_invocation(state, "steer", request)
+    assert completed["reason_code"] == "target_completed"
+    runtime.steer.assert_not_awaited()
+
+
+async def test_control_reports_active_openai_stream_as_unsupported(
+    turn_payload, monkeypatch, wait_for_turn_start
+):
+    started, release = asyncio.Event(), asyncio.Event()
+    runtime = MagicMock(spec=["invoke_openai_stream", "steer"])
+
+    async def stream(*args):
+        started.set()
+        await release.wait()
+        return AgentRunResult(status=AgentRunStatus.SUCCEEDED, output={})
+
+    runtime.invoke_openai_stream = AsyncMock(side_effect=stream)
+    runtime.steer = AsyncMock(return_value=True)
+    writer = MagicMock(emit=AsyncMock(), finish=AsyncMock())
+    monkeypatch.setattr(
+        lifecycle._OpenAIStreamWriter,
+        "connect",
+        AsyncMock(return_value=(writer, turn_payload)),
+    )
+    state = lifecycle._HostState(runtime=runtime, runtime_id="r")
+    task = asyncio.create_task(
+        lifecycle._handle_invoke_openai_stream(state, runtime, turn_payload)
+    )
+    try:
+        await wait_for_turn_start(started, task)
+        report = await lifecycle._control_invocation(
+            state,
+            "steer",
+            dict(
+                runtime_id="r", invocation_id="i", timeout_seconds=1, message="Tuesday"
+            ),
+        )
+        assert report["outcome"] == "unsupported"
+        assert report["reason_code"] == "streaming_unsupported"
+        runtime.steer.assert_not_awaited()
+    finally:
+        release.set()
+        await task

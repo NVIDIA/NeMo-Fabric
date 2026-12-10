@@ -369,3 +369,25 @@ async def test_steer_rejects_blank_message_before_native(message):
     with pytest.raises(FabricConfigError):
         await runtime.steer(request_id="q", message=message)
     native.steer_runtime.assert_not_called()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_steering_is_a_typed_runtime_capability(enabled):
+    from nemo_fabric.types import RuntimeCapabilities
+
+    capabilities = RuntimeCapabilities.from_mapping({"steering": enabled})
+    assert capabilities.steering is enabled
+    assert capabilities.to_mapping()["steering"] is enabled
+
+
+def test_hermes_descriptor_advertises_typed_steering():
+    from nemo_fabric import Fabric, FabricConfig, HarnessConfig, MetadataConfig
+
+    plan = Fabric().plan(
+        FabricConfig(
+            metadata=MetadataConfig(name="steer"),
+            harness=HarnessConfig(adapter_id="nvidia.fabric.hermes"),
+        )
+    )
+    assert plan.capabilities.steering is True
+    assert "steering" not in plan.capabilities.metadata

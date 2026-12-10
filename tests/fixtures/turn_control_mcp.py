@@ -8,10 +8,13 @@ import os
 import time
 from pathlib import Path
 
-from mcp.server.fastmcp import FastMCP
+try:
+    from mcp.server import MCPServer
+except ImportError:
+    from mcp.server.fastmcp import FastMCP as MCPServer
 
 ROOT = Path(os.environ["FABRIC_TURN_CONTROL_STATE"])
-server = FastMCP("regression")
+server = MCPServer("regression")
 
 
 @server.tool()
