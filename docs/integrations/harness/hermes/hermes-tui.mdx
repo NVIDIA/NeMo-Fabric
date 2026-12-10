@@ -11,7 +11,7 @@ Start with [hermes.mdx](./hermes.mdx) for shared setup and an overview of all fo
 
 NVIDIA NeMo Fabric's terminal path attaches a prebuilt Hermes terminal renderer to a runtime-owned TUI service. This fourth client path shares the dashboard's execution backend; it does not create a fourth backend or invoke the embedded SDK agent.
 
-**Experimental terminal interface:** The `interfaces.terminal` configuration, including `terminal.port`, the `tui.json` and `tui.token` attachment files, and the `nemo_fabric_adapters.hermes.terminal` helper may change across releases until they meet the [stability criteria](#stability-criteria). Compatibility across releases is not guaranteed for these surfaces.
+**Experimental terminal interface:** The `interfaces.terminal` configuration, including `terminal.port`, the `tui.json` and `tui.token` attachment files, and the `nemo_fabric_adapters.hermes.terminal` helper may change until they meet the [stability criteria](#stability-criteria). Compatibility across releases is not guaranteed for these surfaces.
 
 ## Installation
 
@@ -60,16 +60,22 @@ Terminal clients start independent native conversations by default. Detaching le
 
 ## Stop With a Terminal Attached
 
-Stopping the runtime does not close attached terminal clients: each client is the user's own process, not one the runtime owns. Before stop returns, it does the following:
+Stopping the runtime does not close attached terminal clients, because each client is the user's own process. Before stop returns, it does the following:
 
-- Stops the TUI backend, which ends any turn still in progress. That turn gets no reply.
+- Stops the TUI backend, which ends any turn still in progress without a reply.
 - Tries to remove `tui.json` and `tui.token`.
 
-Removing these files is best-effort. If a file cannot be removed, for example because the `interfaces` folder is not writable, stop logs the error and still returns. Stopping the same runtime again retries the removal. With `runtime.keep_state`, a later runtime that finds a leftover file it cannot remove fails to start with `hermes_interface_cleanup_failed`. Check the adapter's log output for removal errors, and make the `interfaces` folder writable again before you restart.
+An attached terminal stays open, reports that its connection to Hermes was lost, and keeps trying to reconnect. Each runtime issues a new credential, so the client cannot reach a later runtime, even one on the same port. Close the client, then attach again using the new runtime's `tui.json`.
 
-An attached terminal stays open, reports that its connection to Hermes was lost, and keeps trying to reconnect. It cannot reach a later runtime, even one on the same port, because each runtime issues a new credential. Close the client, then attach again using the new runtime's `tui.json`.
+With `runtime.keep_state`, Hermes keeps the conversation history it saved before the stop. This includes the prompt of a turn that stop cut off, but no reply to it.
 
-When the runtime keeps its state (`runtime.keep_state`), Hermes keeps the conversation history it saved before the stop. This includes the prompt of a turn that stop cut off, but no reply to it.
+Removing the attachment files is best-effort:
+
+- If a file cannot be removed, for example because the `interfaces` folder is not writable, stop logs the error and still returns.
+- Stopping the same runtime again retries the removal.
+- With `runtime.keep_state`, a later runtime that finds a leftover file it cannot remove fails to start with `hermes_interface_cleanup_failed`.
+
+Check the adapter's log output for removal errors, and make the `interfaces` folder writable again before you restart.
 
 ## Results, Relay, and Testing
 
@@ -82,6 +88,6 @@ Use the [TUI example](../../../../examples/interfaces/hermes/README.md#4-termina
 The terminal interface remains experimental until it meets all of the following criteria:
 
 - **Contract:** The `interfaces.terminal` settings, the version 1 `tui.json` descriptor, `tui.token`, and the helper's `--connection` option are fixed. An incompatible change requires a new descriptor version, and the helper continues to accept version 1 for at least one release.
-- **Transports:** Local loopback attachment is qualified against each pinned Hermes version. Attachment through an OpenShell port forward is unqualified. It must pass the same tests, or the stable contract must exclude it.
+- **Transports:** Local loopback attachment is qualified against each pinned Hermes version. Attachment through an OpenShell port forward, currently unqualified, passes the same tests or is excluded from the stable contract.
 - **Tests:** CI runs Hermes's own terminal renderer and browser chat (`/api/pty`) against a managed runtime for each pinned Hermes version. The tests cover a completed turn, refused credentials, and stopping the runtime while a terminal is attached mid-turn, followed by a clean attachment to the next runtime.
 - **Behavior:** Stopping with a terminal attached behaves as described in [Stop With a Terminal Attached](#stop-with-a-terminal-attached). The [shared limitations](./hermes.mdx#limitations-and-planned-work) for TUI approvals and for detaching during an active turn are resolved, or documented as supported behavior.
