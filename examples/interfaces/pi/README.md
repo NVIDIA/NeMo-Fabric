@@ -19,13 +19,18 @@ npm run build --prefix adapters/typescript --workspace nemo-fabric-adapters-comm
 npm run build --prefix adapters/typescript --workspace nemo-fabric-adapters-pi
 ```
 
-Set the model and the variable that holds its key. The default provider is `nvidia`; pass `--provider` for another one, and `--api openai-completions` (or another Pi wire protocol) for a gateway-served model that Pi doesn't ship; the script then declares it as a text model with `--context-window` (default 32768):
+Set the model and the variable that holds its key:
 
 ```bash
 export MODEL_NAME="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
 export MODEL_BASE_URL="https://integrate.api.nvidia.com/v1"
 export MODEL_API_KEY="YOUR_MODEL_API_KEY"
 ```
+
+The default provider is `nvidia`. For another model, pass these options to the script:
+
+- `--provider` selects another provider.
+- `--api openai-completions`, or another Pi wire protocol, declares a gateway-served model that Pi doesn't ship. The script declares it as a text model with `--context-window` (default 32768).
 
 ## Continue a Terminal Conversation in a New Runtime
 
@@ -45,7 +50,7 @@ Every runtime of the agent uses the same Pi directory, `<artifacts>/.fabric/stat
 | Path | Kept across runtimes |
 | --- | --- |
 | `pi-sessions/` | Yes. Terminal conversations. |
-| `pi-agent/auth.json` | Yes, except a login for the configured provider, which each start removes so the runtime's key applies. Logins that Pi saved itself, for example after `/login`. |
+| `pi-agent/auth.json` | Yes. Logins that Pi saved itself, for example after `/login`, except a login for the configured provider, which each start removes so the runtime's key applies. |
 | `pi-agent/settings.json`, `models.json`, `mcp.json`, `SYSTEM.md` | No. Rewritten from `FabricConfig` at each start; changes made in Pi's `/settings` don't survive. |
 | `interfaces/` | No. The launcher, `tui.json` and `tui.clients` belong to the running runtime. A start removes the ones a runtime that ended without stop left behind, and closes its terminal UIs first. |
 

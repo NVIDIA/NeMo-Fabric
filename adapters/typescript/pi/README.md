@@ -333,21 +333,25 @@ With the terminal interface or `runtime.keep_state`, which keep the endpoint on
 disk, startup refuses a `base_url` that carries a user name or password
 (`pi_base_url_credentials_unsupported`) or doesn't parse (`pi_base_url_invalid`).
 
-Only the terminal UI reads `mcp.json`. It holds the configured MCP servers as
-`FabricConfig` gives them, including any literal stdio `env` values, so every
-file and directory is readable only by its owner, and `stop`, or a failed start,
-removes it. Values are escaped for Pi's configuration syntax, so the terminal UI
-reads the same values as the session and never runs one as a shell command.
-Header `${NAME}` references stay references; the terminal UI resolves them from
-the runtime's environment (see [Open the Terminal TUI](#open-the-terminal-tui)).
-A reference to a variable whose value is empty is resolved in the file instead,
-because Pi would treat an empty value as missing and an empty value holds no
-secret.
-The session itself receives its MCP servers in memory. Each start
-removes an `APPEND_SYSTEM.md` from the directory, and the session doesn't load
-one, because `FabricConfig` never configures an appended system prompt. Pi can
-add its own cache files, such as `models-store.json`. A directory that can't be
-written fails startup with `pi_runtime_directory_unavailable`.
+Only the terminal UI reads `mcp.json`; the session receives its MCP servers in
+memory. `mcp.json` holds the configured MCP servers as `FabricConfig` gives
+them, including any literal stdio `env` values:
+
+- Every file and directory is readable only by its owner, and `stop`, or a
+  failed start, removes `mcp.json`.
+- Values are escaped for Pi's configuration syntax, so the terminal UI reads the
+  same values as the session and never runs one as a shell command.
+- Header `${NAME}` references stay references; the terminal UI resolves them
+  from the runtime's environment (see
+  [Open the Terminal TUI](#open-the-terminal-tui)). A reference to a variable
+  whose value is empty is resolved in the file instead, because Pi would treat
+  an empty value as missing and an empty value holds no secret.
+
+Each start removes an `APPEND_SYSTEM.md` from the directory, and the session
+doesn't load one, because `FabricConfig` never configures an appended system
+prompt. Pi can add its own cache files, such as `models-store.json`. A
+directory that can't be written fails startup with
+`pi_runtime_directory_unavailable`.
 
 ## Keep State Across Runtimes
 
@@ -369,7 +373,7 @@ directories, as the Hermes adapter uses the state folder as its Hermes home:
   conversation interleave their entries. To choose a conversation, use
   `--resume` or `/resume`.
 - **Configuration is not.** Each start rewrites `settings.json` and
-  `models.json` from FabricConfig, writes or removes `SYSTEM.md` and
+  `models.json` from `FabricConfig`, writes or removes `SYSTEM.md` and
   `mcp.json` to match it, and removes `APPEND_SYSTEM.md`, so changes made from
   Pi, such as `/settings`, don't survive a new runtime.
 - **Logins Pi saved itself are kept, except the configured provider's.**
@@ -512,16 +516,19 @@ config.harness.settings["sdk"] = {"enabled": False}
 config.harness.settings["interfaces"] = {"terminal": {}}
 ```
 
-The runtime still resolves FabricConfig, writes the agent directory, checks that
-the selected model resolves, and publishes the launcher, but it creates no
-embedded session. Your application can still start, check, and stop it through
-the NeMo Fabric SDK. Invocation returns a failed `RunResult` with
-`pi_sdk_disabled`. Startup fails with `pi_no_execution_path` when neither path
-is enabled, and with `pi_execution_path_conflict` when both are. Startup checks
-the configured module tool definitions and paths without importing the modules;
-each terminal UI loads them in its own process, so a tool's setup runs once for
-each terminal UI. With NeMo Relay telemetry enabled, the runtime still runs its
-Relay gateway, for terminal TUI turns.
+The runtime still resolves `FabricConfig`, writes the agent directory, checks
+that the selected model resolves, and publishes the launcher, but it creates no
+embedded session:
+
+- Your application can still start, check, and stop it through the NeMo Fabric
+  SDK. Invocation returns a failed `RunResult` with `pi_sdk_disabled`.
+- Startup fails with `pi_no_execution_path` when neither path is enabled, and
+  with `pi_execution_path_conflict` when both are.
+- Startup checks the configured module tool definitions and paths without
+  importing the modules. Each terminal UI loads them in its own process, so a
+  tool's setup runs once for each terminal UI.
+- With NeMo Relay telemetry enabled, the runtime still runs its Relay gateway,
+  for terminal TUI turns.
 
 The same config works on both paths: the terminal TUI reads everything else
 from the agent directory, the launcher, and the runtime's environment socket. A
@@ -596,33 +603,6 @@ On a `noexec` mount, run it as `sh <launcher path>`.
   runtime: with `runtime.keep_state`, a later runtime of the agent publishes
   `tui.json` at the same path, and an older launcher must not start Pi with its
   own arguments under that runtime.
-- Each terminal UI registers its process ID and process identity (its start
-  time, from `/proc` or `ps`) under `interfaces/tui.clients` before it fetches
-  the runtime's environment and rewrites the registration with a heartbeat.
-  Its supervisor checks `tui.json` every 500 ms; once the file is gone or names
-  another runtime, it asks Pi to shut down, and sends the terminal UI SIGTERM
-  2 seconds later if Pi has deferred the shutdown, as it does while a command
-  runs. A terminal UI that can't identify or register itself closes instead
-  of running unmanaged, and the terminal interface needs `/proc` or `ps` on the
-  host (`pi_terminal_unsupported_platform`). `stop` stops them as the Hermes
-  adapter stops its interfaces: it removes `tui.json`, closes the environment
-  socket, sends SIGTERM to each registered terminal UI's process group, waits up
-  to 5 seconds, then sends SIGKILL. The recorded identity alone decides which
-  processes it signals, and `stop` checks it again before each signal: a
-  suspended terminal UI is still stopped, whatever its heartbeat says, and a
-  process that later reused a closed terminal UI's PID isn't signalled. If a
-  registration can't be verified (it can't be read, its identity can't be
-  looked up, or it was recorded by `ps` where the runtime reads `/proc`), or a
-  signal is denied, `stop` keeps that registration, doesn't signal it, and
-  fails with `pi_interface_cleanup_incomplete`, so a retried stop can verify
-  it. A terminal UI that still runs 2 seconds after SIGKILL, for example while
-  it waits on a slow disk, keeps its registration and fails `stop` the same
-  way. If removing `tui.json` and closing terminal UIs both fail, `stop` fails
-  with `pi_interface_cleanup_failed` and lists both causes. OpenShell denies
-  process-group signals, so in a sandbox only the terminal UI's own process is
-  signalled, and processes its tools started can outlive the runtime. If the
-  adapter host is killed, `tui.json` can remain until the sandbox is replaced
-  or, with `runtime.keep_state`, until the agent's next runtime starts.
 - The agent runs as the same user and can modify the launcher.
 - Pi's terminal UI asks no approvals; tools run as configured.
 - Pi runs offline: it doesn't download `fd` or `ripgrep`. Install them in the
@@ -633,6 +613,47 @@ On a `noexec` mount, run it as `sh <launcher path>`.
   requests go through the runtime's gateway, and each terminal UI is its own
   Relay session, with its own ATIF trajectory under the runtime's Relay output.
   The gateway stops with the runtime, after open terminal UIs close.
+
+### Stop Terminal UIs
+
+Each terminal UI registers its process ID and process identity (its start time,
+from `/proc` or `ps`) under `interfaces/tui.clients` before it fetches the
+runtime's environment, and rewrites the registration with a heartbeat. A
+terminal UI that can't identify or register itself closes instead of running
+unmanaged, and the terminal interface needs `/proc` or `ps` on the host
+(`pi_terminal_unsupported_platform`).
+
+Its supervisor checks `tui.json` every 500 ms. After the file is gone or names
+another runtime, it asks Pi to shut down, and sends the terminal UI SIGTERM 2
+seconds later if Pi has deferred the shutdown, as it does while a command runs.
+
+`stop` stops terminal UIs as the Hermes adapter stops its interfaces:
+
+1. It removes `tui.json` and closes the environment socket.
+2. It sends SIGTERM to each registered terminal UI's process group, waits up to
+   5 seconds, then sends SIGKILL.
+
+`stop` handles the following cases:
+
+- **Identity:** The recorded identity alone decides which processes `stop`
+  signals, and `stop` checks it again before each signal: a suspended terminal
+  UI is still stopped, whatever its heartbeat says, and a process that later
+  reused a closed terminal UI's PID isn't signalled.
+- **Unverified or surviving terminal UIs:** If a registration can't be verified
+  (it can't be read, its identity can't be looked up, or it was recorded by
+  `ps` where the runtime reads `/proc`), or a signal is denied, `stop` keeps
+  that registration, doesn't signal it, and fails with
+  `pi_interface_cleanup_incomplete`, so a retried stop can verify it. A
+  terminal UI that still runs 2 seconds after SIGKILL, for example while it
+  waits on a slow disk, keeps its registration and fails `stop` the same way.
+- **Combined failures:** If removing `tui.json` and closing terminal UIs both
+  fail, `stop` fails with `pi_interface_cleanup_failed` and lists both causes.
+- **OpenShell:** OpenShell denies process-group signals, so in a sandbox only
+  the terminal UI's own process is signalled, and processes its tools started
+  can outlive the runtime.
+- **Killed host:** If the adapter host is killed, `tui.json` can remain until
+  the sandbox is replaced or, with `runtime.keep_state`, until the agent's next
+  runtime starts.
 
 ### Terminal TUI Limitations
 
@@ -648,7 +669,8 @@ On a `noexec` mount, run it as `sh <launcher path>`.
   UIs loaded the files at start and don't see them, and a new runtime writes its
   own directory from FabricConfig, or rewrites the kept one.
 - Terminal UI turns produce no NeMo Fabric run results or usage. With NeMo
-  Relay telemetry enabled, Relay captures them as described below, but they
+  Relay telemetry enabled, Relay captures them as described in
+  [Open the Terminal TUI](#open-the-terminal-tui), but they
   aren't in any invocation's `relay_artifacts`.
 - Open terminal UIs don't change the runtime's health, and their turns aren't
   observed, so a passing check reports activity as `unknown`.
