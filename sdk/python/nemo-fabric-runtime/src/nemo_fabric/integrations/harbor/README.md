@@ -140,11 +140,13 @@ session in a trial. The task runner groups the files by ATIF `session_id`:
   shutdown, such as Hermes's post-task skill review, are left in place and
   listed under `excluded` with reason `not_attributed_to_invocation`.
 - **Anything else** fails with `trajectory_ambiguous`. This covers several
-  sessions without exactly one declared, turns from different agents, and
-  steps without a valid timestamp. Each turn spans its earliest to latest
-  step timestamp, and the turns' spans must not overlap; steps within one
-  turn need not be in time order, because Relay can stamp a turn's closing
-  step before the step that precedes it.
+  sessions without exactly one declared, and, when a session's turns are
+  merged, turns from different agents or with a step that lacks a valid
+  timestamp. Each merged turn spans its earliest to latest step timestamp,
+  and the turns' spans must not overlap; steps within one turn need not be
+  in time order, because Relay can stamp a turn's closing step before the
+  step that precedes it. A session in a single file is not checked for
+  timestamps.
 
 ### Trajectory Retention
 
