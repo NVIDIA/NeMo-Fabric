@@ -318,7 +318,7 @@ When Relay is enabled, the adapter does the following:
 - Loads the plugin from `plugins.load.paths` and passes it NeMo Fabric's resolved Relay configuration unchanged.
 - Grants the plugin the conversation hook access it needs for LLM and tool payloads. Enabling Relay is the approval for the plugin and this access.
 - Doesn't create a `plugins.allow` list, which would block every plugin it doesn't name. With `runtime.keep_state=true` and an existing retained `plugins.allow`, it adds `nemo-relay` while Relay is enabled and removes it when Relay is disabled.
-- Checks the plugin before the Gateway starts. After the Gateway is ready, it calls `plugins.list` and `nemoRelay.status` to confirm that the plugin loaded and its outputs are running. A degraded status, such as a warning about merged operator policy, is logged and reported in `relay_runtime.status`.
+- Checks the plugin before the Gateway starts. After the Gateway is ready, it calls `plugins.list` and `nemoRelay.status` to confirm that the plugin loaded and its outputs are running. A degraded status, such as a warning about merged operator policy, is logged and reported in `relay_runtime.status`. Start still succeeds, so check this field: operator policy in `/etc/nemo-relay/plugins.toml` can redact LLM and message content in the trajectory, for example with the `pii_redaction` `trajectory_context` preset.
 
 Support depends on who owns the Gateway:
 
