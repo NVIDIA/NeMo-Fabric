@@ -10075,6 +10075,12 @@ else:
         ] {
             let (root, mut plan) = local_host_plan("success");
             plan.capabilities.cancellation = true;
+            plan.adapter_descriptor
+                .as_mut()
+                .unwrap()
+                .descriptor
+                .capabilities
+                .cancellation = true;
             let runtime = start_runtime(&plan).unwrap();
             let mut request = RunRequest::text("first");
             request.request_id = request_id;

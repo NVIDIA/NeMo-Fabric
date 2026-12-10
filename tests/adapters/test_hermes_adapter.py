@@ -4543,15 +4543,14 @@ async def test_cancel_native_interrupt_keeps_host_loop_responsive(
     try:
         assert await asyncio.to_thread(invoking.wait, 2)
         control = asyncio.create_task(runtime.cancel(context))
-        while not entered.is_set():
-            await asyncio.sleep(0.001)
+        async with asyncio.timeout(2):
+            while not entered.is_set():
+                await asyncio.sleep(0.001)
         assert not control.done(), "native interruption must run outside the event loop"
     finally:
         release.set()
-        if control is not None:
-            await control
         finish.set()
-        await task
+        await asyncio.gather(task, *([control] if control is not None else []))
 
 
 
@@ -4599,7 +4598,7 @@ async def test_cancel_readiness_blocks_an_active_followup(started_hermes_runtime
 
 
 async def test_cancel_worker_rejects_expired_deadline_before_native_dispatch(
-    started_hermes_runtime,
+    started_hermes_runtime, monkeypatch
 ):
     import time
     from dataclasses import replace
@@ -4607,18 +4606,32 @@ async def test_cancel_worker_rejects_expired_deadline_before_native_dispatch(
     runtime, _ = started_hermes_runtime
     context = replace(
         _runtime_context(runtime_id=runtime._runtime_id),
-        deadline_millis=int(time.time() * 1000) + 100,
+        deadline_millis=int(time.time() * 1000) + 10_000,
     )
     runtime._control_invocation_id = context.invocation_id
-    runtime._turn_control_lock.acquire()
+    now = [10.0]
+    clock = MagicMock(wraps=time)
+    clock.monotonic.side_effect = lambda: now[0]
+    monkeypatch.setattr(adapter, "time", clock)
+    lock = runtime._turn_control_lock
+    attempted = threading.Event()
+    mock_lock = MagicMock()
+
+    def acquire():
+        attempted.set()
+        return lock.acquire()
+
+    mock_lock.__enter__.side_effect = acquire
+    mock_lock.__exit__.side_effect = lambda *args: lock.release()
+    runtime._turn_control_lock = mock_lock
+    lock.acquire()
     task = asyncio.create_task(runtime.cancel(context))
     try:
-        await asyncio.sleep(0)
-        # Keep the event loop from processing timeout cancellation while the deadline passes.
-        time.sleep(0.15)
+        assert await asyncio.to_thread(attempted.wait, 2)
+        now[0] += 11
     finally:
-        runtime._turn_control_lock.release()
-    assert await task is False
+        lock.release()
+    assert await asyncio.wait_for(task, 2) is False
     runtime._agent.hard_interrupt.assert_not_called()
 
 
@@ -4765,3 +4778,106 @@ async def test_watchdog_interruption_preserves_failure_reason(started_hermes_run
     assert result.status == AgentRunStatus.FAILED
     assert result.error.code == "hermes_interrupted"
     assert result.error.message == "turn liveness watchdog: stalled"
+
+
+async def test_cancel_during_authentication_never_starts_model_work(
+    started_hermes_runtime,
+):
+    runtime, turn = started_hermes_runtime
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def authenticate():
+        entered.set()
+        await release.wait()
+
+    runtime._authenticate_mcp_servers = AsyncMock(side_effect=authenticate)
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+    invocation = asyncio.create_task(
+        runtime.invoke(AgentRunRequest(input="Monday"), context)
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert await runtime.cancel(context)
+        turn.assert_not_called()
+        release.set()
+        result = await asyncio.wait_for(asyncio.shield(invocation), 2)
+        assert result.status == AgentRunStatus.CANCELLED
+        turn.assert_not_called()
+    finally:
+        release.set()
+        await asyncio.gather(invocation, return_exceptions=True)
+
+
+async def test_authentication_failure_releases_cancellation_target(
+    started_hermes_runtime,
+):
+    runtime, turn = started_hermes_runtime
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+    runtime._authenticate_mcp_servers = AsyncMock(side_effect=ValueError("auth failed"))
+    with pytest.raises(ValueError, match="auth failed"):
+        await runtime.invoke(AgentRunRequest(input="Monday"), context)
+    assert runtime._active_invoke_task is None
+    assert runtime._control_invocation_id is None
+    assert not await runtime.cancel(context)
+    turn.assert_not_called()
+
+
+@pytest.mark.parametrize("auth_expired", [False, True])
+async def test_authentication_cancel_keeps_host_responsive_and_deadline_precedence(
+    started_hermes_runtime, auth_expired
+):
+    from dataclasses import replace
+    import time
+
+    runtime, turn = started_hermes_runtime
+    authenticating, finish_auth = asyncio.Event(), asyncio.Event()
+    interrupt_entered, release_interrupt = threading.Event(), threading.Event()
+
+    async def authenticate():
+        authenticating.set()
+        await finish_auth.wait()
+
+    def interrupt():
+        interrupt_entered.set()
+        assert release_interrupt.wait(2)
+
+    runtime._authenticate_mcp_servers = AsyncMock(side_effect=authenticate)
+    runtime._agent.hard_interrupt.side_effect = interrupt
+    context = replace(
+        _runtime_context(runtime_id=runtime._runtime_id),
+        deadline_millis=int(time.time() * 1000) + (50 if auth_expired else 5000),
+    )
+    invocation = asyncio.create_task(
+        runtime.invoke(AgentRunRequest(input="Monday"), context)
+    )
+    control = None
+    fallback = threading.Timer(0.5, release_interrupt.set)
+    try:
+        await asyncio.wait_for(authenticating.wait(), 2)
+        control = asyncio.create_task(
+            runtime.cancel(
+                replace(context, deadline_millis=int(time.time() * 1000) + 5000)
+            )
+        )
+        assert await asyncio.to_thread(interrupt_entered.wait, 2)
+        fallback.start()
+        finish_auth.set()
+        await asyncio.sleep(0.1)
+        assert not release_interrupt.is_set(), (
+            "native cancellation blocked the host event loop"
+        )
+        release_interrupt.set()
+        assert await control
+        result = await asyncio.wait_for(invocation, 2)
+        assert result.status == (
+            AgentRunStatus.FAILED if auth_expired else AgentRunStatus.CANCELLED
+        )
+        assert result.error.code == ("timeout" if auth_expired else "turn_cancelled")
+        turn.assert_not_called()
+    finally:
+        fallback.cancel()
+        release_interrupt.set()
+        finish_auth.set()
+        await asyncio.gather(
+            invocation, *([control] if control else []), return_exceptions=True
+        )

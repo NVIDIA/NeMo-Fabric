@@ -184,3 +184,85 @@ async def test_cancel_bridge_rejects_invalid_expiry(
     )
     assert response["error"]["code"] == "invalid_request"
     mock_runtime._cancel.assert_not_awaited()
+
+
+@pytest.mark.skipif(transport.fcntl is None, reason="Unix socket transport")
+async def test_cancel_expired_before_connect_has_no_effects(monkeypatch, socket_path):
+    import time
+
+    connect = AsyncMock()
+    monkeypatch.setattr(asyncio, "open_unix_connection", connect)
+    response = await transport.client(
+        dict(
+            interface_version=2,
+            operation="cancel",
+            agent="demo",
+            runtime_id="r",
+            request_id="q",
+            timeout_seconds=1,
+            deadline_monotonic=time.monotonic() - 1,
+        ),
+        socket_path=socket_path,
+    )
+    assert response["error"]["code"] == "control_timeout"
+    assert response["error"]["effects"] == "none"
+    connect.assert_not_awaited()
+
+
+@pytest.mark.skipif(transport.fcntl is None, reason="Unix socket transport")
+async def test_cancel_decode_cannot_confirm_after_deadline(monkeypatch, socket_path):
+    import json
+    import time
+    from nemo_fabric.runtime_server import protocol
+
+    response = protocol.envelope(
+        "cancel",
+        dict(
+            agent_name="demo",
+            runtime_id="r",
+            request_id="q",
+            invocation_id="i",
+            outcome="cancelled",
+            reason_code=None,
+            session_readiness="unknown",
+            tool_effects="unknown",
+        ),
+        changed=False,
+    )
+
+    async def handle(reader, writer):
+        try:
+            await reader.readline()
+            writer.write(json.dumps(response).encode() + b"\n")
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    validate = transport.validate_response
+
+    def slow_validate(*args, **kwargs):
+        result = validate(*args, **kwargs)
+        time.sleep(0.15)
+        return result
+
+    server = await asyncio.start_unix_server(handle, path=socket_path)
+    try:
+        monkeypatch.setattr(transport, "validate_response", slow_validate)
+        result = await transport.client(
+            dict(
+                interface_version=2,
+                operation="cancel",
+                agent="demo",
+                runtime_id="r",
+                request_id="q",
+                timeout_seconds=0.1,
+            ),
+            socket_path=socket_path,
+        )
+        assert result["status"] == "failed"
+        assert result["error"]["code"] == "control_timeout"
+        assert result["error"]["effects"] == "unknown"
+    finally:
+        server.close()
+        await server.wait_closed()

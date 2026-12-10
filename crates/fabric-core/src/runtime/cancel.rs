@@ -17,7 +17,7 @@ pub struct CancelRequest {
     #[schemars(
         length(min = 1),
         regex(
-            pattern = r"^[^\u0000]*[^\u0000\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\u0000]*$"
+            pattern = r"^[^\u0000]*[^\u0000\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\u0000]*$"
         )
     )]
     pub request_id: String,
@@ -118,11 +118,7 @@ pub fn cancel_runtime_with_deadline(
 ) -> Result<CancelReport> {
     let entered_at = SystemTime::now();
     let started = Instant::now();
-    if request
-        .request_id
-        .chars()
-        .all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
-        || request.request_id.contains('\0')
+    if !super::valid_request_id(&request.request_id)
         || !request.timeout_seconds.is_finite()
         || !(0.0 < request.timeout_seconds && request.timeout_seconds <= 300.0)
         || runtime.agent_name != plan.agent_name
@@ -179,10 +175,15 @@ pub fn cancel_runtime_with_deadline(
             Some(remaining.ceil() as u64),
             crate::config::ResponseLimits::default(),
             Some(deadline_millis),
-        )?;
-        return checked_command_response(response, report);
+        );
+        return checked_provider_response(response, report);
     }
-    if !plan.capabilities.cancellation {
+    if !plan.capabilities.cancellation
+        || !plan
+            .adapter_descriptor
+            .as_ref()
+            .is_some_and(|adapter| adapter.descriptor.capabilities.cancellation)
+    {
         report.outcome = CancelOutcome::Unsupported;
         report.reason_code = Some("unsupported_adapter".into());
         return Ok(report);
@@ -208,7 +209,10 @@ pub fn cancel_runtime_with_deadline(
         return Ok(report);
     };
     if let Some(completed) = target.result {
-        set_prior_completed_outcome(&mut report, completed.status);
+        set_prior_completed_outcome(
+            &mut report,
+            super::response_limits::terminal_status(&completed),
+        );
         return Ok(report);
     }
     let remaining = remaining_budget();
@@ -219,11 +223,24 @@ pub fn cancel_runtime_with_deadline(
     }
     let payload = json!({"operation":"cancel", "runtime_id":runtime.runtime_id,
         "invocation_id":target.handle.invocation_id,"timeout_seconds":remaining, "deadline_millis": deadline_millis });
-    let report = match crate::check::adapter_request(&runtime.runtime_id, &payload, Duration::from_secs_f64(remaining)) {
+    let report = match crate::check::adapter_request(
+        &runtime.runtime_id,
+        &payload,
+        Duration::from_secs_f64(remaining),
+    ) {
         Ok(value) => {
             // Adapter reports carry only outcome evidence; identity is supplied by the reservation.
             let mut full = serde_json::to_value(&report).map_err(FabricError::SerializeJson)?;
-            let Some(fields) = value.as_object() else {
+            let Some(fields) = value.as_object().filter(|fields| {
+                [
+                    "outcome",
+                    "reason_code",
+                    "session_readiness",
+                    "tool_effects",
+                ]
+                .iter()
+                .all(|key| fields.contains_key(*key))
+            }) else {
                 report.outcome = CancelOutcome::Unknown;
                 report.reason_code = Some("control_unconfirmed".into());
                 return Ok(report);
@@ -263,7 +280,9 @@ pub fn cancel_runtime_with_deadline(
             Ok(target.map(|target| {
                 (
                     target.handle.invocation_id,
-                    target.result.map(|result| result.status),
+                    target
+                        .result
+                        .map(|result| super::response_limits::terminal_status(&result)),
                 )
             }))
         },
@@ -295,7 +314,10 @@ fn confirm_stored_result(
     remaining: impl Fn() -> f64,
 ) -> Result<CancelReport> {
     let completed_rejection = report.outcome == CancelOutcome::Rejected
-        && report.reason_code.as_deref() == Some("target_completed");
+        && matches!(
+            report.reason_code.as_deref(),
+            Some("target_completed" | "target_inactive")
+        );
     if !completed_rejection
         && !matches!(
             report.outcome,
@@ -317,7 +339,6 @@ fn confirm_stored_result(
             }
             report.outcome = CancelOutcome::Pending;
             report.reason_code = Some("turn_result_pending".into());
-            report.session_readiness = SessionReadiness::Blocked;
             return Ok(report);
         }
         let stored = match lookup() {
@@ -359,13 +380,27 @@ fn confirm_stored_result(
             }
             report.outcome = CancelOutcome::Pending;
             report.reason_code = Some("turn_result_pending".into());
-            report.session_readiness = SessionReadiness::Blocked;
             return Ok(report);
         }
         if completed_rejection {
             return Ok(report);
         }
         std::thread::sleep(Duration::from_secs_f64(budget.min(0.01)));
+    }
+}
+
+fn checked_provider_response(
+    response: Result<crate::task_command::TaskCommandResponse>,
+    mut report: CancelReport,
+) -> Result<CancelReport> {
+    match response {
+        Ok(value) => checked_command_response(value, report),
+        Err(FabricError::EnvironmentProviderOperation { code, .. }) if code == "probe_timeout" => {
+            report.outcome = CancelOutcome::Unknown;
+            report.reason_code = Some("control_timeout".into());
+            Ok(report)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -393,7 +428,10 @@ fn checked_command_response(
 }
 
 fn checked_report(value: Value, mut fallback: CancelReport) -> Result<CancelReport> {
-    if let Ok(report) = serde_json::from_value::<CancelReport>(value) {
+    if value.get("invocation_id").is_some()
+        && value.get("reason_code").is_some()
+        && let Ok(report) = serde_json::from_value::<CancelReport>(value)
+    {
         if report.agent_name == fallback.agent_name
             && report.runtime_id == fallback.runtime_id
             && report.request_id == fallback.request_id
@@ -425,6 +463,43 @@ fn valid_reason_code(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_timeout_returns_a_typed_control_report() {
+        let fallback: CancelReport = serde_json::from_value(json!({"agent_name":"a", "runtime_id":"r", "request_id":"q", "invocation_id":null, "outcome":"rejected", "reason_code":"target_inactive", "session_readiness":"unknown", "tool_effects":"unknown"})).unwrap();
+        let report = checked_provider_response(
+            Err(FabricError::EnvironmentProviderOperation {
+                operation: "command".into(),
+                provider: "openshell".into(),
+                code: "probe_timeout".into(),
+                message: "deadline expired".into(),
+            }),
+            fallback,
+        )
+        .unwrap();
+        assert_eq!(report.outcome, CancelOutcome::Unknown);
+        assert_eq!(report.reason_code.as_deref(), Some("control_timeout"));
+    }
+
+    #[test]
+    fn remote_reports_require_explicit_nullable_fields() {
+        let value = json!({"agent_name":"agent", "runtime_id":"runtime", "request_id":"request", "invocation_id":null, "outcome":"rejected", "reason_code":null , "session_readiness":"unknown", "tool_effects":"unknown"});
+        let fallback: CancelReport = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            checked_report(value.clone(), fallback.clone())
+                .unwrap()
+                .outcome,
+            CancelOutcome::Rejected
+        );
+        for key in ["reason_code", "invocation_id"] {
+            let mut missing = value.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert_eq!(
+                checked_report(missing, fallback.clone()).unwrap().outcome,
+                CancelOutcome::Unknown
+            );
+        }
+    }
 
     #[test]
     fn openshell_cancel_rejections_preserve_definitive_evidence_and_bound_diagnostics() {
@@ -554,27 +629,29 @@ mod tests {
 
     #[test]
     fn completed_rejection_rechecks_result_without_claiming_an_interrupt() {
-        for status in [
-            None,
-            Some(crate::RunStatus::Succeeded),
-            Some(crate::RunStatus::Failed),
-        ] {
-            let mut report = report_for_test(CancelOutcome::Rejected);
-            report.reason_code = Some("target_completed".into());
-            let checked = confirm_stored_result(
-                report,
-                || Ok(Some(("original".into(), status.clone()))),
-                || 1.0,
-            )
-            .unwrap();
-            assert_eq!(
-                checked.outcome,
-                if status.is_some() {
-                    CancelOutcome::AlreadyCompleted
-                } else {
-                    CancelOutcome::Rejected
-                }
-            );
+        for reason in ["target_completed", "target_inactive"] {
+            for status in [
+                None,
+                Some(crate::RunStatus::Succeeded),
+                Some(crate::RunStatus::Failed),
+            ] {
+                let mut report = report_for_test(CancelOutcome::Rejected);
+                report.reason_code = Some(reason.into());
+                let checked = confirm_stored_result(
+                    report,
+                    || Ok(Some(("original".into(), status.clone()))),
+                    || 1.0,
+                )
+                .unwrap();
+                assert_eq!(
+                    checked.outcome,
+                    if status.is_some() {
+                        CancelOutcome::AlreadyCompleted
+                    } else {
+                        CancelOutcome::Rejected
+                    }
+                );
+            }
         }
     }
 
@@ -611,7 +688,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pending.outcome, CancelOutcome::Pending);
-        assert_eq!(pending.session_readiness, SessionReadiness::Blocked);
+        assert_eq!(pending.session_readiness, SessionReadiness::Ready);
         // A delayed save establishes confirmation within the same cancellation budget.
         let mut reads = 0;
         let saved = confirm_stored_result(

@@ -585,26 +585,31 @@ class HermesRuntime:
             else None
         )
 
-        await self._authenticate_mcp_servers()
-
         invocation_timed_out = False
         invocation_cancelled = False
 
         def run_hermes_turn() -> tuple[dict[str, Any], str]:
             nonlocal invocation_timed_out, invocation_cancelled
+            with self._turn_control_lock:
+                if self._cancelled_invocation_id == runtime_context.invocation_id:
+                    invocation_cancelled = True
+                    invocation_timed_out = (
+                        runtime_context.deadline_millis is not None
+                        and time.time() * 1000 >= runtime_context.deadline_millis
+                    )
+                    return {
+                        "interrupted": True,
+                        "completed": False,
+                        "messages": self._conversation_history or [],
+                    }, ""
             native_session = self._native_session
             completed = False
             if self._relay_plugin_config is not None:
                 common_utils.reject_ambient_relay_plugin_config()
             try:
-                with self._turn_control_lock:
-                    self._control_invocation_id = runtime_context.invocation_id
-                    self._steer_observations.clear()
-                    self._steer_observation_invocation_id = (
-                        runtime_context.invocation_id
-                    )
-                    self._cancelled_invocation_id = None
                 try:
+                    if native_session:
+                        native_session.begin_turn(runtime_context)
                     result = _invoke_hermes_turn(
                         agent=self._agent,
                         system_prompt=system_prompt,
@@ -651,9 +656,31 @@ class HermesRuntime:
                 "hermes_invocation_in_progress",
                 "Hermes runtime already has an active invocation",
             )
-        if self._native_session:
-            self._native_session.begin_turn(runtime_context)
-        invoke_task = asyncio.create_task(asyncio.to_thread(run_hermes_turn))
+
+        def open_control() -> None:
+            with self._turn_control_lock:
+                self._control_invocation_id = runtime_context.invocation_id
+                self._cancelled_invocation_id = None
+                self._steer_observations.clear()
+                self._steer_observation_invocation_id = runtime_context.invocation_id
+
+        def close_control() -> None:
+            with self._turn_control_lock:
+                if self._control_invocation_id == runtime_context.invocation_id:
+                    self._control_invocation_id = None
+                    self._cancelled_invocation_id = None
+                    self._agent.clear_interrupt(hard_cancel=True)
+
+        async def prepare_and_run() -> tuple[dict[str, Any], str]:
+            try:
+                await asyncio.to_thread(open_control)
+                await self._authenticate_mcp_servers()
+                return await asyncio.to_thread(run_hermes_turn)
+            finally:
+                # Preparation remains owned until authentication and its worker finish.
+                await asyncio.to_thread(close_control)
+
+        invoke_task = asyncio.create_task(prepare_and_run())
         self._active_invoke_task = invoke_task
 
         def clear_active_invoke_task(

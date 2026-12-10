@@ -183,7 +183,7 @@ async def test_cancel_does_not_dispatch_after_local_deadline(monkeypatch):
     "request_id, valid",
     [
         (" ", False),
-        ("\x1c", False),
+        ("\x1c", True),
         ("\x85", False),
         ("\x00", False),
         ("a\x00b", False),
@@ -275,7 +275,7 @@ async def test_cancel_preserves_absolute_deadline_through_serialization(monkeypa
     await runtime.cancel(request_id="q", timeout_seconds=1)
     args = native.cancel_runtime.call_args.args
     assert len(args) == 4
-    assert args[3] <= 1001000
+    assert 1000999 <= args[3] <= 1001000
 
 
 async def test_cancel_sdk_deadline_does_not_join_blocked_native_worker():

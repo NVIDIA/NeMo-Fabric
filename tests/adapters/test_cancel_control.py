@@ -4,7 +4,6 @@
 """Control addresses the exact running turn without waiting for invoke's command path."""
 
 import asyncio
-import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -92,6 +91,7 @@ async def test_cancel_targets_active_invocation_and_preserves_result(
     "case", ["wrong_runtime", "extra_field", "invalid_deadline", "replay"]
 )
 async def test_cancel_channel_rejects_invalid_or_replayed_requests(tmp_path, case):
+    import time
     import hashlib
     import hmac
     import json
@@ -99,40 +99,46 @@ async def test_cancel_channel_rejects_invalid_or_replayed_requests(tmp_path, cas
 
     control = AsyncMock(return_value={"outcome": "pending", "reason_code": None})
     server = await health.serve_health("r", tmp_path, AsyncMock(), control=control)
-    endpoint = json.loads((tmp_path / "health.endpoint.json").read_text())
-    payload = dict(
-        operation="cancel",
-        runtime_id="r",
-        invocation_id="i",
-        timeout_seconds=1,
-            deadline_millis=int((time.time()+1)*1000),
-    )
-    if case == "wrong_runtime":
-        payload["runtime_id"] = "other"
-    elif case == "extra_field":
-        payload["unexpected"] = "private"
-    elif case == "invalid_deadline":
-        payload["timeout_seconds"] = True
-    nonce = "1" * 64
-    body = json.dumps(payload)
-    signature = hmac.new(
-        endpoint["token"].encode(), f"request\n{nonce}\n{body}".encode(), hashlib.sha256
-    ).hexdigest()
-
-    async def send():
-        reader, writer = await asyncio.open_connection("127.0.0.1", endpoint["port"])
-        try:
-            writer.write(
-                json.dumps(dict(nonce=nonce, payload=body, proof=signature)).encode()
-                + b"\n"
-            )
-            await writer.drain()
-            return await asyncio.wait_for(reader.readline(), 2)
-        finally:
-            writer.close()
-            await writer.wait_closed()
-
     try:
+        endpoint = json.loads((tmp_path / "health.endpoint.json").read_text())
+        payload = dict(
+            operation="cancel",
+            deadline_millis=int((time.time() + 1) * 1000),
+            runtime_id="r",
+            invocation_id="i",
+            timeout_seconds=1,
+        )
+        if case == "wrong_runtime":
+            payload["runtime_id"] = "other"
+        elif case == "extra_field":
+            payload["unexpected"] = "private"
+        elif case == "invalid_deadline":
+            payload["timeout_seconds"] = True
+        nonce = "1" * 64
+        body = json.dumps(payload)
+        signature = hmac.new(
+            endpoint["token"].encode(),
+            f"request\n{nonce}\n{body}".encode(),
+            hashlib.sha256,
+        ).hexdigest()
+
+        async def send():
+            reader, writer = await asyncio.open_connection(
+                "127.0.0.1", endpoint["port"]
+            )
+            try:
+                writer.write(
+                    json.dumps(
+                        dict(nonce=nonce, payload=body, proof=signature)
+                    ).encode()
+                    + b"\n"
+                )
+                await writer.drain()
+                return await asyncio.wait_for(reader.readline(), 2)
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
         if case == "replay":
             assert await send()
             assert not await send()
@@ -218,6 +224,7 @@ async def test_cancel_does_not_claim_readiness_without_adapter_evidence(
 async def test_cancel_health_transport_returns_pending_before_deadline(
     tmp_path, turn_payload, monkeypatch, clock_resolution, wait_for_turn_start
 ):
+    import time
     import hashlib
     import hmac
     import json
@@ -257,10 +264,10 @@ async def test_cancel_health_transport_returns_pending_before_deadline(
             body = json.dumps(
                 dict(
                     operation="cancel",
+                    deadline_millis=int((time.time() + 1) * 1000),
                     runtime_id="r",
                     invocation_id="i",
                     timeout_seconds=0.1,
-            deadline_millis=int((time.time()+0.1)*1000),
                 )
             )
             signature = hmac.new(
@@ -309,8 +316,15 @@ async def test_slow_readiness_preserves_confirmed_cancelled_outcome(turn_payload
         release.set()
         return True
 
+    readiness_entered, readiness_cancelled = asyncio.Event(), asyncio.Event()
+
     async def readiness():
-        await asyncio.Future()
+        readiness_entered.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            readiness_cancelled.set()
+            raise
 
     runtime.invoke = AsyncMock(side_effect=invoke)
     runtime.cancel = AsyncMock(side_effect=cancel)
@@ -331,6 +345,8 @@ async def test_slow_readiness_preserves_confirmed_cancelled_outcome(turn_payload
             ),
             0.2,
         )
+        assert readiness_entered.is_set()
+        assert readiness_cancelled.is_set()
         assert report["outcome"] == "cancelled"
         assert report["session_readiness"] == "unknown"
         assert not state.active_result or not state.active_result.cancelled()
@@ -436,3 +452,98 @@ async def test_failed_turn_after_interrupt_reports_failed(
     finally:
         release.set()
         await task
+
+
+async def test_control_recognizes_last_completed_target_during_next_invoke(
+    turn_payload,
+):
+    from copy import deepcopy
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    runtime = MagicMock(spec=["invoke", "cancel"])
+    runtime.invoke = AsyncMock(
+        return_value=AgentRunResult(status=AgentRunStatus.SUCCEEDED, output={})
+    )
+    state = lifecycle._HostState(runtime=runtime, runtime_id="r")
+    await lifecycle._handle_invoke(state, runtime, turn_payload)
+    second = deepcopy(turn_payload)
+    second["runtime_context"].update(invocation_id="next", request_id="next")
+
+    async def invoke(request, context):
+        entered.set()
+        await release.wait()
+        return AgentRunResult(status=AgentRunStatus.SUCCEEDED, output={})
+
+    runtime.invoke.side_effect = invoke
+    task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, second))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        report = await lifecycle._control_invocation(
+            state,
+            "cancel",
+            dict(
+                runtime_id="r",
+                invocation_id="i",
+                timeout_seconds=1,
+            ),
+        )
+        assert report["reason_code"] == "target_completed"
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("expiry", ["missing", "far_future", "capacity"])
+async def test_control_replay_cache_keeps_live_nonces(tmp_path, expiry):
+    import hashlib, hmac, json, time
+    from nemo_fabric_adapters.common import health
+
+    control = AsyncMock(return_value={"outcome": "accepted", "reason_code": None})
+    server = await health.serve_health("r", tmp_path, AsyncMock(), control=control)
+    try:
+        endpoint = json.loads((tmp_path / "health.endpoint.json").read_text())
+        deadline = int((time.time() + (301 if expiry == "far_future" else 60)) * 1000)
+
+        async def send(index):
+            nonce = format(index, "064x")
+            payload = dict(
+                operation="cancel",
+                runtime_id="r",
+                invocation_id="i",
+                timeout_seconds=1,
+            )
+            if expiry != "missing":
+                payload["deadline_millis"] = deadline
+            body = json.dumps(payload)
+            signature = hmac.new(
+                endpoint["token"].encode(),
+                f"request\n{nonce}\n{body}".encode(),
+                hashlib.sha256,
+            ).hexdigest()
+            reader, writer = await asyncio.open_connection(
+                "127.0.0.1", endpoint["port"]
+            )
+            try:
+                writer.write(
+                    json.dumps(
+                        dict(nonce=nonce, payload=body, proof=signature)
+                    ).encode()
+                    + b"\n"
+                )
+                await writer.drain()
+                return await asyncio.wait_for(reader.readline(), 2)
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        if expiry == "capacity":
+            for index in range(1024):
+                assert await send(index)
+            assert not await send(1024)
+            assert not await send(0)
+            assert control.await_count == 1024
+        else:
+            assert not await send(0)
+            control.assert_not_awaited()
+    finally:
+        await server.close()

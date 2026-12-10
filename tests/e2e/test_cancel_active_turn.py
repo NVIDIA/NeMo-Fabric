@@ -94,10 +94,10 @@ async def test_cancel_native_terminal_tool_and_follow_up(api_server, tmp_path):
     entered = tmp_path / "tool-entered"
     release = tmp_path / "tool-release"
     script = (
-        "from pathlib import Path; import time; "
-        f"Path({str(entered)!r}).touch(); "
-        f'exec("while not Path({str(release)!r}).exists():\\n time.sleep(0.02)"); '
-        "print('LATE_TOOL_RESULT')"
+        "from pathlib import Path\nimport time\n"
+        f"Path({str(entered)!r}).touch()\n"
+        f"while not Path({str(release)!r}).exists():\n    time.sleep(0.02)\n"
+        "print('LATE_TOOL_RESULT')\n"
     )
     command = shlex.join([sys.executable, "-c", script])
     requests.post(
