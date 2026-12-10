@@ -16,6 +16,8 @@ import tarfile
 from pathlib import Path
 
 from qualify import (
+    OPENCLAW_RELAY_PLUGIN,
+    OPENCLAW_RELAY_VERSION,
     PI_RELAY_EXTENSION,
     PI_RELAY_VERSION,
     ROOT,
@@ -224,6 +226,12 @@ def adapter_dockerfile(plan: dict, row: dict, base: str) -> str:
             "/opt/nemo-relay "
             "&& git -C /opt/nemo-relay sparse-checkout set crates/cli/assets/pi-extension "
             f"&& test -d {PI_RELAY_EXTENSION}"
+        )
+        # OpenClaw loads Relay through Relay's OpenClaw plugin package.
+        installs["nvidia.fabric.openclaw"] += (
+            " && npm install --prefix /opt/nemo-relay-openclaw --ignore-scripts "
+            f"--no-audit --no-fund nemo-relay-openclaw@{OPENCLAW_RELAY_VERSION} "
+            f"&& test -f {OPENCLAW_RELAY_PLUGIN}/openclaw.plugin.json"
         )
     if row["adapter_id"] in installs:
         lines.append("RUN " + installs[row["adapter_id"]])
