@@ -423,6 +423,9 @@ def test_host_rewrites_only_the_turns_that_were_removed(trial: Trial, monkeypatc
 
     first, second = claude_trial(trial)
     fabric = host_fabric(trial)
+    before = {
+        entry["name"]: entry["path"] for entry in fabric["artifacts"]["artifacts"]
+    }
     unlink = Path.unlink
 
     def fail_for_second(path, *args, **kwargs):
@@ -446,7 +449,7 @@ def test_host_rewrites_only_the_turns_that_were_removed(trial: Trial, monkeypatc
     # Turn 1 was declared second (relay_atif_1); turn 2 first (relay_atif_0).
     assert paths == {
         "relay_atif_1": "/logs/agent/trajectory.json",
-        "relay_atif_0": f"{RUNTIME_DIR}/{second.name}",
+        "relay_atif_0": before["relay_atif_0"],
     }
 
 
