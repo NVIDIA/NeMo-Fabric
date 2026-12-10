@@ -845,6 +845,9 @@
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
+              "effects": {
+                "const": "unknown"
+              },
               "provider": {
                 "type": "string"
               }
@@ -1334,7 +1337,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "406425ab5b19ae9ef31c518ca7ab927037e837f45d521b24a1da45e4249ec46a",
+      "sha256": "910030e0255bb65228f9d50ed9c58f94f60969d0a9a1b4c87872a36adb095c2d",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {

@@ -179,9 +179,10 @@ class RuntimeServer:
                 if timeout <= 0:
                     raise ProtocolError("cancel_failed", stage)
                 changed, effects = None, "unknown"
-                report = await owned.runtime.cancel(
+                report = await owned.runtime._cancel(
                     request_id=request["request_id"],
                     timeout_seconds=timeout,
+                    deadline_monotonic=request.get("deadline_monotonic"),
                 )
                 return envelope(operation, report.to_mapping(), changed=None)
             if operation == "steer":

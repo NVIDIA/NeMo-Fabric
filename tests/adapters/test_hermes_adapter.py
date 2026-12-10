@@ -4620,3 +4620,97 @@ async def test_cancel_worker_rejects_expired_deadline_before_native_dispatch(
         runtime._turn_control_lock.release()
     assert await task is False
     runtime._agent.hard_interrupt.assert_not_called()
+
+
+async def test_caller_cancellation_has_explicit_error(started_hermes_runtime):
+    runtime, turn = started_hermes_runtime
+    turn.return_value = ({"interrupted": True, "completed": False}, "")
+    result = await runtime.invoke(
+        AgentRunRequest(input="Monday"),
+        _runtime_context(runtime_id=runtime._runtime_id),
+    )
+    assert result.status == AgentRunStatus.CANCELLED
+    assert result.error.code == "turn_cancelled"
+    assert result.error.extensions["effects"] == "unknown"
+
+
+@pytest.mark.parametrize("expired,native_timeout", [(True, False), (False, True)])
+async def test_invocation_timeout_takes_precedence_over_cancel(
+    started_hermes_runtime, monkeypatch, expired, native_timeout
+):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    import time
+
+    runtime, turn = started_hermes_runtime
+    wall = [time.time()]
+    monkeypatch.setattr(
+        adapter, "time", SimpleNamespace(time=lambda: wall[0], monotonic=time.monotonic)
+    )
+    entered, release = threading.Event(), threading.Event()
+
+    def invoke(**kwargs):
+        entered.set()
+        assert release.wait(5)
+        return {
+            "interrupted": True,
+            "completed": False,
+            **(
+                {"error": {"code": "timeout", "message": "Invocation deadline expired"}}
+                if native_timeout
+                else {}
+            ),
+        }, ""
+
+    turn.side_effect = invoke
+    runtime._agent.hard_interrupt.side_effect = release.set
+    context = replace(
+        _runtime_context(runtime_id=runtime._runtime_id),
+        deadline_millis=int((wall[0] + 1) * 1000),
+    )
+    invocation = asyncio.create_task(
+        runtime.invoke(AgentRunRequest(input="Monday"), context)
+    )
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        if expired:
+            wall[0] += 2
+        assert await runtime.cancel(
+            replace(context, deadline_millis=int((wall[0] + 5) * 1000))
+        )
+        result = await asyncio.wait_for(asyncio.shield(invocation), 2)
+        assert result.status == AgentRunStatus.FAILED
+        assert result.error.code == "timeout"
+    finally:
+        release.set()
+        await asyncio.gather(invocation, return_exceptions=True)
+
+
+async def test_cancel_before_deadline_stays_cancelled_during_finalization(
+    started_hermes_runtime, monkeypatch
+):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    import time
+
+    runtime, turn = started_hermes_runtime
+    wall = [time.time()]
+    monkeypatch.setattr(
+        adapter, "time", SimpleNamespace(time=lambda: wall[0], monotonic=time.monotonic)
+    )
+    turn.return_value = ({"interrupted": True, "completed": False}, "")
+
+    async def delayed_finalization():
+        wall[0] += 10
+        return []
+
+    runtime._refresh_unavailable_mcp_servers = AsyncMock(
+        side_effect=delayed_finalization
+    )
+    context = replace(
+        _runtime_context(runtime_id=runtime._runtime_id),
+        deadline_millis=int((wall[0] + 1) * 1000),
+    )
+    result = await runtime.invoke(AgentRunRequest(input="Monday"), context)
+    assert result.status == AgentRunStatus.CANCELLED
+    assert result.error.code == "turn_cancelled"

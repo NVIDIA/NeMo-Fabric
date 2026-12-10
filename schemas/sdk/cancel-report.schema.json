@@ -5,7 +5,7 @@
       "oneOf": [
         {
           "const": "cancelled",
-          "description": "The original native turn returned interrupted and incomplete.",
+          "description": "The original interrupted result has been saved.",
           "type": "string"
         },
         {

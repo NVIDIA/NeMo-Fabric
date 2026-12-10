@@ -25,7 +25,7 @@ async def test_cancel_bridge_does_not_wait_for_invocation_lock(
             tool_effects="unknown",
         )
     )
-    mock_runtime.cancel = AsyncMock(return_value=report)
+    mock_runtime._cancel = AsyncMock(return_value=report)
     async with host.runtimes["runtime-1"].lock:
         response = await asyncio.wait_for(
             host.handle(host_request("cancel", runtime_id="runtime-1", request_id="q")),
@@ -65,7 +65,7 @@ async def test_cancel_failure_after_dispatch_keeps_effects_uncertain(
     from nemo_fabric.errors import FabricRuntimeError
 
     await host.handle(host_request("start"))
-    mock_runtime.cancel = AsyncMock(
+    mock_runtime._cancel = AsyncMock(
         side_effect=FabricRuntimeError(
             "TEST_ONLY_PRIVATE", stage="cancel", code="cancel_failed"
         )
@@ -82,7 +82,7 @@ async def test_cancel_bridge_rejects_new_control_during_shutdown(
     host, host_request, mock_runtime
 ):
     await host.handle(host_request("start"))
-    mock_runtime.cancel = AsyncMock()
+    mock_runtime._cancel = AsyncMock()
     host.shutting_down = True
     async with host.runtimes["runtime-1"].lock:
         response = await asyncio.wait_for(
@@ -92,7 +92,7 @@ async def test_cancel_bridge_rejects_new_control_during_shutdown(
     assert response["status"] == "failed"
     assert response["error"]["code"] == "host_stopping"
     assert response["error"]["effects"] == "none"
-    mock_runtime.cancel.assert_not_awaited()
+    mock_runtime._cancel.assert_not_awaited()
     mock_runtime.stop.assert_not_awaited()
 
 
@@ -102,7 +102,7 @@ async def test_cancel_bridge_rejects_control_expired_before_receipt(
     import time
 
     await host.handle(host_request("start"))
-    mock_runtime.cancel = AsyncMock()
+    mock_runtime._cancel = AsyncMock()
     response = await host.handle(
         host_request(
             "cancel",
@@ -115,7 +115,7 @@ async def test_cancel_bridge_rejects_control_expired_before_receipt(
     assert response["status"] == "failed"
     assert response["error"]["code"] == "cancel_failed"
     assert response["error"]["effects"] == "none"
-    mock_runtime.cancel.assert_not_awaited()
+    mock_runtime._cancel.assert_not_awaited()
 
 
 @pytest.mark.skipif(transport.fcntl is None, reason="Unix socket transport")
@@ -125,7 +125,7 @@ async def test_cancel_bridge_preserves_expiry_when_server_reads_late(
     import json
 
     await host.handle(host_request("start"))
-    mock_runtime.cancel = AsyncMock()
+    mock_runtime._cancel = AsyncMock()
     finished = asyncio.Event()
     received = []
 
@@ -151,7 +151,7 @@ async def test_cancel_bridge_preserves_expiry_when_server_reads_late(
         assert response["status"] == "failed"
         assert received[0]["error"]["code"] == "cancel_failed"
         assert received[0]["error"]["effects"] == "none"
-        mock_runtime.cancel.assert_not_awaited()
+        mock_runtime._cancel.assert_not_awaited()
     finally:
         server.close()
         await server.wait_closed()
@@ -165,7 +165,7 @@ async def test_cancel_bridge_rejects_invalid_expiry(
     host, host_request, mock_runtime, deadline
 ):
     await host.handle(host_request("start"))
-    mock_runtime.cancel = AsyncMock()
+    mock_runtime._cancel = AsyncMock()
     response = await host.handle(
         host_request(
             "cancel",
@@ -175,4 +175,4 @@ async def test_cancel_bridge_rejects_invalid_expiry(
         )
     )
     assert response["error"]["code"] == "invalid_request"
-    mock_runtime.cancel.assert_not_awaited()
+    mock_runtime._cancel.assert_not_awaited()

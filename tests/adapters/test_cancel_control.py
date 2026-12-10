@@ -8,7 +8,11 @@ import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from nemo_fabric_adapter_contract.models import AgentRunResult, AgentRunStatus
+from nemo_fabric_adapter_contract.models import (
+    AgentRunError,
+    AgentRunResult,
+    AgentRunStatus,
+)
 from nemo_fabric_adapters.common import lifecycle
 
 
@@ -318,6 +322,105 @@ async def test_slow_readiness_preserves_confirmed_cancelled_outcome(turn_payload
         assert report["outcome"] == "cancelled"
         assert report["session_readiness"] == "unknown"
         assert not state.active_result or not state.active_result.cancelled()
+    finally:
+        release.set()
+        await task
+
+
+async def test_control_distinguishes_starting_from_completed(turn_payload):
+    runtime = MagicMock(spec=["invoke", "cancel"])
+    runtime.invoke = AsyncMock(
+        return_value=AgentRunResult(status=AgentRunStatus.SUCCEEDED, output={})
+    )
+    runtime.cancel = AsyncMock(return_value=True)
+    state = lifecycle._HostState(runtime=runtime, runtime_id="r")
+    request = dict(
+        runtime_id="r",
+        invocation_id="i",
+        timeout_seconds=1,
+    )
+    starting = await lifecycle._control_invocation(state, "cancel", request)
+    assert starting["outcome"] == "rejected"
+    assert starting["reason_code"] == "target_inactive"
+    runtime.cancel.assert_not_awaited()
+    await lifecycle._handle_invoke(state, runtime, turn_payload)
+    completed = await lifecycle._control_invocation(state, "cancel", request)
+    assert completed["reason_code"] == "target_completed"
+    runtime.cancel.assert_not_awaited()
+
+
+async def test_control_reports_active_openai_stream_as_unsupported(
+    turn_payload, monkeypatch, wait_for_turn_start
+):
+    started, release = asyncio.Event(), asyncio.Event()
+    runtime = MagicMock(spec=["invoke_openai_stream", "cancel"])
+
+    async def stream(*args):
+        started.set()
+        await release.wait()
+        return AgentRunResult(status=AgentRunStatus.SUCCEEDED, output={})
+
+    runtime.invoke_openai_stream = AsyncMock(side_effect=stream)
+    runtime.cancel = AsyncMock(return_value=True)
+    writer = MagicMock(emit=AsyncMock(), finish=AsyncMock())
+    monkeypatch.setattr(
+        lifecycle._OpenAIStreamWriter,
+        "connect",
+        AsyncMock(return_value=(writer, turn_payload)),
+    )
+    state = lifecycle._HostState(runtime=runtime, runtime_id="r")
+    task = asyncio.create_task(
+        lifecycle._handle_invoke_openai_stream(state, runtime, turn_payload)
+    )
+    try:
+        await wait_for_turn_start(started, task)
+        report = await lifecycle._control_invocation(
+            state,
+            "cancel",
+            dict(
+                runtime_id="r",
+                invocation_id="i",
+                timeout_seconds=1,
+            ),
+        )
+        assert report["outcome"] == "unsupported"
+        assert report["reason_code"] == "streaming_unsupported"
+        runtime.cancel.assert_not_awaited()
+    finally:
+        release.set()
+        await task
+
+
+async def test_failed_turn_after_interrupt_reports_failed(
+    turn_payload, wait_for_turn_start
+):
+    started, release = asyncio.Event(), asyncio.Event()
+    runtime = MagicMock(spec=["invoke", "cancel"])
+
+    async def invoke(*args):
+        started.set()
+        await release.wait()
+        return AgentRunResult(
+            status=AgentRunStatus.FAILED,
+            output={},
+            error=AgentRunError(code="timeout", message="Invocation deadline expired"),
+        )
+
+    async def cancel(context):
+        release.set()
+        return True
+
+    runtime.invoke = AsyncMock(side_effect=invoke)
+    runtime.cancel = AsyncMock(side_effect=cancel)
+    state = lifecycle._HostState(runtime=runtime, runtime_id="r")
+    task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
+    try:
+        await wait_for_turn_start(started, task)
+        report = await lifecycle._control_invocation(
+            state, "cancel", dict(runtime_id="r", invocation_id="i", timeout_seconds=1)
+        )
+        assert report["outcome"] == "failed"
+        assert report["reason_code"] == "turn_failed"
     finally:
         release.set()
         await task

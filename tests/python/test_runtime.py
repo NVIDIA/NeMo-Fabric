@@ -2084,9 +2084,10 @@ async def test_failed_result_finalization_retains_runtime_evidence(mock_native):
     assert caught.value.details["runtime_evidence"]["request_id"] == "failed-request"
 
 
+@pytest.mark.parametrize("adapter_id", ["nvidia.fabric.hermes", "example.custom"])
 @pytest.mark.parametrize("previous_stream", [False, True])
-async def test_disconnected_hermes_waiter_preserves_runtime_and_result(
-    mock_native, previous_stream
+async def test_disconnected_cancellable_waiter_preserves_runtime_and_result(
+    mock_native, previous_stream, adapter_id
 ):
     from nemo_fabric.types import RunPlan, RuntimeHandle
 
@@ -2095,7 +2096,7 @@ async def test_disconnected_hermes_waiter_preserves_runtime_and_result(
     plan["capabilities"]["cancellation"] = True
     runtime._plan = RunPlan.from_mapping(plan)
     handle = runtime._runtime.to_mapping()
-    handle["adapter_id"] = "nvidia.fabric.hermes"
+    handle["adapter_id"] = adapter_id
     runtime._runtime = RuntimeHandle.from_mapping(handle)
     if previous_stream:
         previous_task = asyncio.get_running_loop().create_future()

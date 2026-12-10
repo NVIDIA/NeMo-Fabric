@@ -234,3 +234,42 @@ def test_cancel_command_accepts_original_id_in_stdin(monkeypatch, flag_id):
         command = cli.parse_command(arguments)
         protocol.validate_request(command)
         assert command["request_id"] == request_id
+
+
+async def test_cancel_preserves_absolute_deadline_through_serialization(monkeypatch):
+    from nemo_fabric import runtime as runtime_module
+    from types import SimpleNamespace
+
+    clock = [100.0]
+    monkeypatch.setattr(
+        runtime_module,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: clock[0], time=lambda: 1000.0 + clock[0] - 100.0
+        ),
+    )
+    native = MagicMock()
+    native.cancel_runtime.return_value = json.dumps(
+        dict(
+            agent_name="demo",
+            runtime_id="runtime-1",
+            request_id="q",
+            invocation_id=None,
+            outcome="unknown",
+            reason_code="control_timeout",
+            session_readiness="unknown",
+            tool_effects="unknown",
+        )
+    )
+    runtime = _runtime_wrapper(native)
+    original = runtime._plan.to_mapping
+
+    def delayed_serialization():
+        clock[0] += 0.2
+        return original()
+
+    monkeypatch.setattr(runtime._plan, "to_mapping", delayed_serialization)
+    await runtime.cancel(request_id="q", timeout_seconds=1)
+    args = native.cancel_runtime.call_args.args
+    assert len(args) == 4
+    assert args[3] <= 1001000

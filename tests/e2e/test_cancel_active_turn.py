@@ -29,17 +29,29 @@ async def test_cancel_native_model_request_then_follow_up(
     config.runtime.keep_state = keep_state
     if relay:
         config = with_relay(config)
-    async with await Fabric().start_runtime(config, base_dir=tmp_path) as runtime:
+    fabric = Fabric()
+    async with await fabric.start_runtime(config, base_dir=tmp_path) as runtime:
         invocation = asyncio.create_task(
             runtime.invoke(request=RunRequest(input="Monday", request_id="venue-1"))
         )
         try:
             assert await asyncio.to_thread(entered.wait, 10)
             report = await runtime.cancel(request_id="venue-1", timeout_seconds=10)
+            saved = await fabric.invocation_result(
+                agent_name=config.metadata.name,
+                runtime_id=runtime.runtime_id,
+                request_id="venue-1",
+                artifacts=tmp_path / "artifacts",
+            )
+            assert saved is not None
+            assert saved.status == "cancelled"
             result = await asyncio.wait_for(asyncio.shield(invocation), 15)
             assert report.outcome == "cancelled"
             assert report.invocation_id == result.invocation_id
             assert result.status == "cancelled"
+            assert result.error.code == "turn_cancelled"
+            assert result.error.stage == "invoke"
+            assert result.error.metadata["effects"] == "unknown"
             assert result.output["interrupted"] is True
             assert result.output["completed"] is False
             if relay:

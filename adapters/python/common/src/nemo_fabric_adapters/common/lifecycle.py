@@ -789,8 +789,10 @@ async def _control_invocation(state, operation, request):
             **result,
             "outcome": "cancelled"
             if finished["status"] == "cancelled"
+            else "failed"
+            if finished["status"] == "failed"
             else "already_completed",
-            "reason_code": None,
+            "reason_code": "turn_failed" if finished["status"] == "failed" else None,
             "session_readiness": readiness,
         }
     except Exception:

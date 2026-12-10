@@ -419,6 +419,9 @@
       "properties": {
         "provider": {
           "type": "string"
+        },
+        "effects": {
+          "const": "unknown"
         }
       },
       "additionalProperties": false

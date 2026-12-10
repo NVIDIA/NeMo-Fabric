@@ -586,7 +586,10 @@ class HermesRuntime:
 
         await self._authenticate_mcp_servers()
 
+        invocation_timed_out = False
+
         def run_hermes_turn() -> tuple[dict[str, Any], str]:
+            nonlocal invocation_timed_out
             native_session = self._native_session
             completed = False
             if self._relay_plugin_config is not None:
@@ -605,6 +608,10 @@ class HermesRuntime:
                         user_message=user_message,
                         conversation_history=self._conversation_history,
                         task_id=runtime_context.request_id,
+                    )
+                    invocation_timed_out = (
+                        runtime_context.deadline_millis is not None
+                        and time.time() * 1000 >= runtime_context.deadline_millis
                     )
                 finally:
                     # Close admission in the native worker before result/Relay finalization.
@@ -658,11 +665,25 @@ class HermesRuntime:
             self._conversation_history = messages
         unavailable_mcp_servers = await self._refresh_unavailable_mcp_servers()
         reported_error = result.get("error")
-        cancelled = bool(result.get("interrupted")) and not bool(
+        interrupted = bool(result.get("interrupted")) and not bool(
             result.get("completed")
         )
+        timed_out = interrupted and (
+            invocation_timed_out
+            or (
+                isinstance(reported_error, dict)
+                and reported_error.get("code") == "timeout"
+            )
+        )
+        cancelled = interrupted and not timed_out
+        if timed_out:
+            reported_error = {
+                "code": "timeout",
+                "message": "The invocation deadline expired.",
+            }
         failed = (
-            bool(result.get("failed"))
+            timed_out
+            or bool(result.get("failed"))
             or bool(result.get("partial"))
             or bool(reported_error)
         )
@@ -709,6 +730,12 @@ class HermesRuntime:
             output["mcp"] = mcp
         output.update(self._skills_output())
         error = None
+        if cancelled:
+            error = AgentRunError(
+                code="turn_cancelled",
+                message="The active turn was cancelled by the caller.",
+                extensions={"effects": "unknown"},
+            )
         if failed and not cancelled:
             if isinstance(reported_error, dict):
                 metadata = reported_error.get("metadata")
