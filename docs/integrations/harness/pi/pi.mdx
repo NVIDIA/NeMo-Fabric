@@ -80,13 +80,13 @@ The adapter finds `nemo-relay` on `PATH` by default. To select a specific execut
 FABRIC_NEMO_RELAY_COMMAND="/absolute/path/to/nemo-relay" uv run python your_app.py
 ```
 
-The adapter uses the selected executable to start the Relay gateway. With Relay 0.11, the Pi extension also uses that executable to forward hook events. Relay 0.9 and 0.10 extensions send hook events directly over HTTP. When the runtime stops, the adapter restores the extension's previous command setting.
+The adapter uses the selected executable to start the Relay gateway, and the Pi extension uses it to forward hook events. When the runtime stops, the adapter restores the extension's previous command setting. Relay 0.9 and 0.10 differ; refer to [Earlier NeMo Relay Versions](#earlier-nemo-relay-versions).
 
 Use the [Pi extension](https://github.com/NVIDIA/NeMo-Relay/tree/0.11.0/crates/cli/assets/pi-extension) from the same Relay release as the command-line tool. Configure the extension path as shown in [NeMo Relay](#nemo-relay).
 
 ## Select an Execution Path
 
-Use normalized `FabricConfig` fields for the model, instructions, tools, skills, MCP servers, workspace, and telemetry. Use `harness.settings` to select the execution path. The following `harness` offers the terminal TUI; define it in place of the one in the [shared configuration](#shared-configuration), which passes it to `FabricConfig`:
+Use normalized `FabricConfig` fields for the model, instructions, tools, skills, MCP servers, workspace, and telemetry. Use `harness.settings` to select the execution path. The following `harness` selects the terminal TUI; use it in place of the `harness` in the [shared configuration](#shared-configuration):
 
 ```python
 from nemo_fabric import HarnessConfig
@@ -100,11 +100,12 @@ harness = HarnessConfig(
 )
 ```
 
-Omit both settings to run the embedded SDK session. A present `interfaces.terminal` is on unless its `enabled` is `false`, and it takes no port.
+Omit both settings to run the embedded SDK session. A present `interfaces.terminal` is on unless its `enabled` is `false`, and it takes no port. Planning and startup refuse a runtime without exactly one execution path:
 
-- **Terminal TUI:** requires `sdk.enabled: false`. Planning and startup refuse a runtime with both the SDK session and the terminal interface with `pi_execution_path_conflict`.
-- **No execution path:** planning and startup refuse `sdk.enabled: false` without the terminal interface with `pi_no_execution_path`.
-- **Host:** the terminal interface requires POSIX, and `/proc` or `ps` to identify terminal TUI processes. Otherwise startup fails with `pi_terminal_unsupported_platform`.
+- **Both paths:** The terminal TUI requires `sdk.enabled: false`. A runtime with both the SDK session and the terminal interface fails with `pi_execution_path_conflict`.
+- **No path:** `sdk.enabled: false` without the terminal interface fails with `pi_no_execution_path`.
+
+The terminal interface also has host requirements; refer to the [terminal TUI installation](./pi-tui.mdx#installation).
 
 ## What NeMo Fabric Normalizes
 
@@ -309,17 +310,17 @@ config.tools.enabled = ["read", "review_context"]
 The factory receives `{ name, settings, workspace }` and returns a Pi
 `ToolDefinition` with the same name. Tool modules and explicit Pi extensions
 run as trusted code. The adapter rejects paths outside the workspace and a
-NeMo Fabric definition named like a Pi built-in tool. The SDK session also
-rejects a name that a NeMo Fabric definition and an explicit extension share;
-a terminal TUI leaves that collision to Pi, which reports it as a diagnostic
-and resolves it by load order.
+NeMo Fabric definition named like a Pi built-in tool.
 
-The process that runs the agent loads the tools. The SDK session loads each
-module in the adapter process at startup. A terminal TUI runtime only checks
-the definitions at startup, without importing the modules, and each terminal
-TUI loads them in its own process. A tool's setup therefore runs once for each
-Pi process, so a tool that binds a fixed local port can serve only one
-terminal TUI at a time.
+The process that runs the agent loads the tools, so the two paths differ:
+
+- **SDK:** The adapter process loads each module at startup. The session
+  rejects a name that a NeMo Fabric definition and an explicit extension share.
+- **Terminal TUI:** Startup checks the definitions without importing the
+  modules, and each terminal TUI loads them in its own process. Pi reports a
+  name shared with an extension as a diagnostic and resolves it by load order.
+  A tool's setup runs once for each terminal TUI, so a tool that binds a fixed
+  local port can serve only one terminal TUI at a time.
 
 ### NeMo Relay
 
@@ -379,13 +380,17 @@ Relay strips authorization, API-key, cookie, custom credential headers, and midd
 
 ## Agent Directory and Kept State
 
-The runtime writes Pi's own configuration files to a `pi-agent` directory:
-`models.json`, `settings.json`, `SYSTEM.md` when a system instruction is
-configured, and, for a terminal TUI runtime, `mcp.json`. The SDK session and
-the `pi` CLI load them from there. The model key stays in memory; `models.json`
-names only its environment variable. `mcp.json` holds the configured MCP
-servers, including any literal stdio `env` values, so the files are readable
-only by their owner; stopping the runtime, or a failed start, removes `mcp.json`.
+The runtime writes Pi's own configuration files to a `pi-agent` directory, and
+the SDK session or the `pi` CLI loads them from there:
+
+- `models.json` and `settings.json`
+- `SYSTEM.md`, when a system instruction is configured
+- `mcp.json`, for a terminal TUI runtime
+
+The model key stays in memory; `models.json` names only its environment
+variable. `mcp.json` holds the configured MCP servers, including any literal
+stdio `env` values, so the files are readable only by their owner. Stopping the
+runtime, or a failed start, removes `mcp.json`.
 
 The directory's location depends on the runtime:
 
@@ -402,31 +407,32 @@ With the terminal interface or `runtime.keep_state`, startup refuses a
 
 With `runtime.keep_state`, the Pi directory is the agent's state folder,
 `<artifact root>/.fabric/state/nvidia.fabric.pi/<agent name>`, so runtimes of
-the agent share `pi-agent`, `pi-sessions`, and `interfaces`. Conversations
-survive a new runtime, whichever path wrote them. An SDK runtime starts a new
-conversation unless it is given a saved `session_ref`; refer to
-[Resume a Saved SDK Conversation](./pi-sdk.mdx#resume-a-saved-sdk-conversation).
-Each terminal TUI launch starts a new conversation. A terminal TUI can open an
-earlier conversation, including one an SDK runtime of the agent wrote, with
-`--resume`, `/resume`, or `--session <path|id>`.
+the agent share `pi-agent`, `pi-sessions`, and `interfaces`:
 
-The adapter rewrites Pi's configuration files from `FabricConfig` at each
-start, so settings changed from Pi don't survive. Logins that Pi saved itself
-in `pi-agent/auth.json` survive, except a login for the configured provider:
-each start removes it, so the runtime's key applies. Startup also removes the
-`interfaces/tui.json` attachment file and launcher that a runtime which ended
-without stop left behind, and first stops that runtime's terminal TUIs, as
-stopping a runtime does.
+- **Conversations:** Conversations survive a new runtime, whichever path wrote
+  them. An SDK runtime starts a new conversation unless it is given a saved
+  `session_ref`; refer to
+  [Resume a Saved SDK Conversation](./pi-sdk.mdx#resume-a-saved-sdk-conversation).
+  Each terminal TUI launch starts a new conversation and can open an earlier
+  one, including one an SDK runtime of the agent wrote, with `--resume`,
+  `/resume`, or `--session <path|id>`.
+- **Configuration:** The adapter rewrites Pi's configuration files from
+  `FabricConfig` at each start, so settings changed from Pi don't survive.
+- **Logins:** Logins that Pi saved itself in `pi-agent/auth.json` survive,
+  except a login for the configured provider: each start removes it, so the
+  runtime's key applies.
+- **Leftover interfaces:** When a runtime ended without stop, the next start
+  removes the `interfaces/tui.json` attachment file and launcher it left behind,
+  and stops its terminal TUIs, as stopping a runtime does.
 
 ## Health and Shutdown
 
 With the SDK session, runtime health and `idle`/`busy` activity describe that
-session. For a terminal TUI runtime, `active` and `ready` also require the
-launcher and `interfaces/tui.json`, `ready` requires the selected model to
-resolve from `models.json` as it is at each check, and passing checks report
-`unknown` activity, as for Hermes; refer to [Health Checks](../../../sdk/health-checks.mdx).
-The [terminal TUI guide](./pi-tui.mdx#stop-and-health) describes how stopping
-a runtime closes its terminal TUIs.
+session. A terminal TUI runtime checks its launcher, attachment file, and
+selected model instead, and reports `unknown` activity. Refer to
+[Health Checks](../../../sdk/health-checks.mdx), and to
+[Stop and Health](./pi-tui.mdx#stop-and-health) for the terminal TUI checks and
+how stopping a runtime closes its terminal TUIs.
 
 ## Limitations and Planned Work
 
@@ -443,4 +449,8 @@ planned work.
 
 ## Try the Terminal TUI
 
-See the [Pi interface example](../../../../examples/interfaces/pi/README.md) for a terminal TUI runtime with kept state, run by hand or as a scripted demo.
+Refer to the [Pi interface example](../../../../examples/interfaces/pi/README.md) for a terminal TUI runtime with kept state, run by hand or as a scripted demo.
+
+## Earlier NeMo Relay Versions
+
+**NeMo Relay 0.9 and 0.10:** The Pi extension sends hook events directly over HTTP instead of forwarding them through the selected `nemo-relay` executable.

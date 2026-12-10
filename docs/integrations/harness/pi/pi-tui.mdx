@@ -15,14 +15,14 @@ NVIDIA NeMo Fabric's Pi terminal path opens Pi's own terminal UI, the stock `pi`
 
 ## Installation
 
-Complete the [shared installation](./pi.mdx#install-the-adapter) first. The launcher runs the `pi` CLI bundled with the adapter's Pi dependency, so the terminal TUI needs no other packages. It additionally requires:
+Complete the [shared installation](./pi.mdx#install-the-adapter) first. The terminal TUI needs no other packages. It additionally requires:
 
 - **Host:** POSIX, with `/proc` or `ps` to identify terminal TUI processes. Otherwise startup fails with `pi_terminal_unsupported_platform`.
 - **Node.js:** the Node.js runtime that runs the adapter, which the launcher names.
 
 ## Configuration
 
-Start from the [shared configuration](./pi.mdx#shared-configuration) and replace its `harness` with this one, which that example passes to `FabricConfig` as `harness=harness`:
+Start from the [shared configuration](./pi.mdx#shared-configuration) and replace its `harness` with this one:
 
 ```python
 from nemo_fabric import HarnessConfig
@@ -36,7 +36,7 @@ harness = HarnessConfig(
 )
 ```
 
-A runtime runs either the SDK session or terminal TUIs. Planning and startup refuse the terminal interface while `sdk.enabled` is on, its default, with `pi_execution_path_conflict`. A terminal TUI runtime still writes the agent directory and the launcher, and your application can still start, check, and stop it, but it runs no embedded session: invocation returns a failed `RunResult` with `pi_sdk_disabled`.
+A runtime runs either the SDK session or terminal TUIs; refer to [Select an Execution Path](./pi.mdx#select-an-execution-path). A terminal TUI runtime still writes the agent directory and the launcher, and your application can still start, check, and stop it. It runs no embedded session, so invocation returns a failed `RunResult` with `pi_sdk_disabled`.
 
 The same `FabricConfig` works on both paths. A setting that only the SDK session honors logs a `Pi warning:` line at startup instead of failing it; today that is only the Relay ATOF sink that `start_runtime(..., streaming=True)` adds, which delivers records through `invoke_stream()`.
 
@@ -64,15 +64,20 @@ openshell sandbox exec -n SANDBOX --tty -- <launcher path>
 
 The launcher passes Pi's own arguments through. Its flags reproduce the SDK session's isolation and tool policy, and it loads NeMo Fabric module tools through a generated extension, so each terminal TUI loads them in its own process.
 
-Each launch starts a new conversation. Pass `--continue`, `--session <path|id>`, or `--resume`, or use `/resume`, to open a saved one. `--continue` opens the most recent conversation in `pi-sessions`, which can be one another terminal TUI is still writing. Pi doesn't lock conversation files, so two writers on one conversation interleave their entries; use `--resume` or `/resume` to pick a conversation. With [`runtime.keep_state`](./pi.mdx#keep-state-across-runtimes), conversations from earlier runtimes of the agent, including SDK runtimes, are listed too.
+Quitting a terminal TUI ends only that `pi` process; the runtime and any other terminal TUIs keep running, and the conversation stays in `pi-sessions`.
+
+### Conversations
+
+Each launch starts a new conversation. To open a saved one, pass `--continue`, `--session <path|id>`, or `--resume`, or use `/resume`:
+
+- **`--continue`:** Opens the most recent conversation in `pi-sessions`, which can be one another terminal TUI is still writing. Pi doesn't lock conversation files, so two writers on one conversation interleave their entries.
+- **`--resume` or `/resume`:** Picks a conversation. With [`runtime.keep_state`](./pi.mdx#keep-state-across-runtimes), conversations from earlier runtimes of the agent, including SDK runtimes, are listed too.
 
 A terminal TUI runtime returns no `Runtime.session_ref`, and starting one with a `session_ref` fails with `session_resume_unsupported`. `SessionRef` resume is for the SDK session; refer to [Resume a Saved SDK Conversation](./pi-sdk.mdx#resume-a-saved-sdk-conversation).
 
-Quitting a terminal TUI ends only that `pi` process; the runtime and any other terminal TUIs keep running, and the conversation stays in `pi-sessions`.
-
 ### Credentials
 
-Credentials entered in the terminal TUI, for example with `/login`, are saved in the runtime's agent directory, which stays after the runtime stops and, with `runtime.keep_state`, serves later runtimes of the agent. A login saved for the configured provider lasts only until the next start, which removes it so the runtime's key applies; logins for other providers stay. Supply keys through the runtime's environment instead.
+Credentials entered in the terminal TUI, for example with `/login`, are saved in the runtime's agent directory. The directory stays after the runtime stops and, with `runtime.keep_state`, serves later runtimes of the agent, except that each start removes a login for the configured provider; refer to [Keep State Across Runtimes](./pi.mdx#keep-state-across-runtimes). Supply keys through the runtime's environment instead.
 
 ## Relay
 
@@ -80,14 +85,17 @@ With NeMo Relay telemetry enabled, the launcher loads the Relay Pi extension on 
 
 ## Stop and Health
 
-Each terminal TUI registers itself, with its process identity, in `interfaces/tui.clients` before it fetches the runtime's environment, and closes itself when `tui.json` disappears or names another runtime. A terminal TUI that can't identify or register itself closes instead of running unmanaged.
+Each terminal TUI registers itself, with its process identity, in `interfaces/tui.clients` before it fetches the runtime's environment. It closes itself when `tui.json` disappears or names another runtime. A terminal TUI that can't identify or register itself closes instead of running unmanaged.
 
 Stopping the runtime:
 
 1. Removes `tui.json` and closes the environment socket.
 2. Sends SIGTERM to each registered terminal TUI's process group, and SIGKILL to any still running 5 seconds later. A suspended terminal TUI is stopped too.
 
-Stop signals only processes whose recorded identity it verifies, and checks again before each signal, so a reused process ID isn't signalled. If it can't verify a terminal TUI, a signal is denied, or a terminal TUI still runs 2 seconds after SIGKILL (for example, while it waits on a slow disk), stop keeps its registration and fails with `pi_interface_cleanup_incomplete`, so a retried stop can try again. When more than one cleanup step fails, stop fails with `pi_interface_cleanup_failed` and lists each cause. In an OpenShell sandbox, which denies process-group signals, only the terminal TUI's own process is signalled.
+Stop signals only processes whose recorded identity it verifies, and checks again before each signal, so a reused process ID isn't signalled. In an OpenShell sandbox, which denies process-group signals, only the terminal TUI's own process is signalled. Stop fails in the following cases:
+
+- **`pi_interface_cleanup_incomplete`:** Stop can't verify a terminal TUI, a signal is denied, or a terminal TUI still runs 2 seconds after SIGKILL, for example while it waits on a slow disk. Stop keeps the terminal TUI's registration, so a retried stop can try again.
+- **`pi_interface_cleanup_failed`:** More than one cleanup step fails. The error lists each cause.
 
 For a terminal TUI runtime, `active` and `ready` health checks also require the launcher and `interfaces/tui.json`, and passing checks report `unknown` activity, as for Hermes. `ready` also loads `models.json` as it is at each check, as a new terminal TUI would, and requires the selected model to resolve from it.
 
@@ -96,5 +104,4 @@ For a terminal TUI runtime, `active` and `ready` health checks also require the 
 Use the [Pi interface example](../../../../examples/interfaces/pi/README.md) to open a terminal TUI by hand or run a scripted demo across two kept-state runtimes. Read the [shared limitations](./pi.mdx#limitations-and-planned-work).
 
 - Processes that a terminal TUI's tools start can outlive the runtime in an OpenShell sandbox, because process-group signals are denied there ([#568](https://github.com/NVIDIA/NeMo-Fabric/issues/568)).
-- Terminal TUI conversations aren't collected as NeMo Fabric artifacts yet.
 - Terminal TUIs share the runtime's filesystem and tools; separate conversations do not provide user isolation.
