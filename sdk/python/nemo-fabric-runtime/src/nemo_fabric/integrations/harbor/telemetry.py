@@ -404,6 +404,9 @@ def _validate_atif(
     selected, excluded = _select_session(
         list(sessions.values()), paths if declared is None else declared
     )
+    # Excluded sessions are only identified; the selected one is validated.
+    for candidate in selected:
+        _validate_atif_structure(candidate["trajectory"], candidate["path"])
 
     canonical = logs_dir / "trajectory.json"
     relocated: list[dict[str, str]] = []
@@ -478,12 +481,18 @@ def _load_atif(path: Path) -> dict[str, Any]:
     data = path.read_bytes()
     text = data.decode("utf-8")
     _reject_obvious_secrets(text, path)
-    trajectory = _validate_atif_structure(json.loads(text), path)
+    trajectory = json.loads(text)
+    session_id = trajectory.get("session_id") if isinstance(trajectory, dict) else None
+    if not isinstance(session_id, str) or not session_id:
+        # A file whose session cannot be identified cannot be attributed.
+        raise TelemetryValidationError(
+            f"ATIF session_id must be a non-empty string: {path}"
+        )
     return {
         "path": path,
         "sha256": hashlib.sha256(data).hexdigest(),
         "bytes": len(data),
-        "session_id": trajectory["session_id"],
+        "session_id": session_id,
         "trajectory": trajectory,
     }
 
@@ -522,7 +531,7 @@ def _select_session(
         {
             **_source_record(candidate, retained=True),
             "session_id": candidate["session_id"],
-            "steps": len(candidate["trajectory"]["steps"]),
+            "steps": _step_count(candidate["trajectory"]),
             "reason": "not_attributed_to_invocation",
         }
         for session in sessions
@@ -530,6 +539,11 @@ def _select_session(
         for candidate in session
     ]
     return attributed[0], excluded
+
+
+def _step_count(trajectory: dict[str, Any]) -> int | None:
+    steps = trajectory.get("steps")
+    return len(steps) if isinstance(steps, list) else None
 
 
 def _merge_turns(
@@ -633,18 +647,20 @@ def _merge_final_metrics(
 
 
 def _merge_extra(extras: list[Any]) -> dict[str, Any] | None:
-    """Keep fields every turn agrees on and concatenate observed events."""
+    """Concatenate observed events and keep other fields every turn agrees on."""
 
-    if not all(isinstance(extra, dict) for extra in extras):
-        return None
+    tables = [extra if isinstance(extra, dict) else {} for extra in extras]
     merged: dict[str, Any] = {}
-    for key in extras[0]:
-        values = [extra.get(key) for extra in extras]
-        if key == "observed_events" and all(
-            isinstance(value, list) for value in values
-        ):
-            merged[key] = [event for value in values for event in value]
-        elif all(value == values[0] for value in values):
+    events = [table.get("observed_events") for table in tables]
+    if any(isinstance(value, list) for value in events):
+        merged["observed_events"] = [
+            event for value in events if isinstance(value, list) for event in value
+        ]
+    for key in tables[0]:
+        if key == "observed_events" or not all(key in table for table in tables):
+            continue
+        values = [table[key] for table in tables]
+        if all(value == values[0] for value in values):
             merged[key] = values[0]
     return merged or None
 
@@ -660,16 +676,26 @@ def _write_canonical(canonical: Path, data: bytes) -> None:
             os.fsync(writer.fileno())
         os.replace(temporary, canonical)
     except OSError as error:
-        temporary.unlink(missing_ok=True)
         raise TrajectoryPromotionError(
             f"could not write the merged trajectory to {canonical}: {error}"
+            + _remove_quietly(temporary)
         ) from error
     verified, detail = _verify(canonical, hashlib.sha256(data).hexdigest())
     if not verified:
-        canonical.unlink(missing_ok=True)
         raise TrajectoryPromotionError(
             f"merged trajectory {canonical} could not be verified{detail}"
+            + _remove_quietly(canonical)
         )
+
+
+def _remove_quietly(path: Path) -> str:
+    """Remove a partial file; describe a failure instead of raising it."""
+
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as error:
+        return f"; it could not be removed: {error}"
+    return ""
 
 
 def _move_to_canonical(source: Path, canonical: Path, sha256: str) -> bool:

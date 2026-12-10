@@ -416,20 +416,109 @@ def test_host_points_every_merged_turn_at_the_canonical_trajectory(trial: Trial)
     ]
 
 
-def test_host_keeps_references_when_a_merged_turn_was_retained(trial: Trial):
+def test_host_rewrites_only_the_turns_that_were_removed(trial: Trial, monkeypatch):
+    from nemo_fabric.integrations.harbor.fabric_agent import (
+        _apply_trajectory_relocation,
+    )
+
+    first, second = claude_trial(trial)
+    fabric = host_fabric(trial)
+    unlink = Path.unlink
+
+    def fail_for_second(path, *args, **kwargs):
+        if path == second:
+            raise PermissionError("read-only turn")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_for_second)
+    summary = trial.publish(retention="canonical")
+    monkeypatch.undo()
+
+    assert summary["trajectory"]["status"] == "valid"
+    assert [item["retained"] for item in summary["trajectory"]["merged"]] == [
+        False,
+        True,
+    ]
+    assert trial.atif_files() == [second]
+    _apply_trajectory_relocation(fabric, summary)
+
+    paths = {entry["name"]: entry["path"] for entry in fabric["artifacts"]["artifacts"]}
+    # Turn 1 was declared second (relay_atif_1); turn 2 first (relay_atif_0).
+    assert paths == {
+        "relay_atif_1": "/logs/agent/trajectory.json",
+        "relay_atif_0": f"{RUNTIME_DIR}/{second.name}",
+    }
+
+
+def test_host_matches_windows_style_artifact_paths(trial: Trial):
     from nemo_fabric.integrations.harbor.fabric_agent import (
         _apply_trajectory_relocation,
     )
 
     claude_trial(trial)
     fabric = host_fabric(trial)
-    before = [entry["path"] for entry in fabric["artifacts"]["artifacts"]]
+    for entry in fabric["artifacts"]["artifacts"]:
+        entry["path"] = entry["path"].replace("/", "\\")
     summary = trial.publish(retention="canonical")
-    summary["trajectory"]["merged"][1]["retained"] = True
 
     _apply_trajectory_relocation(fabric, summary)
 
-    assert [entry["path"] for entry in fabric["artifacts"]["artifacts"]] == before
+    assert {entry["path"] for entry in fabric["artifacts"]["artifacts"]} == {
+        "/logs/agent/trajectory.json"
+    }
+
+
+def test_an_undeclared_session_with_no_steps_is_still_excluded(trial: Trial):
+    task, review = hermes_trial(trial)
+    review.write_text(json.dumps({**json.loads(review.read_text()), "steps": []}))
+
+    verdict = trial.publish()["trajectory"]
+
+    assert verdict["status"] == "valid"
+    assert verdict["session_id"] == "task-session"
+    assert verdict["excluded"][0]["steps"] == 0
+
+
+def test_an_undeclared_file_without_a_session_still_fails(trial: Trial):
+    hermes_trial(trial)
+    trial.write("unknown", {"steps": []}, declared=False)
+
+    with pytest.raises(TelemetryValidationError, match="session_id"):
+        trial.publish()
+
+
+def test_observed_events_survive_a_turn_without_extra(trial: Trial):
+    first, second = claude_trial(trial)
+    value = json.loads(first.read_text())
+    del value["extra"]
+    first.write_text(json.dumps(value))
+
+    trial.publish()
+
+    merged = json.loads((trial.logs / "trajectory.json").read_text())
+    assert merged["extra"] == {"observed_events": [{"name": "turn-2"}]}
+
+
+def test_a_cleanup_failure_keeps_the_promotion_error(trial: Trial, monkeypatch):
+    from nemo_fabric.integrations.harbor import telemetry
+
+    claude_trial(trial)
+    monkeypatch.setattr(telemetry, "_verify", lambda *_: (False, " (mismatch)"))
+    unlink = Path.unlink
+
+    def fail_canonical(path, *args, **kwargs):
+        if path.name == "trajectory.json":
+            raise PermissionError("read-only canonical")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_canonical)
+    with pytest.raises(TelemetryValidationError):
+        trial.publish()
+    monkeypatch.undo()
+
+    summary = json.loads((trial.logs / "telemetry-validation.json").read_text())
+    assert summary["trajectory"]["code"] == "trajectory_promotion_failed"
+    assert "could not be removed" in summary["trajectory"]["reason"]
 
 
 def test_a_closing_step_stamped_early_does_not_split_turn_order(trial: Trial):
