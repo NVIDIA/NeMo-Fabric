@@ -133,14 +133,18 @@ session in a trial. The task runner groups the files by ATIF `session_id`:
   trajectory in time order, with steps renumbered from 1. A `final_metrics`
   total is summed only when every turn reports it; otherwise it stays unknown.
   The verdict lists each source file under `merged`, and `source` is `null`.
-  Under `"canonical"` retention, the merged sources are removed.
+  Under `"canonical"` retention, each merged source is removed after the
+  merged file is verified; one that cannot be removed stays in place with
+  `retained: true` in its `merged` entry, and its artifact reference is kept.
 - **Several sessions, one declared by the adapter.** Sessions found only after
   shutdown, such as Hermes's post-task skill review, are left in place and
   listed under `excluded` with reason `not_attributed_to_invocation`.
 - **Anything else** fails with `trajectory_ambiguous`. This covers several
-  sessions without exactly one declared, turns that overlap, turns whose
-  steps lack timestamps or are out of time order, and turns from different
-  agents.
+  sessions without exactly one declared, turns from different agents, and
+  steps without a valid timestamp. Each turn spans its earliest to latest
+  step timestamp, and the turns' spans must not overlap; steps within one
+  turn need not be in time order, because Relay can stamp a turn's closing
+  step before the step that precedes it.
 
 ### Trajectory Retention
 
@@ -154,8 +158,9 @@ hashes match. Any failure to place or verify the canonical file keeps the
 source and reports `trajectory_promotion_failed`, which a required trajectory
 raises like any other `trajectory_*` code. Two cases still leave other ATIF
 files in the trial without a failure: excluded sessions always stay in place,
-and if the canonical file verifies but the source cannot be removed, the
-trajectory is valid and `source.retained` stays `true`. The verdict
+and if the canonical file verifies but a source cannot be removed, the
+trajectory is valid and that source is reported as retained (`source.retained`,
+or `retained` in its `merged` entry). The verdict
 records `source.retained` and a `relocated` map, and the host applies that map
 to the artifact references in `metadata.fabric.artifacts`. The `RunResult`
 file keeps the paths the runtime emitted. Choose `"diagnostic"` when debugging
