@@ -47,7 +47,8 @@
       },
       "base_url": {
         "type": "string",
-        "minLength": 1
+        "minLength": 1,
+        "pattern": "^[hH][tT][tT][pP][sS]?://"
       },
       "api_key_env": {
         "type": "string",
@@ -204,6 +205,16 @@
         "else": {
           "required": [
             "api_key_env"
+          ],
+          "properties": {
+            "base_url": {
+              "pattern": "^([hH][tT][tT][pP][sS]://|[hH][tT][tT][pP]://((([A-Za-z0-9-]+\\.)*[lL][oO][cC][aA][lL][hH][oO][sS][tT])|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?([/?#]|$))"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "base_url"
           ]
         }
       },
@@ -562,6 +573,18 @@
       "capture_native_artifacts": {
         "type": "boolean",
         "default": false
+      },
+      "native_artifact_max_bytes": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 67108864,
+        "description": "Maximum total bytes copied per invocation; affects optional evidence export only."
+      },
+      "native_artifact_timeout_s": {
+        "type": "number",
+        "minimum": 0,
+        "default": 10,
+        "description": "Time budget for optional evidence export, also bounded by the remaining invocation deadline."
       }
     }
   },
@@ -599,7 +622,62 @@
                     "streamable-http"
                   ]
                 }
-              }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "transport": {
+                        "enum": [
+                          "http",
+                          "streamable-http"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "transport"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "args": {
+                        "maxItems": 0
+                      },
+                      "url": {
+                        "pattern": "^[hH][tT][tT][pP][sS]?://"
+                      }
+                    },
+                    "allOf": [
+                      {
+                        "if": {
+                          "properties": {
+                            "custom_headers": {
+                              "minProperties": 1
+                            }
+                          },
+                          "required": [
+                            "custom_headers"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "url": {
+                              "pattern": "^([hH][tT][tT][pP][sS]://|[hH][tT][tT][pP]://((([A-Za-z0-9-]+\\.)*[lL][oO][cC][aA][lL][hH][oO][sS][tT])|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?([/?#]|$))"
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "else": {
+                    "properties": {
+                      "custom_headers": {
+                        "maxProperties": 0
+                      }
+                    }
+                  }
+                }
+              ]
             }
           }
         }

@@ -10,6 +10,24 @@ import os
 
 from freehand.runtime.agent import Agent
 from freehand.runtime.providers import Anthropic, Chat, Responses
+from freehand.runtime import providers
+
+from nemo_fabric_adapters.freehand.transport import protect_opener
+
+
+_native_opener = getattr(
+    providers, "_fabric_native_opener", providers._abortable_opener
+)
+providers._fabric_native_opener = _native_opener
+
+
+def _credential_safe_opener(tracker):
+    # Preserve FreeHand's socket tracking/cancellation. The pinned release has
+    # no opener option, so attach the policies at its existing transport hook.
+    return protect_opener(_native_opener(tracker))
+
+
+providers._abortable_opener = _credential_safe_opener
 
 
 class ObservedChat(Chat):

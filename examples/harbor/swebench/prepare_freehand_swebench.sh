@@ -32,6 +32,6 @@ for package in nemo_fabric nemo_fabric_runtime nemo_fabric_evidence nemo_fabric_
 done
 cp "$script_dir/freehand/Dockerfile" "$downloaded/environment/Dockerfile"
 git -C "$repo_root" rev-parse HEAD > "$run_root/source-commit.txt"
-sha256sum "$downloaded/environment/wheels/"*.whl > "$run_root/wheel-sha256.txt"
 mv "$downloaded" "$task_dir"
+(cd "$run_root" && sha256sum task/environment/wheels/*.whl) > "$run_root/wheel-sha256.txt"
 printf 'Prepared Freehand SWE-Bench task: %s\n' "$task_dir"

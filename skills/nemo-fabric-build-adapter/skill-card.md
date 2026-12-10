@@ -18,18 +18,18 @@ Global <br>
 **Requires API Key or External Credential:** [Not Specified] <br>
 **Credential Type(s):** [None identified] <br>
 
-Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate. <br>
+Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate. See skill body for more details. <br>
 
 ## Known Risks and Mitigations: <br>
 Risk: Review before execution as proposals could introduce incorrect or misleading guidance into skills. <br>
 Mitigation: Review and scan skill before deployment. <br>
 
 ## Reference(s): <br>
-- [Adapter contract](../../docs/adapter-contract) <br>
-- [Adapter-contract JSON Schemas](../../schemas/adapter-contract) <br>
-- [Configure Skills](../../docs/integrations/harness/skills.mdx) <br>
-- [LangGraph custom-agent example](../../examples/langgraph_custom_agent) <br>
-- [NeMo Agent Toolkit shared adapter](../../external/nat) <br>
+- [Adapter contract](https://github.com/NVIDIA/NeMo-Fabric/tree/main/docs/adapter-contract) <br>
+- [Adapter-contract JSON Schemas](https://github.com/NVIDIA/NeMo-Fabric/tree/main/schemas/adapter-contract) <br>
+- [Configure Skills](https://github.com/NVIDIA/NeMo-Fabric/blob/main/docs/integrations/harness/skills.mdx) <br>
+- [LangGraph custom-agent example](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples/langgraph_custom_agent) <br>
+- [NeMo Agent Toolkit shared adapter](https://github.com/NVIDIA/NeMo-Fabric/tree/main/external/nat) <br>
 - [Skill Benchmark](BENCHMARK.md) <br>
 
 
@@ -106,7 +106,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | codex | Efficiency | Token-only comparison | 84.7% → 81.7% (-3.0 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Skill Version(s): <br>
-0.0.0 (source: pyproject.toml) <br>
+1db62f949f2694b2d916c0094f6162f33e5038a4 (source: git commit last changing SKILL.md; source unchanged since the retained evaluation) <br>
 
 ## Ethical Considerations: <br>
 NVIDIA believes Trustworthy AI is a shared responsibility and we have established policies and practices to enable development for a wide array of AI applications. When downloaded or used in accordance with our terms of service, developers should work with their internal team to ensure this skill meets requirements for the relevant industry and use case and addresses unforeseen product misuse. <br>
