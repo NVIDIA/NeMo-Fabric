@@ -138,19 +138,24 @@ session in a trial. The task runner groups the files by ATIF `session_id`:
   shutdown, such as Hermes's post-task skill review, are left in place and
   listed under `excluded` with reason `not_attributed_to_invocation`.
 - **Anything else** fails with `trajectory_ambiguous`. This covers several
-  sessions without exactly one declared, turns that overlap or lack
-  timestamps, and turns from different agents.
+  sessions without exactly one declared, turns that overlap, turns whose
+  steps lack timestamps or are out of time order, and turns from different
+  agents.
 
 ### Trajectory Retention
 
 `fabric_trajectory.retention` controls the promoted trajectory's source. The
 default, `"diagnostic"`, copies the validated Relay ATIF to `trajectory.json`
-and keeps the Relay file. `"canonical"` moves it instead, so the trial keeps
-one ATIF file: the runner renames the source into place (or copies, syncs and
-swaps it in across devices), checks the canonical file's sha256 against the
-validated source, and removes the source only after the hashes match. Any
-failure keeps the source and reports `trajectory_promotion_failed`, which a
-required trajectory raises like any other `trajectory_*` code. The verdict
+and keeps the Relay file. `"canonical"` moves it instead, so the promoted
+trajectory is not stored twice: the runner renames the source into place (or
+copies, syncs and swaps it in across devices), checks the canonical file's
+sha256 against the validated source, and removes the source only after the
+hashes match. Any failure to place or verify the canonical file keeps the
+source and reports `trajectory_promotion_failed`, which a required trajectory
+raises like any other `trajectory_*` code. Two cases still leave other ATIF
+files in the trial without a failure: excluded sessions always stay in place,
+and if the canonical file verifies but the source cannot be removed, the
+trajectory is valid and `source.retained` stays `true`. The verdict
 records `source.retained` and a `relocated` map, and the host applies that map
 to the artifact references in `metadata.fabric.artifacts`. The `RunResult`
 file keeps the paths the runtime emitted. Choose `"diagnostic"` when debugging
