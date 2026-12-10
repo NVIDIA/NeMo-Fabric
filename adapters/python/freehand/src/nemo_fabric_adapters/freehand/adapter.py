@@ -37,7 +37,7 @@ from nemo_fabric_adapters.freehand.configuration import (
 )
 from nemo_fabric_adapters.freehand.skills import skill_context
 from nemo_fabric_adapters.freehand.mcp import native_servers
-from nemo_fabric_adapters.freehand.transport import endpoint
+from nemo_fabric_adapters.freehand.transport import endpoint, resolve_endpoint
 
 
 PROVENANCE_PACKAGES = (
@@ -166,7 +166,7 @@ class FreehandRuntime:
             )
         base_url = model.base_url or _PROVIDERS[model.provider]
         if base_url:
-            base_url = os.path.expandvars(base_url).strip()
+            base_url = resolve_endpoint(base_url)
         if not base_url:
             raise lifecycle.LifecycleError(
                 "freehand_endpoint_required",

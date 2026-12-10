@@ -4,10 +4,9 @@
 """Translate configured MCP servers into Freehand's command-based access."""
 
 import re
-import os
 
 from nemo_fabric_adapters.common.lifecycle import LifecycleError
-from nemo_fabric_adapters.freehand.transport import endpoint
+from nemo_fabric_adapters.freehand.transport import endpoint, resolve_endpoint
 
 
 def native_servers(config, workspace):
@@ -43,7 +42,7 @@ def native_servers(config, workspace):
                 "cwd": str(workspace),
             }
         elif server.transport in {"http", "streamable-http"}:
-            target = os.path.expandvars(server.url).strip()
+            target = resolve_endpoint(server.url)
             endpoint(
                 target,
                 credentialed=bool(server.custom_headers),

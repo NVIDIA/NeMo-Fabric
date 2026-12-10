@@ -3,6 +3,7 @@
 
 """Keep credentials on the explicitly configured native HTTP origin."""
 
+import os
 import re
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -29,6 +30,13 @@ _PROTOCOL_HEADERS = {
     "mcp-session-id",
     "mcp-protocol-version",
 }
+
+
+def resolve_endpoint(value):
+    value = value.strip()
+    if re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", value):
+        return os.path.expandvars(value).strip()
+    return value
 
 
 def endpoint(url, *, credentialed, code):
