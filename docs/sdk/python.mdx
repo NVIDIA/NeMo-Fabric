@@ -269,13 +269,19 @@ Cancel an unfinished Hermes invocation while keeping the runtime and session ava
 report = await runtime.cancel(request_id="venue-1", timeout_seconds=3.0)
 ```
 
-`CancelReport.outcome == "cancelled"` confirms the original Hermes result reports interruption with `completed=false`. The original `RunResult.status` is `cancelled`, with available history and output preserved. `pending` means the result is outstanding; `already_completed` means the request finished before cancellation. Repeated cancellation reads the original outcome and leaves later invocations alone.
+`CancelReport.outcome == "cancelled"` confirms the original Hermes result reports interruption with `completed=false`. For a result within the configured response limits, the original `RunResult` has `status="cancelled"` and `error.code="turn_cancelled"`, with available history and output preserved. `pending` means the result is outstanding; `already_completed` means the request finished before cancellation. Repeated cancellation reads the original outcome and leaves later invocations alone.
 
 `session_readiness` describes whether a follow-up is confirmed safe; `tool_effects` can remain `unknown` because Hermes can abandon a tool worker whose external effects continue. NeMo Fabric preserves Hermes’s interruption behavior and excludes abandoned workers’ late results from subsequent turns.
 
 The timeout must be greater than 0 and at most 300 seconds. One deadline covers dispatch and acknowledgement. A lost reply leaves the outcome uncertain. Other adapters report `unsupported` until they implement this capability.
 
-For a Hermes runtime with turn cancellation enabled, cancelling the task waiting for `Runtime.invoke()` preserves the owned runtime and records the original result when the invocation ends. Use `Runtime.cancel(request_id=...)` to interrupt that invocation, or `Runtime.stop()` to release the runtime.
+A `rejected` report with `reason_code="target_inactive"` can occur while the original request is still starting, after its request ID has been reserved. If the original invocation is still starting, retry the cancellation call with the same request ID.
+
+Turn cancellation is unavailable for `Runtime.invoke_openai_stream()`. An active stream reports `unsupported` with `reason_code="streaming_unsupported"`.
+
+For a Hermes runtime with turn cancellation enabled, cancelling the Python task waiting for `Runtime.invoke()` leaves the original invocation running. The task raises `asyncio.CancelledError` after that invocation ends, so an active tool call can keep the task pending. The runtime retains the original result and remains available. Call `Runtime.cancel(request_id=...)` from another task to interrupt Hermes promptly.
+
+`Runtime.stop()` releases the runtime. When shutdown interrupts an active invocation, the saved `RunResult` has `status="cancelled"` and `error.code="interrupted"`.
 
 ## Next Steps
 - Review the examples in the GitHub repo [`examples/`](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples).
