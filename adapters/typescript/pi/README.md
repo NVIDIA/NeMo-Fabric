@@ -271,7 +271,7 @@ extension tools. The following configuration registers a custom tool module:
 
 The adapter maps normalized stdio and streamable HTTP servers to Pi's native MCP extension. Stdio servers can define `args` and `env`, but not HTTP headers. Streamable HTTP servers can define `custom_headers`, but not process arguments or environment variables. Remote endpoints require HTTPS, except for loopback development endpoints.
 
-Header values can reference `${NAME}`. For the SDK session, resolution checks the NeMo Fabric runtime environment first and then the adapter process environment. The terminal UI resolves the same references from the environment that runs its launcher (see [Terminal TUI](#terminal-tui)). The adapter maps `allowed_tools` and `blocked_tools` to Pi's per-server tool exposure. Normalized MCP authentication and MCP extensions are not supported.
+Header values can reference `${NAME}`. For the SDK session, resolution checks the NeMo Fabric runtime environment first and then the adapter process environment. The terminal UI resolves them the same way: its launcher fetches their values from the running runtime (see [Open the Terminal TUI](#open-the-terminal-tui)). The adapter maps `allowed_tools` and `blocked_tools` to Pi's per-server tool exposure. Normalized MCP authentication and MCP extensions are not supported.
 
 Only servers supplied by NeMo Fabric are loaded. Ambient Pi MCP configuration remains disabled.
 
@@ -646,8 +646,9 @@ seconds later if Pi has deferred the shutdown, as it does while a command runs.
   `pi_interface_cleanup_incomplete`, so a retried stop can verify it. A
   terminal UI that still runs 2 seconds after SIGKILL, for example while it
   waits on a slow disk, keeps its registration and fails `stop` the same way.
-- **Combined failures:** If removing `tui.json` and closing terminal UIs both
-  fail, `stop` fails with `pi_interface_cleanup_failed` and lists both causes.
+- **Attachment file:** If `tui.json` can't be removed, `stop` fails with
+  `pi_interface_cleanup_failed`. When closing terminal UIs fails too, the error
+  lists both causes.
 - **OpenShell:** OpenShell denies process-group signals, so in a sandbox only
   the terminal UI's own process is signalled, and processes its tools started
   can outlive the runtime.

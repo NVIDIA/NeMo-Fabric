@@ -95,7 +95,7 @@ Stopping the runtime:
 Stop signals only processes whose recorded identity it verifies, and checks again before each signal, so a reused process ID isn't signalled. In an OpenShell sandbox, which denies process-group signals, only the terminal TUI's own process is signalled. Stop fails in the following cases:
 
 - **`pi_interface_cleanup_incomplete`:** Stop can't verify a terminal TUI, a signal is denied, or a terminal TUI still runs 2 seconds after SIGKILL, for example while it waits on a slow disk. Stop keeps the terminal TUI's registration, so a retried stop can try again.
-- **`pi_interface_cleanup_failed`:** More than one cleanup step fails. The error lists each cause.
+- **`pi_interface_cleanup_failed`:** Stop can't remove `tui.json`. When closing terminal TUIs fails too, the error lists both causes.
 
 For a terminal TUI runtime, `active` and `ready` health checks also require the launcher and `interfaces/tui.json`, and passing checks report `unknown` activity, as for Hermes. `ready` also loads `models.json` as it is at each check, as a new terminal TUI would, and requires the selected model to resolve from it.
 

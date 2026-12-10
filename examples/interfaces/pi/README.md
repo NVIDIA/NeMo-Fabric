@@ -52,7 +52,7 @@ Every runtime of the agent uses the same Pi directory, `<artifacts>/.fabric/stat
 | `pi-sessions/` | Yes. Terminal conversations. |
 | `pi-agent/auth.json` | Yes. Logins that Pi saved itself, for example after `/login`, except a login for the configured provider, which each start removes so the runtime's key applies. |
 | `pi-agent/settings.json`, `models.json`, `mcp.json`, `SYSTEM.md` | No. Rewritten from `FabricConfig` at each start; changes made in Pi's `/settings` don't survive. |
-| `interfaces/` | No. The launcher, `tui.json` and `tui.clients` belong to the running runtime. A start removes the ones a runtime that ended without stop left behind, and closes its terminal UIs first. |
+| `interfaces/` | No. The launcher, `tui.json` and `tui.clients` belong to the running runtime. When a runtime ended without stop, the next start removes them and closes that runtime's terminal UIs. |
 
 ## Run It Without a Person
 
