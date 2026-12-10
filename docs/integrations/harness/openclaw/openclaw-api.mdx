@@ -63,7 +63,7 @@ Each SDK runtime uses its runtime ID as the `user` value. Choose a different val
 
 The Gateway uses the model endpoint and credentials generated from `FabricConfig`. It also supplies the configured system instructions, workspace, tools, MCP servers, skills, and supported generation defaults. Your HTTP client does not need to copy the system instructions into each request.
 
-Responses come directly from OpenClaw in its native HTTP format. If you request streaming, the stream also uses OpenClaw's native format. These calls do not produce SDK `RunResult` objects or NeMo Relay streams. With [NeMo Relay telemetry](./openclaw.mdx#nemo-relay-telemetry) enabled, the Gateway's Relay plugin records these turns too, because it observes every client of the Gateway.
+Responses come directly from OpenClaw in its native HTTP format. If you request streaming, the stream also uses OpenClaw's native format. These calls do not produce SDK `RunResult` objects or NeMo Relay streams. [NeMo Relay telemetry](./openclaw.mdx#nemo-relay-telemetry), when enabled, still records them.
 
 ## Testing and Boundaries
 
