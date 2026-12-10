@@ -4624,11 +4624,26 @@ async def test_cancel_worker_rejects_expired_deadline_before_native_dispatch(
 
 async def test_caller_cancellation_has_explicit_error(started_hermes_runtime):
     runtime, turn = started_hermes_runtime
-    turn.return_value = ({"interrupted": True, "completed": False}, "")
-    result = await runtime.invoke(
-        AgentRunRequest(input="Monday"),
-        _runtime_context(runtime_id=runtime._runtime_id),
+    entered, release = threading.Event(), threading.Event()
+
+    def invoke(**kwargs):
+        entered.set()
+        assert release.wait(5)
+        return {"interrupted": True, "completed": False}, ""
+
+    turn.side_effect = invoke
+    runtime._agent.hard_interrupt.side_effect = release.set
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+    invocation = asyncio.create_task(
+        runtime.invoke(AgentRunRequest(input="Monday"), context)
     )
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert await runtime.cancel(context)
+        result = await invocation
+    finally:
+        release.set()
+        await asyncio.gather(invocation, return_exceptions=True)
     assert result.status == AgentRunStatus.CANCELLED
     assert result.error.code == "turn_cancelled"
     assert result.error.extensions["effects"] == "unknown"
@@ -4698,7 +4713,15 @@ async def test_cancel_before_deadline_stays_cancelled_during_finalization(
     monkeypatch.setattr(
         adapter, "time", SimpleNamespace(time=lambda: wall[0], monotonic=time.monotonic)
     )
-    turn.return_value = ({"interrupted": True, "completed": False}, "")
+    entered, release = threading.Event(), threading.Event()
+
+    def invoke(**kwargs):
+        entered.set()
+        assert release.wait(5)
+        return {"interrupted": True, "completed": False}, ""
+
+    turn.side_effect = invoke
+    runtime._agent.hard_interrupt.side_effect = release.set
 
     async def delayed_finalization():
         wall[0] += 10
@@ -4711,6 +4734,34 @@ async def test_cancel_before_deadline_stays_cancelled_during_finalization(
         _runtime_context(runtime_id=runtime._runtime_id),
         deadline_millis=int((wall[0] + 1) * 1000),
     )
-    result = await runtime.invoke(AgentRunRequest(input="Monday"), context)
+    invocation = asyncio.create_task(
+        runtime.invoke(AgentRunRequest(input="Monday"), context)
+    )
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert await runtime.cancel(context)
+        result = await invocation
+    finally:
+        release.set()
+        await asyncio.gather(invocation, return_exceptions=True)
     assert result.status == AgentRunStatus.CANCELLED
     assert result.error.code == "turn_cancelled"
+
+
+async def test_watchdog_interruption_preserves_failure_reason(started_hermes_runtime):
+    runtime, turn = started_hermes_runtime
+    turn.return_value = (
+        {
+            "interrupted": True,
+            "completed": False,
+            "interrupt_message": "turn liveness watchdog: stalled",
+        },
+        "",
+    )
+    result = await runtime.invoke(
+        AgentRunRequest(input="Monday"),
+        _runtime_context(runtime_id=runtime._runtime_id),
+    )
+    assert result.status == AgentRunStatus.FAILED
+    assert result.error.code == "hermes_interrupted"
+    assert result.error.message == "turn liveness watchdog: stalled"

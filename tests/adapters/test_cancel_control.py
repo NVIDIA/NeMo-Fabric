@@ -105,7 +105,7 @@ async def test_cancel_channel_rejects_invalid_or_replayed_requests(tmp_path, cas
         runtime_id="r",
         invocation_id="i",
         timeout_seconds=1,
-        deadline_millis=int((time.time()+1)*1000),
+            deadline_millis=int((time.time()+1)*1000),
     )
     if case == "wrong_runtime":
         payload["runtime_id"] = "other"
@@ -242,46 +242,58 @@ async def test_cancel_health_transport_returns_pending_before_deadline(
     state = lifecycle._HostState(runtime=runtime, runtime_id="r")
     task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
     await wait_for_turn_start(started, task)
-    server = await health.serve_health(
-        "r",
-        tmp_path,
-        AsyncMock(),
-        control=lambda request: lifecycle._control_invocation(state, "cancel", request),
-    )
-    endpoint = json.loads((tmp_path / "health.endpoint.json").read_text())
-    nonce = "2" * 64
-    body = json.dumps(
-        dict(
-            operation="cancel",
-            runtime_id="r",
-            invocation_id="i",
-            timeout_seconds=0.1,
-            deadline_millis=int((time.time()+0.1)*1000),
-        )
-    )
-    signature = hmac.new(
-        endpoint["token"].encode(), f"request\n{nonce}\n{body}".encode(), hashlib.sha256
-    ).hexdigest()
-    reader, writer = await asyncio.open_connection("127.0.0.1", endpoint["port"])
     try:
-        writer.write(
-            json.dumps(dict(nonce=nonce, payload=body, proof=signature)).encode()
-            + b"\n"
+        server = await health.serve_health(
+            "r",
+            tmp_path,
+            AsyncMock(),
+            control=lambda request: lifecycle._control_invocation(
+                state, "cancel", request
+            ),
         )
-        await writer.drain()
-        line = await asyncio.wait_for(reader.readline(), 0.2)
-        assert line, (
-            "accepted cancellation must return pending before the channel expires"
-        )
-        assert json.loads(json.loads(line)["payload"])["outcome"] == "pending"
-        assert not task.done()
-        assert not state.active_result.cancelled()
+        try:
+            endpoint = json.loads((tmp_path / "health.endpoint.json").read_text())
+            nonce = "2" * 64
+            body = json.dumps(
+                dict(
+                    operation="cancel",
+                    runtime_id="r",
+                    invocation_id="i",
+                    timeout_seconds=0.1,
+            deadline_millis=int((time.time()+0.1)*1000),
+                )
+            )
+            signature = hmac.new(
+                endpoint["token"].encode(),
+                f"request\n{nonce}\n{body}".encode(),
+                hashlib.sha256,
+            ).hexdigest()
+            reader, writer = await asyncio.open_connection(
+                "127.0.0.1", endpoint["port"]
+            )
+            try:
+                writer.write(
+                    json.dumps(
+                        dict(nonce=nonce, payload=body, proof=signature)
+                    ).encode()
+                    + b"\n"
+                )
+                await writer.drain()
+                line = await asyncio.wait_for(reader.readline(), 0.2)
+                assert line, (
+                    "accepted cancellation must return pending before the channel expires"
+                )
+                assert json.loads(json.loads(line)["payload"])["outcome"] == "pending"
+                assert not task.done()
+                assert not state.active_result.cancelled()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        finally:
+            await server.close()
     finally:
-        writer.close()
-        await writer.wait_closed()
-        await server.close()
         release.set()
-        await task
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_slow_readiness_preserves_confirmed_cancelled_outcome(turn_payload):
@@ -327,7 +339,7 @@ async def test_slow_readiness_preserves_confirmed_cancelled_outcome(turn_payload
         await task
 
 
-async def test_control_distinguishes_starting_from_completed(turn_payload):
+async def test_control_distinguishes_inactive_from_completed(turn_payload):
     runtime = MagicMock(spec=["invoke", "cancel"])
     runtime.invoke = AsyncMock(
         return_value=AgentRunResult(status=AgentRunStatus.SUCCEEDED, output={})

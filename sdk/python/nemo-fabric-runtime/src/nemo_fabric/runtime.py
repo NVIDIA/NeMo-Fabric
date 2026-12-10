@@ -30,6 +30,7 @@ from nemo_fabric.errors import (
     ResourceObservationUnsupportedError,
     _runtime_error,
 )
+from nemo_fabric.cancel import CancelReport, CancelRequest
 from nemo_fabric.models import RunRequest
 from nemo_fabric.openai_streaming import OpenAIInvokeStream
 from nemo_fabric.steer import SteerReport, SteerRequest
@@ -949,8 +950,6 @@ class Runtime:
         timeout_seconds: float,
         deadline_monotonic: float | None = None,
     ) -> CancelReport:
-        from nemo_fabric.cancel import CancelRequest, CancelReport
-
         started = time.monotonic()
 
         try:
@@ -992,10 +991,24 @@ class Runtime:
                     plan_json, runtime_json, request_json, deadline_millis
                 )
 
-            with ThreadPoolExecutor(
-                max_workers=1, thread_name_prefix="fabric-cancel"
-            ) as executor:
-                raw = await _call_blocking(dispatch, executor=executor)
+            raw = (
+                dispatch()
+                if deadline <= time.monotonic()
+                else await _call_control(
+                    dispatch, deadline=deadline, thread_name_prefix="fabric-cancel"
+                )
+            )
+            if raw is None:
+                return CancelReport(
+                    agent_name=self._runtime.agent_name,
+                    runtime_id=self.runtime_id,
+                    request_id=request_id,
+                    invocation_id=None,
+                    outcome="unknown",
+                    reason_code="control_unconfirmed",
+                    session_readiness="unknown",
+                    tool_effects="unknown",
+                )
             report = CancelReport.from_mapping(json.loads(raw))
             if (report.agent_name, report.runtime_id, report.request_id) != (
                 self._runtime.agent_name,

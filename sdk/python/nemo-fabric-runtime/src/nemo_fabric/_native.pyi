@@ -74,4 +74,9 @@ def _finish_failed_run_result(
     plan_json: str, runtime_json: str, request_json: str, events_json: str
 ) -> None: ...
 
-def cancel_runtime(plan_json: str, runtime_json: str, request_json: str) -> str: ...
+def cancel_runtime(
+    plan_json: str,
+    runtime_json: str,
+    request_json: str,
+    deadline_millis: int | None = None,
+) -> str: ...

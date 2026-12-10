@@ -39,9 +39,15 @@ async def test_cancel_bridge_does_not_wait_for_invocation_lock(
 
 @pytest.mark.skipif(transport.fcntl is None, reason="Unix socket transport")
 async def test_cancel_deadline_includes_socket_connection(monkeypatch, socket_path):
+    entered, cancelled = asyncio.Event(), asyncio.Event()
+
     async def connect(*args, **kwargs):
-        await asyncio.sleep(0.2)
-        raise AssertionError("connection should have timed out")
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
 
     monkeypatch.setattr(asyncio, "open_unix_connection", connect)
     response = await transport.client(
@@ -57,6 +63,8 @@ async def test_cancel_deadline_includes_socket_connection(monkeypatch, socket_pa
     )
     assert response["status"] == "failed"
     assert response["error"]["effects"] == "none"
+    assert entered.is_set()
+    assert cancelled.is_set()
 
 
 async def test_cancel_failure_after_dispatch_keeps_effects_uncertain(

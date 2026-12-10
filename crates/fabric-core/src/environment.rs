@@ -2068,6 +2068,59 @@ print(json.dumps({'protocol_version': request['protocol_version'], 'request_id':
     }
 
     #[test]
+    fn cancel_provider_wait_respects_original_expiry() {
+        for expired in [true, false] {
+            let (directory, command) = provider_script(
+                r#"
+import json, pathlib, sys, time
+request = json.loads(sys.stdin.readline())
+pathlib.Path(__file__).with_name('received').touch()
+time.sleep(2)
+print(json.dumps({'protocol_version':request['protocol_version'], 'request_id':request['request_id'], 'status':'succeeded', 'output':{'status':'succeeded'}}), flush=True)
+"#,
+            );
+            let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"deadline", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+            let task = TaskCommand::Cancel {
+                agent: "a".into(),
+                runtime_id: "r".into(),
+                request_id: "q".into(),
+                timeout_seconds: 5.0,
+            };
+            let expiry = if expired {
+                1
+            } else {
+                (std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis()
+                    + 500) as u64
+            };
+            let started = Instant::now();
+            let result = request_check_provider_process::<crate::task_command::TaskCommandResponse>(
+                command,
+                ProviderOperation::RuntimeCommand {
+                    environment: &environment,
+                    command: &task,
+                    timeout_seconds: Some(5),
+                    response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                    deadline_millis: Some(expiry),
+                },
+                5.0,
+            );
+            assert!(started.elapsed() < Duration::from_secs(2));
+            if expired {
+                assert!(result.is_err());
+                assert!(!directory.join("received").exists());
+            } else {
+                assert!(
+                    matches!(result.unwrap(), crate::task_command::TaskCommandResponse::Rejected { error } if error.code == "control_unconfirmed")
+                );
+            }
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
     fn control_provider_wait_respects_original_expiry() {
         for expired in [true, false] {
             let (directory, command) = provider_script(

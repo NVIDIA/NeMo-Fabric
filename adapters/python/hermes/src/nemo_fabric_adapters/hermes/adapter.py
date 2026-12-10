@@ -178,6 +178,7 @@ class HermesRuntime:
         self._control_invocation_id: str | None = None
         self._steer_observations: dict[str, ContextObservation] = {}
         self._steer_observation_invocation_id: str | None = None
+        self._cancelled_invocation_id: str | None = None
         self._health_lock = asyncio.Lock()
         self._health_task: asyncio.Task[Any] | None = None
         self._agent_config: AgentConfig | None = None
@@ -587,9 +588,10 @@ class HermesRuntime:
         await self._authenticate_mcp_servers()
 
         invocation_timed_out = False
+        invocation_cancelled = False
 
         def run_hermes_turn() -> tuple[dict[str, Any], str]:
-            nonlocal invocation_timed_out
+            nonlocal invocation_timed_out, invocation_cancelled
             native_session = self._native_session
             completed = False
             if self._relay_plugin_config is not None:
@@ -601,6 +603,7 @@ class HermesRuntime:
                     self._steer_observation_invocation_id = (
                         runtime_context.invocation_id
                     )
+                    self._cancelled_invocation_id = None
                 try:
                     result = _invoke_hermes_turn(
                         agent=self._agent,
@@ -617,6 +620,11 @@ class HermesRuntime:
                     # Close admission in the native worker before result/Relay finalization.
                     # Native cleanup drops guidance that the completed turn did not consume.
                     with self._turn_control_lock:
+                        invocation_cancelled = (
+                            self._cancelled_invocation_id
+                            == runtime_context.invocation_id
+                        )
+                        self._cancelled_invocation_id = None
                         self._control_invocation_id = None
                         self._agent.clear_interrupt(hard_cancel=True)
                 if native_session:
@@ -675,7 +683,13 @@ class HermesRuntime:
                 and reported_error.get("code") == "timeout"
             )
         )
-        cancelled = interrupted and not timed_out
+        cancelled = interrupted and invocation_cancelled and not timed_out
+        if interrupted and not cancelled and not timed_out and not reported_error:
+            reported_error = {
+                "code": "hermes_interrupted",
+                "message": result.get("interrupt_message")
+                or "Hermes interrupted the invocation.",
+            }
         if timed_out:
             reported_error = {
                 "code": "timeout",
@@ -1179,6 +1193,7 @@ class HermesRuntime:
                 ):
                     return False
                 self._agent.hard_interrupt()
+                self._cancelled_invocation_id = context.invocation_id
                 return True
 
         try:

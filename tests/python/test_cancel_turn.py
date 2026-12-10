@@ -156,10 +156,11 @@ async def test_cancel_bypasses_saturated_default_executor():
         assert (await task).outcome == "cancelled"
     finally:
         release.set()
-        await occupied
-        await task
-        loop.set_default_executor(previous or ThreadPoolExecutor())
-        executor.shutdown()
+        try:
+            await asyncio.gather(occupied, task, return_exceptions=True)
+        finally:
+            loop._default_executor = previous
+            executor.shutdown()
 
 
 async def test_cancel_does_not_dispatch_after_local_deadline(monkeypatch):
@@ -172,7 +173,7 @@ async def test_cancel_does_not_dispatch_after_local_deadline(monkeypatch):
         await asyncio.sleep(0.03)
         return func()
 
-    monkeypatch.setattr(runtime_module, "_call_blocking", delayed_dispatch)
+    monkeypatch.setattr(runtime_module, "_call_control", delayed_dispatch)
     report = await runtime.cancel(request_id="q", timeout_seconds=0.01)
     assert report.outcome == "unknown"
     native.cancel_runtime.assert_not_called()
@@ -182,6 +183,8 @@ async def test_cancel_does_not_dispatch_after_local_deadline(monkeypatch):
     "request_id, valid",
     [
         (" ", False),
+        ("\x1c", False),
+        ("\x85", False),
         ("\x00", False),
         ("a\x00b", False),
         ("界", True),
@@ -273,3 +276,45 @@ async def test_cancel_preserves_absolute_deadline_through_serialization(monkeypa
     args = native.cancel_runtime.call_args.args
     assert len(args) == 4
     assert args[3] <= 1001000
+
+
+async def test_cancel_sdk_deadline_does_not_join_blocked_native_worker():
+    import threading
+
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    native = MagicMock()
+
+    def blocked(*args):
+        entered.set()
+        try:
+            assert release.wait(5)
+            raise RuntimeError("TEST_ONLY_PRIVATE_LATE_FAILURE")
+        finally:
+            finished.set()
+
+    native.cancel_runtime.side_effect = blocked
+    runtime = _runtime_wrapper(native)
+    task = asyncio.create_task(runtime.cancel(request_id="q", timeout_seconds=0.05))
+    try:
+        async with asyncio.timeout(2):
+            while not entered.is_set():
+                await asyncio.sleep(0.001)
+        # The caller must return while the native lookup remains blocked.
+        done, _ = await asyncio.wait({task}, timeout=0.5)
+        assert task in done
+        report = task.result()
+        assert report.outcome == "unknown"
+        assert report.reason_code == "control_unconfirmed"
+        assert report.request_id == "q"
+        assert not finished.is_set()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        assert await asyncio.to_thread(finished.wait, 2)
+
+
+def test_cancel_public_return_type_resolves():
+    from typing import get_type_hints
+    from nemo_fabric import Runtime, CancelReport
+
+    assert get_type_hints(Runtime.cancel)["return"] is CancelReport

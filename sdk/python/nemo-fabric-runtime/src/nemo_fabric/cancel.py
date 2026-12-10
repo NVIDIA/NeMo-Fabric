@@ -13,7 +13,10 @@ class CancelRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid", frozen=True, strict=True, allow_inf_nan=False
     )
-    request_id: str = Field(min_length=1, pattern=r"^[^\u0000]*[^\s\u0000][^\u0000]*$")
+    request_id: str = Field(
+        min_length=1,
+        pattern=r"^[^\u0000]*[^\u0000\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\u0000]*$",
+    )
     timeout_seconds: float = Field(default=3.0, gt=0, le=300)
 
     @field_validator("request_id")
