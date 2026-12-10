@@ -1,9 +1,16 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import os
 from types import SimpleNamespace
 
+import pytest
+
 from nemo_fabric_adapters.freehand import artifacts
+
+pytestmark = pytest.mark.skipif(
+    os.name != "posix", reason="FreeHand artifact capture requires POSIX"
+)
 
 
 def test_time_budget_removes_partial_export(tmp_path, monkeypatch):
