@@ -208,7 +208,7 @@ async def test_steer_does_not_dispatch_after_local_deadline(monkeypatch):
         await asyncio.sleep(0.03)
         return func()
 
-    monkeypatch.setattr(runtime_module, "_call_blocking", delayed_dispatch)
+    monkeypatch.setattr(runtime_module, "_call_control", delayed_dispatch)
     report = await runtime.steer(
         request_id="q", message="Tuesday", timeout_seconds=0.01
     )
@@ -243,6 +243,8 @@ def test_steer_command_accepts_private_stdin_payload(monkeypatch):
     "request_id, valid",
     [
         (" ", False),
+        ("\x1c", False),
+        ("\x85", False),
         ("\x00", False),
         ("a\x00b", False),
         ("界", True),
@@ -342,7 +344,14 @@ def test_steer_public_return_type_resolves():
 
 @pytest.mark.parametrize(
     "message,valid",
-    [(" ", False), ("\t\n", False), ("\u2003", False), (" Tuesday ", True)],
+    [
+        (" ", False),
+        ("\t\n", False),
+        ("\u2003", False),
+        ("\x1c", False),
+        ("\x85", False),
+        (" Tuesday ", True),
+    ],
 )
 def test_steer_message_schema_and_sdk_agree(repo_root, message, valid):
     from jsonschema import Draft202012Validator
@@ -360,7 +369,7 @@ def test_steer_message_schema_and_sdk_agree(repo_root, message, valid):
             SteerRequest(**request)
 
 
-@pytest.mark.parametrize("message", [" ", "\t\n", "\u2003"])
+@pytest.mark.parametrize("message", [" ", "\t\n", "\u2003", "\x1c", "\x85"])
 async def test_steer_rejects_blank_message_before_native(message):
     from nemo_fabric import FabricConfigError
 
@@ -391,3 +400,40 @@ def test_hermes_descriptor_advertises_typed_steering():
     )
     assert plan.capabilities.steering is True
     assert "steering" not in plan.capabilities.metadata
+
+
+async def test_steer_sdk_deadline_does_not_join_blocked_native_worker():
+    import threading
+
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    native = MagicMock()
+
+    def blocked(*args):
+        entered.set()
+        try:
+            assert release.wait(5)
+            raise RuntimeError("TEST_ONLY_PRIVATE_LATE_FAILURE")
+        finally:
+            finished.set()
+
+    native.steer_runtime.side_effect = blocked
+    runtime = _runtime_wrapper(native)
+    task = asyncio.create_task(
+        runtime.steer(request_id="q", message="Tuesday", timeout_seconds=0.05)
+    )
+    try:
+        async with asyncio.timeout(2):
+            while not entered.is_set():
+                await asyncio.sleep(0.001)
+        # The caller must return while the native lookup remains blocked.
+        done, _ = await asyncio.wait({task}, timeout=0.5)
+        assert task in done
+        report = task.result()
+        assert report.outcome == "unknown"
+        assert report.reason_code == "control_unconfirmed"
+        assert report.request_id == "q"
+        assert not finished.is_set()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        assert await asyncio.to_thread(finished.wait, 2)

@@ -107,6 +107,7 @@ async def test_steer_targets_active_invocation_and_preserves_result(
         "replay",
         "max_unicode",
         "max_escaped",
+        "frame_at_limit",
         "oversized_frame",
     ],
 )
@@ -139,8 +140,6 @@ async def test_steer_channel_validates_authenticated_requests(tmp_path, case):
         char = "😀" if case == "max_unicode" else "\x01"
         payload["invocation_id"] = char * 1024
         payload["message"] = char * 2048
-    elif case == "oversized_frame":
-        payload["message"] = "x" * (128 * 1024)
     nonce = "1" * 64
     body = json.dumps(payload)
     signature = hmac.new(
@@ -150,10 +149,13 @@ async def test_steer_channel_validates_authenticated_requests(tmp_path, case):
     async def send():
         reader, writer = await asyncio.open_connection("127.0.0.1", endpoint["port"])
         try:
-            writer.write(
-                json.dumps(dict(nonce=nonce, payload=body, proof=signature)).encode()
-                + b"\n"
-            )
+            frame = json.dumps(
+                dict(nonce=nonce, payload=body, proof=signature)
+            ).encode()
+            if case in ("frame_at_limit", "oversized_frame"):
+                size = 128 * 1024 + (case == "oversized_frame")
+                frame += b" " * (size - len(frame) - 1)
+            writer.write(frame + b"\n")
             await writer.drain()
             return await asyncio.wait_for(reader.readline(), 2)
         finally:
@@ -161,7 +163,7 @@ async def test_steer_channel_validates_authenticated_requests(tmp_path, case):
             await writer.wait_closed()
 
     try:
-        if case in ("max_unicode", "max_escaped"):
+        if case in ("max_unicode", "max_escaped", "frame_at_limit"):
             assert await send()
             control.assert_awaited_once_with(payload)
         elif case == "replay":
@@ -187,7 +189,10 @@ async def test_steer_control_reports_only_observed_application(
         await release.wait()
         return AgentRunResult(status=AgentRunStatus.SUCCEEDED, output={})
 
+    confirming = asyncio.Event()
+
     async def confirm(context, message):
+        confirming.set()
         if confirmation == "timeout":
             await asyncio.Event().wait()
         if confirmation == "error":
@@ -203,16 +208,20 @@ async def test_steer_control_reports_only_observed_application(
     )
     await wait_for_turn_start(started, invocation)
     try:
-        report = await lifecycle._control_invocation(
-            state,
-            "steer",
-            dict(
-                runtime_id="r",
-                invocation_id="i",
-                timeout_seconds=0.1,
-                message="Tuesday",
-            ),
+        control = asyncio.create_task(
+            lifecycle._control_invocation(
+                state,
+                "steer",
+                dict(
+                    runtime_id="r",
+                    invocation_id="i",
+                    timeout_seconds=2,
+                    message="Tuesday",
+                ),
+            )
         )
+        await asyncio.wait_for(confirming.wait(), 1)
+        report = await control
         assert report == {
             "outcome": "applied" if confirmation == "applied" else "accepted",
             "reason_code": None,
@@ -224,7 +233,7 @@ async def test_steer_control_reports_only_observed_application(
         await invocation
 
 
-async def test_control_distinguishes_starting_from_completed(turn_payload):
+async def test_control_distinguishes_inactive_from_completed(turn_payload):
     runtime = MagicMock(spec=["invoke", "steer"])
     runtime.invoke = AsyncMock(
         return_value=AgentRunResult(status=AgentRunStatus.SUCCEEDED, output={})
@@ -236,7 +245,7 @@ async def test_control_distinguishes_starting_from_completed(turn_payload):
     )
     starting = await lifecycle._control_invocation(state, "steer", request)
     assert starting["outcome"] == "rejected"
-    assert starting["reason_code"] == "target_starting"
+    assert starting["reason_code"] == "target_inactive"
     runtime.steer.assert_not_awaited()
     await lifecycle._handle_invoke(state, runtime, turn_payload)
     completed = await lifecycle._control_invocation(state, "steer", request)
@@ -282,3 +291,25 @@ async def test_control_reports_active_openai_stream_as_unsupported(
     finally:
         release.set()
         await task
+
+
+async def test_control_does_not_call_an_old_invocation_starting(turn_payload):
+    from copy import deepcopy
+
+    runtime = MagicMock(spec=["invoke", "steer"])
+    runtime.invoke = AsyncMock(
+        return_value=AgentRunResult(status=AgentRunStatus.SUCCEEDED, output={})
+    )
+    runtime.steer = AsyncMock(return_value=True)
+    state = lifecycle._HostState(runtime=runtime, runtime_id="r")
+    await lifecycle._handle_invoke(state, runtime, turn_payload)
+    second = deepcopy(turn_payload)
+    second["runtime_context"].update(request_id="q2", invocation_id="i2")
+    await lifecycle._handle_invoke(state, runtime, second)
+    report = await lifecycle._control_invocation(
+        state,
+        "steer",
+        dict(runtime_id="r", invocation_id="i", timeout_seconds=1, message="Tuesday"),
+    )
+    assert report["reason_code"] == "target_inactive"
+    runtime.steer.assert_not_awaited()

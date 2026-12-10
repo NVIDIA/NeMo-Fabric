@@ -1243,7 +1243,6 @@ pub(crate) fn adapter_request(
     let _ = endpoint.protocol_version;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
     let mut stream = TcpStream::connect_timeout(&address, remaining())?;
-    stream.set_write_timeout(Some(remaining()))?;
     let mut challenge = [0; 32];
     getrandom::fill(&mut challenge)
         .map_err(|_| std::io::Error::other("health challenge unavailable"))?;
@@ -1267,7 +1266,7 @@ pub(crate) fn adapter_request(
     let proof = hex(&health_mac(&endpoint.token, "request", &nonce, &payload)
         .finalize()
         .into_bytes());
-    let encoded = serde_json::to_vec(
+    let mut encoded = serde_json::to_vec(
         &serde_json::json!({"nonce": nonce, "payload": payload, "proof": proof}),
     )?;
     // Match the adapter receiver; count both JSON layers and the line terminator.
@@ -1275,8 +1274,29 @@ pub(crate) fn adapter_request(
     if encoded.len() + 1 > 128 * 1024 {
         return Err(std::io::Error::other("oversized adapter request"));
     }
-    stream.write_all(&encoded)?;
-    stream.write_all(b"\n")?;
+    encoded.push(b'\n');
+    let mut frame = encoded.as_slice();
+    while !frame.is_empty() {
+        let budget = remaining();
+        if budget.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "control deadline",
+            ));
+        }
+        stream.set_write_timeout(Some(budget))?;
+        match stream.write(frame) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "adapter request closed",
+                ));
+            }
+            Ok(count) => frame = &frame[count..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
     let mut line = Vec::new();
     loop {
         let budget = remaining();

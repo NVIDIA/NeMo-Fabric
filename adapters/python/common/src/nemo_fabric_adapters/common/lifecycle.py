@@ -683,7 +683,7 @@ async def _control_invocation(state, operation, request):
                 **result,
                 "reason_code": "target_completed"
                 if request.get("invocation_id") == state.last_invocation_id
-                else "target_starting",
+                else "target_inactive",
             }
         if (
             state.active_stream

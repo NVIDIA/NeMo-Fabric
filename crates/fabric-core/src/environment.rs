@@ -564,8 +564,20 @@ where
     };
     let started = Instant::now();
     let budget = Duration::try_from_secs_f64(timeout_seconds).unwrap_or(Duration::MAX);
+    let until_expiry = || {
+        deadline_millis
+            .map(|expiry| {
+                Duration::from_millis(expiry).saturating_sub(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default(),
+                )
+            })
+            .unwrap_or(Duration::MAX)
+    };
+    let budget = budget.min(until_expiry());
     let remaining = || {
-        let remaining = budget.saturating_sub(started.elapsed());
+        let remaining = budget.saturating_sub(started.elapsed()).min(until_expiry());
         if remaining.is_zero() {
             Err(provider_failure(
                 "runtime_command",
@@ -576,6 +588,7 @@ where
             Ok(remaining)
         }
     };
+    remaining()?;
     let request_id = new_id("health-provider-request");
     let mut process = ProviderProcess::spawn_with_deadline(
         command,
@@ -676,13 +689,17 @@ where
             );
         }
         match response.outcome {
-            ProviderOutcome::Succeeded { output } => serde_json::from_value(output).map_err(|_| {
-                provider_failure(
-                    "runtime_command",
-                    "provider_protocol_error",
-                    "invalid health command result".into(),
-                )
-            }),
+            ProviderOutcome::Succeeded { output } => {
+                let value = serde_json::from_value(output).map_err(|_| {
+                    provider_failure(
+                        "runtime_command",
+                        "provider_protocol_error",
+                        "invalid health command result".into(),
+                    )
+                })?;
+                remaining()?;
+                Ok(value)
+            }
             ProviderOutcome::Failed { error } => provider_error(
                 "runtime_command",
                 if matches!(error.code.as_str(), "probe_timeout" | "gateway_timeout") {
@@ -1768,11 +1785,11 @@ print(json.dumps({'protocol_version': request['protocol_version'], 'request_id':
                 deadline_millis: Some(1),
             },
             1.0,
-        )
-        .unwrap();
+        );
         fs::remove_dir_all(directory).unwrap();
-        assert_eq!(result["expiry"], "1");
-        assert_eq!(result["private_field"], false);
+        assert!(
+            matches!(result, Err(FabricError::EnvironmentProviderOperation {code, ..}) if code == "probe_timeout")
+        );
     }
 
     #[test]
@@ -1811,6 +1828,60 @@ print(json.dumps({'protocol_version': request['protocol_version'], 'request_id':
             0.0 < remaining && remaining < 1.5,
             "provider received {remaining}"
         );
+    }
+
+    #[test]
+    fn control_provider_wait_respects_original_expiry() {
+        for expired in [true, false] {
+            let (directory, command) = provider_script(
+                r#"
+import json, pathlib, sys, time
+request = json.loads(sys.stdin.readline())
+pathlib.Path(__file__).with_name('received').touch()
+time.sleep(2)
+print(json.dumps({'protocol_version':request['protocol_version'], 'request_id':request['request_id'], 'status':'succeeded', 'output':{'status':'succeeded'}}), flush=True)
+"#,
+            );
+            let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"deadline", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+            let task = TaskCommand::Steer {
+                agent: "a".into(),
+                runtime_id: "r".into(),
+                request_id: "q".into(),
+                timeout_seconds: 5.0,
+                message: "Tuesday".into(),
+            };
+            let expiry = if expired {
+                1
+            } else {
+                (std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis()
+                    + 500) as u64
+            };
+            let started = Instant::now();
+            let result = request_check_provider_process::<crate::task_command::TaskCommandResponse>(
+                command,
+                ProviderOperation::RuntimeCommand {
+                    environment: &environment,
+                    command: &task,
+                    timeout_seconds: Some(5),
+                    response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                    deadline_millis: Some(expiry),
+                },
+                5.0,
+            );
+            assert!(started.elapsed() < Duration::from_secs(2));
+            if expired {
+                assert!(result.is_err());
+                assert!(!directory.join("received").exists());
+            } else {
+                assert!(
+                    matches!(result.unwrap(), crate::task_command::TaskCommandResponse::Rejected { error } if error.code == "control_unconfirmed")
+                );
+            }
+            fs::remove_dir_all(directory).unwrap();
+        }
     }
 
     #[test]

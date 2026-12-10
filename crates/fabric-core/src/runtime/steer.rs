@@ -14,14 +14,24 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[serde(deny_unknown_fields)]
 pub struct SteerRequest {
     /// Original consumer request identifier within this runtime.
-    #[schemars(length(min = 1), regex(pattern = r"^[^\u0000]*[^\s\u0000][^\u0000]*$"))]
+    #[schemars(
+        length(min = 1),
+        regex(
+            pattern = r"^[^\u0000]*[^\u0000\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\u0000]*$"
+        )
+    )]
     pub request_id: String,
     /// Total dispatch and acknowledgement budget in seconds.
     #[serde(default = "default_timeout")]
     #[schemars(extend("exclusiveMinimum"=0.0, "maximum"=300.0))]
     pub timeout_seconds: f64,
     /// Correction delivered to the active turn; never logged by this control path.
-    #[schemars(length(min = 1, max = 2048), regex(pattern = r"^[\s\S]*\S[\s\S]*$"))]
+    #[schemars(
+        length(min = 1, max = 2048),
+        regex(
+            pattern = r"^[\s\S]*[^\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][\s\S]*$"
+        )
+    )]
     pub message: String,
 }
 fn default_timeout() -> f64 {
@@ -86,12 +96,18 @@ pub fn steer_runtime_with_deadline(
 ) -> Result<SteerReport> {
     let entered_at = SystemTime::now();
     let started = Instant::now();
-    if request.request_id.trim().is_empty()
+    if request
+        .request_id
+        .chars()
+        .all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
         || request.request_id.contains('\0')
         || !request.timeout_seconds.is_finite()
         || !(0.0 < request.timeout_seconds && request.timeout_seconds <= 300.0)
         || runtime.agent_name != plan.agent_name
-        || request.message.trim().is_empty()
+        || request
+            .message
+            .chars()
+            .all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
         || request.message.chars().count() > 2048
     {
         return Err(FabricError::InvalidConfig {
@@ -153,16 +169,23 @@ pub fn steer_runtime_with_deadline(
     let root = artifact_manifest(plan)?
         .root
         .map_or_else(default_artifact_root, Ok)?;
-    let Some(target) = results::invocation_target(
+    let target = results::invocation_target(
         &root,
         &runtime.agent_name,
         &runtime.runtime_id,
         &request.request_id,
-    )?
-    else {
+    )?;
+    report.invocation_id = target
+        .as_ref()
+        .map(|target| target.handle.invocation_id.clone());
+    if remaining_budget() <= 0.0 {
+        report.outcome = SteerOutcome::Unknown;
+        report.reason_code = Some("control_timeout".into());
+        return Ok(report);
+    }
+    let Some(target) = target else {
         return Ok(report);
     };
-    report.invocation_id = Some(target.handle.invocation_id.clone());
     if let Some(completed) = target.result {
         let _ = completed;
         report.reason_code = Some("target_completed".into());

@@ -383,13 +383,16 @@ fn check_publication(
 ) -> Result<()> {
     let source = directory.join(super::new_id("storage-probe"));
     let destination = source.with_extension("link");
-    let file = options()
+    let mut file = options()
         .write(true)
         .create_new(true)
         .open(&source)
         .map_err(|_| failure(runtime_id, "result_storage_failed"))?;
+    let result = file
+        .write_all(b"fabric invocation storage probe\n")
+        .and_then(|()| file.sync_all());
     drop(file);
-    let result = link(&source, &destination);
+    let result = result.and_then(|()| link(&source, &destination));
     // Remove only our own probe files. A failed link cannot own the destination.
     if result.is_ok() {
         let _ = fs::remove_file(&destination);
@@ -688,6 +691,7 @@ mod storage_tests {
         let root = std::env::temp_dir().join(super::super::new_id("storage-test"));
         fs::create_dir(&root).unwrap();
         check_publication(&root, "r", |source, destination| {
+            assert!(!fs::read(source)?.is_empty());
             fs::rename(source, destination)
         })
         .unwrap();

@@ -885,10 +885,22 @@ class Runtime:
                     deadline_millis,
                 )
 
-            with ThreadPoolExecutor(
-                max_workers=1, thread_name_prefix="fabric-steer"
-            ) as executor:
-                raw = await _call_blocking(dispatch, executor=executor)
+            raw = (
+                dispatch()
+                if deadline <= time.monotonic()
+                else await _call_control(
+                    dispatch, deadline=deadline, thread_name_prefix="fabric-steer"
+                )
+            )
+            if raw is None:
+                return SteerReport(
+                    agent_name=self._runtime.agent_name,
+                    runtime_id=self.runtime_id,
+                    request_id=request_id,
+                    invocation_id=None,
+                    outcome="unknown",
+                    reason_code="control_unconfirmed",
+                )
             report = SteerReport.from_mapping(json.loads(raw))
             if (report.agent_name, report.runtime_id, report.request_id) != (
                 self._runtime.agent_name,
@@ -1337,3 +1349,20 @@ async def _call_blocking(
         except BaseException:
             pass
         raise cancelled
+
+
+async def _call_control(func: Any, *, deadline: float, thread_name_prefix: str) -> Any:
+    """Bound the caller's wait while native dispatch retains its own expiry checks."""
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=thread_name_prefix)
+    try:
+        worker = asyncio.get_running_loop().run_in_executor(executor, func)
+        # Observe late exceptions without logging control payloads or blocking callers.
+        worker.add_done_callback(
+            lambda done: None if done.cancelled() else done.exception()
+        )
+        done, _ = await asyncio.wait(
+            {worker}, timeout=max(0.0, deadline - time.monotonic())
+        )
+        return worker.result() if done and time.monotonic() < deadline else None
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
