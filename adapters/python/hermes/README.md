@@ -132,14 +132,14 @@ The descriptor validates the following `harness.settings` fields:
 | --- | --- | --- | --- |
 | `sdk.enabled` | boolean | `true` | Initialize the embedded Hermes `AIAgent`. Disable only with an enabled native interface; invocation then fails with `hermes_sdk_disabled` while runtime management remains available. |
 | `reasoning_config` | object | `{"effort": "none"}` | Configures Hermes model reasoning. The closed object accepts an optional `enabled` boolean and an optional `effort` value of `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. |
-| `plugins` | object | None | Plugins by source, `bundled.entries` and `external` (`paths`, `entries`), each entry with `enabled`, `config`, and `capabilities`, plus Hermes's own plugin controls. Start fails when an enabled plugin didn't load. Refer to [Plugins](../../../docs/integrations/harness/hermes/hermes.mdx#plugins). Configure NeMo Relay through NeMo Fabric telemetry settings. |
+| `plugins` | object | None | Configure bundled plugins, external plugins, and native Hermes controls. |
 | `plugins_enabled` | array of nonempty strings | `[]` | Native Hermes plugin identifiers to enable. |
-| `plugins.auto_inspect` | boolean | `true` | Check committed plugin changes before SDK invocations and after completed tool batches. Disabling this also disables automatic plugin-triggered cold resume. Startup validation and readiness checks still apply. |
+| `plugins.auto_inspect` | boolean | `true` | Check committed plugin changes before SDK calls and after completed tool batches. |
 | `save_trajectories` | boolean | `false` | Enables Hermes-native JSONL conversation trajectory saving. This is separate from normalized NeMo Fabric telemetry. |
 | `max_tokens` | positive integer | Hermes native default | Used when the selected model has no explicit `max_tokens`. A model-level limit takes precedence; if both are omitted, Hermes uses its native default. |
 | `terminal_timeout` | positive number | `60` | Limits a Hermes terminal tool operation in seconds; it does not enable a TUI. |
 | `interfaces.api`, `interfaces.dashboard`, `interfaces.terminal` | object | None | Serve Hermes's API or shared dashboard/terminal TUI backend, with an exact `port` and optional `enabled`. Dashboard and terminal ports must match when both are enabled; API requires a distinct port; see [Hermes invocation paths](../../../docs/integrations/harness/hermes/hermes.mdx). |
-| `startup_timeout_seconds` | number, greater than 0 and at most 75 | `60` | Time from the start of the runtime for every enabled interface to pass its health check. |
+| `startup_timeout_seconds` | number, greater than 0 and at most 75 | `60` | Time for enabled interfaces to pass their health checks, including SDK and MCP setup. Managed plugin package preparation has a separate allowance. |
 | `auxiliary.title_generation.enabled` | boolean | Hermes native default; `false` with Relay | Native automatic session-title generation. An explicit value wins over the Relay default. |
 | `auxiliary.background_review.enabled` | boolean | Hermes native default | Native automatic background memory and skill review after turns. Explicit native `/refine` remains available. |
 | `tools.tool_search.enabled` | `auto`, `on`, `off`, or boolean | Hermes native default | Native tool search; `true` and `false` are aliases for `on` and `off`. `off` presents the selected tool schemas directly. |
@@ -153,7 +153,6 @@ harness = HarnessConfig(
     adapter_id="nvidia.fabric.hermes",
     settings={
         "reasoning_config": {"enabled": True, "effort": "medium"},
-        "plugins_enabled": ["disk-cleanup"],
         "save_trajectories": True,
         "max_tokens": 1024,
         "terminal_timeout": 90,
@@ -163,24 +162,10 @@ harness = HarnessConfig(
 
 ### Agent-Installed Plugins
 
-Enabling plugins requires `runtime.keep_state: true`, an artifact directory, and the SDK cold-resume path. The same requirements apply when an agent enables a plugin during a task. Keep the whole artifact root on durable storage so plugin code, dependency environments, session history, and the session index survive a runtime or sandbox replacement:
-
-```yaml
-runtime:
-  artifacts: /persistent/fabric
-  keep_state: true
-harness:
-  adapter_id: nvidia.fabric.hermes
-  settings:
-    plugins:
-      auto_inspect: true
-```
-
-Hermes's native install and enable commands remain available. NeMo Fabric preserves agent-owned enable/disable choices when writing native configuration; explicit NeMo Fabric settings take precedence. For a selected managed environment, NeMo Fabric bundles and enables the Hermes-only `fabric-runtime-support` plugin, whose dependency declaration retains the exact adapter version and required extras. Packages come from the configured Python package sources. Ordinary startup without a selected managed environment creates no support plugin or environment.
-
-Automatic inspection checks for changes first and inspects dependencies and activation only for changed or unverified state. Dependency-gap verification requires Hermes v0.22.7; v0.22.5 still checks plugin activation. A verified gap uses normal stop/start and cold resume in a new runtime. Completed tool calls are not replayed. Set `plugins.auto_inspect: false` to manage that lifecycle explicitly. Install and enable failures remain tool results; `RunResult.output.plugins` reports observed enablement, loading, and structured errors. Readiness fails when an expected enabled plugin did not load and reports an unknown outcome when plugin state cannot be inspected. Readiness never installs or repairs.
-
-NemoClaw callers configure the sandbox's network policy, package sources, writable storage, and command availability. NeMo Fabric does not relax sandbox policy.
+Set `runtime.keep_state: true`, put `runtime.artifacts` on durable storage,
+and enable the Hermes SDK. These requirements cover plugins configured at
+startup and plugins the agent enables during a task. See
+[plugin setup and cold resume](../../../docs/integrations/harness/hermes/hermes.mdx#plugins).
 
 ### Native Harness Controls
 
