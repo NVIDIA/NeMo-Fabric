@@ -12,7 +12,10 @@ from freehand.runtime.agent import Agent
 from freehand.runtime.providers import Anthropic, Chat, Responses
 from freehand.runtime import providers
 
-from nemo_fabric_adapters.freehand.transport import protect_opener
+from nemo_fabric_adapters.freehand.transport import (
+    protect_anthropic_client,
+    protect_opener,
+)
 
 
 _native_opener = getattr(
@@ -28,6 +31,20 @@ def _credential_safe_opener(tracker):
 
 
 providers._abortable_opener = _credential_safe_opener
+
+_native_anthropic_client = getattr(
+    providers, "_fabric_anthropic_client", providers.anthropic_client
+)
+providers._fabric_anthropic_client = _native_anthropic_client
+
+
+def _credential_safe_anthropic_client(api_key, base_url, *args, **kwargs):
+    return protect_anthropic_client(
+        _native_anthropic_client(api_key, base_url, *args, **kwargs), base_url
+    )
+
+
+providers.anthropic_client = _credential_safe_anthropic_client
 
 
 class ObservedChat(Chat):

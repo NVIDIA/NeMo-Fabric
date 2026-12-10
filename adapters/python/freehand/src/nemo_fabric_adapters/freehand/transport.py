@@ -111,3 +111,16 @@ def protect_opener(opener):
     opener.add_handler(CredentialRequestPolicy())
     opener.add_handler(CredentialRedirectPolicy())
     return opener
+
+
+def protect_anthropic_client(client, base_url):
+    origin = _origin(base_url)
+
+    def check_origin(request):
+        # The SDK uses x-api-key, which HTTPX does not strip like Authorization.
+        # Request hooks run before every hop, including followed redirects.
+        if _origin(str(request.url)) != origin:
+            raise ValueError("Cross-origin credential redirect blocked")
+
+    client._client.event_hooks["request"].append(check_origin)
+    return client
