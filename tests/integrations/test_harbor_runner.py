@@ -138,6 +138,7 @@ def test_harbor_transport_models_validate_mcp_targets():
         "request",
         "environment_env_names",
         "adapter_descriptor_sha256",
+        "trajectory_retention",
     }
     assert payload_properties["logs_dir"]["default"] == "/logs/agent"
     with pytest.raises(ValidationError, match="require url"):
@@ -839,6 +840,7 @@ def test_harbor_023_options_schema_and_preflight():
         "fabric_provenance",
         "fabric_telemetry",
         "fabric_timeout_sec",
+        "fabric_trajectory",
         "fabric_target_descriptor",
         "fabric_venv_path",
         "fabric_workspace",
