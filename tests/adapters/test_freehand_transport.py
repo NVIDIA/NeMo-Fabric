@@ -60,7 +60,10 @@ def redirect_servers_fixture():
                 self.end_headers()
                 return
             received.append(
-                (self.server.server_port, self.headers.get("Authorization"))
+                (
+                    self.server.server_port,
+                    self.headers.get("Authorization") or self.headers.get("X-Api-Key"),
+                )
             )
             self.send_response(200)
             self.end_headers()
@@ -218,3 +221,26 @@ def test_http_mcp_arguments_metadata_admission(args):
     assert Draft202012Validator(descriptor["config_schema"]).is_valid(config) is (
         not args
     )
+
+
+@pytest.mark.usefixtures("requires_freehand")
+@pytest.mark.parametrize(
+    "path,blocked", [("/redirect-cross", True), ("/redirect-same", False)]
+)
+def test_anthropic_sdk_credentials_stay_on_origin(redirect_servers, path, blocked):
+    from nemo_fabric_adapters.freehand import native as integration
+    from freehand.runtime import providers
+
+    url, received, origin, _ = redirect_servers
+    client = providers.anthropic_client("fixture", url, timeout=2)
+    try:
+        if blocked:
+            with pytest.raises(ValueError, match="Cross-origin"):
+                client._client.get(url + path, headers={"X-Api-Key": "fixture"})
+            assert received == []
+        else:
+            response = client._client.get(url + path, headers={"X-Api-Key": "fixture"})
+            assert response.status_code == 200
+            assert received == [(origin, "fixture")]
+    finally:
+        client.close()
