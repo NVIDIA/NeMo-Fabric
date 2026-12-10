@@ -744,9 +744,33 @@ def _requested_plugins(settings: dict[str, Any]) -> list[tuple[str, str]]:
     ]
 
 
-def _plugin_setting_field(settings: dict[str, Any], native_path: str) -> str:
-    """Map an OpenClaw ``plugins.…`` config path to the authored setting."""
+def _plugin_setting_field(
+    settings: dict[str, Any],
+    native_path: str,
+    *,
+    load_paths: list[str] | None = None,
+    relay_path: str | None = None,
+) -> str:
+    """Map an OpenClaw ``plugins.…`` config path to the authored setting.
+
+    With Relay on, ``relay_path`` is the NeMo Relay plugin folder in
+    ``load_paths``; its entry and load path come from the Relay setting.
+    """
     parts = native_path.split(".")
+    if relay_path is not None:
+        if (
+            len(parts) >= 3
+            and parts[1] == "entries"
+            and parts[2] == openclaw_relay.PLUGIN_ID
+        ):
+            return openclaw_relay.FIELD
+        index = re.fullmatch(
+            r"plugins\.load\.paths(?:\.|\[)(\d+)\]?(?:\..*)?", native_path
+        )
+        if index and (load_paths or [])[int(index[1]) : int(index[1]) + 1] == [
+            relay_path
+        ]:
+            return openclaw_relay.FIELD
     if len(parts) >= 3 and parts[1] == "entries":
         for section, plugin_id, _ in _plugin_entries(settings):
             if plugin_id == parts[2]:
@@ -812,11 +836,11 @@ async def _check_plugins(
     )
 
 
-async def _verify_relay(port: int, token: str, *, timeout: float) -> None:
+async def _verify_relay(port: int, token: str, *, timeout: float) -> dict[str, str]:
     """Fail start unless the managed Gateway runs NeMo Relay telemetry."""
     client = gateway.SessionClient(f"http://127.0.0.1:{port}", token)
     try:
-        await openclaw_relay.verify(client.call, timeout=timeout)
+        return await openclaw_relay.verify(client.call, timeout=timeout)
     finally:
         await client.close()
 
@@ -833,7 +857,13 @@ def _service_has_relay(path: Path) -> bool:
     return isinstance(connection, dict) and connection.get("relay") is True
 
 
-def _raise_plugin_config_issues(output: str, settings: dict[str, Any]) -> None:
+def _raise_plugin_config_issues(
+    output: str,
+    settings: dict[str, Any],
+    *,
+    load_paths: list[str] | None = None,
+    relay_path: str | None = None,
+) -> None:
     """Report a plugin setting ``openclaw config validate --json`` rejects."""
     try:
         report = json.loads(output)
@@ -848,7 +878,9 @@ def _raise_plugin_config_issues(output: str, settings: dict[str, Any]) -> None:
                 "openclaw_invalid_configuration",
                 f"OpenClaw rejected plugin setting {path}: {message}",
                 metadata={
-                    "field": _plugin_setting_field(settings, path),
+                    "field": _plugin_setting_field(
+                        settings, path, load_paths=load_paths, relay_path=relay_path
+                    ),
                     "detail": message,
                 },
             )
@@ -1910,6 +1942,8 @@ class OpenClawRuntime:
             self._state_config_path = config_path
         else:
             config_path = Path(temp_dir.name) / "openclaw.json"
+        if relay_plugin is not None:
+            openclaw_relay.check_effective_plugins(plugin_section, relay_plugin)
 
         def write_config() -> None:
             text = json.dumps(generated, indent=2) + "\n"
@@ -1949,7 +1983,12 @@ class OpenClawRuntime:
                 "--json",
                 env=child_env,
                 timeout=startup_remaining(),
-                on_failure=lambda output: _raise_plugin_config_issues(output, settings),
+                on_failure=lambda output: _raise_plugin_config_issues(
+                    output,
+                    settings,
+                    load_paths=plugin_section.get("load", {}).get("paths"),
+                    relay_path=str(relay_plugin.path) if relay_plugin else None,
+                ),
             )
             if skill_plan.needs_status:
 
@@ -2022,7 +2061,9 @@ class OpenClawRuntime:
                 port, token, _requested_plugins(settings), timeout=startup_remaining()
             )
             if relay_plugin is not None:
-                await _verify_relay(port, token, timeout=startup_remaining())
+                relay_plugin.status = await _verify_relay(
+                    port, token, timeout=startup_remaining()
+                )
                 self._relay_plugin = relay_plugin
             if SHARED_CONFIG_PLUGIN in plugin_section.get("entries", {}):
                 await self._verify_shared_configuration(

@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from nemo_fabric import RunResult
+from nemo_fabric.integrations.harbor.telemetry import publish_telemetry_evidence
 from nemo_fabric_adapter_contract.models import AgentConfig
 from nemo_fabric_adapter_contract.models import AgentRunRequest
 from nemo_fabric_adapter_contract.models import RuntimeContext
@@ -319,6 +321,182 @@ def test_retained_state_drops_relay_when_a_later_runtime_turns_it_off(
     assert without_relay == {}
 
 
+def _relay_section(mock_openclaw, plugin_dir, tmp_path, **settings):
+    config = _config(mock_openclaw, plugin_dir, **settings)
+    context = _context(tmp_path)
+    plugin = _prepare(config, context, tmp_path)
+    section = adapter._openclaw_config(
+        config,
+        context,
+        base_dir=tmp_path,
+        port=20_000,
+        token_env="TOKEN",
+        relay_plugin=plugin,
+    )["plugins"]
+    return section, plugin
+
+
+def test_relay_accepts_the_generated_plugin_section(
+    mock_openclaw, plugin_dir, tmp_path
+):
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+
+    relay.check_effective_plugins(section, plugin)
+
+
+def test_relay_rejects_a_retained_native_relay_entry(
+    mock_openclaw, plugin_dir, tmp_path
+):
+    from nemo_fabric_adapters.openclaw import plugins as openclaw_plugins
+
+    (tmp_path / "state").mkdir()
+    folder = openclaw_plugins.state_folder(tmp_path / "state")
+    folder.mkdir(parents=True, exist_ok=True)
+    # As if the agent had configured the plugin itself in a retained home.
+    (folder / openclaw_plugins.PLUGINS_FILE).write_text(
+        json.dumps(
+            {
+                "entries": {
+                    "nemo-relay": {
+                        "config": {"capture": {"stripToolArgs": False}},
+                    }
+                }
+            }
+        )
+    )
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+    merged = openclaw_plugins.prepare(folder, section)
+
+    with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+        relay.check_effective_plugins(merged, plugin)
+
+    assert caught.value.code == "openclaw_relay_plugin_conflict"
+    assert caught.value.metadata["field"] == "harness.settings.relay_plugin_path"
+
+
+def test_relay_rejects_another_copy_of_the_plugin(mock_openclaw, plugin_dir, tmp_path):
+    other = _plugin(tmp_path / "other/nemo-relay-openclaw", "0.11.1")
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+    section["load"]["paths"].insert(0, str(other))
+
+    with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+        relay.check_effective_plugins(section, plugin)
+
+    assert caught.value.code == "openclaw_relay_plugin_conflict"
+    assert caught.value.metadata["path"] == str(other)
+
+
+def test_relay_rejects_another_copy_under_a_plugin_folder(
+    mock_openclaw, plugin_dir, tmp_path
+):
+    # OpenClaw scans the child folders of a load path that isn't a plugin.
+    other = _plugin(tmp_path / "plugins/other", "0.11.1")
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+    section["load"]["paths"].insert(0, str(tmp_path / "plugins"))
+
+    with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+        relay.check_effective_plugins(section, plugin)
+
+    assert caught.value.code == "openclaw_relay_plugin_conflict"
+    assert caught.value.metadata["path"] == str(other.resolve())
+
+
+@pytest.mark.parametrize(
+    "name", ["relay.bak", "relay.backup-2026", "relay.disabled", "node_modules", "Dist"]
+)
+def test_relay_ignores_copies_in_child_folders_openclaw_skips(
+    mock_openclaw, plugin_dir, tmp_path, name
+):
+    # OpenClaw skips backup, disabled and build folders when it scans children.
+    _plugin(tmp_path / "plugins" / name, "0.11.1")
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+    section["load"]["paths"].insert(0, str(tmp_path / "plugins"))
+
+    relay.check_effective_plugins(section, plugin)
+
+
+def test_relay_accepts_a_plugin_folder_holding_only_its_own_copy(
+    mock_openclaw, plugin_dir, tmp_path
+):
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+    section["load"]["paths"].insert(0, str(plugin_dir.parent))
+
+    relay.check_effective_plugins(section, plugin)
+
+
+@posix_only
+async def test_relay_start_rejects_another_plugin_copy_before_launch(
+    mock_openclaw, plugin_dir, tmp_path
+):
+    other = _plugin(tmp_path / "other/nemo-relay-openclaw", "0.11.1")
+    config = _config(
+        mock_openclaw,
+        plugin_dir,
+        plugins={"external": {"paths": [str(other)]}},
+    )
+
+    error = await _start_error(_payload(config, _context(tmp_path), tmp_path))
+
+    assert error.code == "openclaw_relay_plugin_conflict"
+    assert _commands(tmp_path) == []
+
+
+def test_relay_output_lets_harbor_find_atif_written_at_stop(
+    mock_openclaw, plugin_dir, tmp_path, monkeypatch
+):
+    # Harbor collects task logs from /logs/agent; stand in for it with "agent".
+    logs = tmp_path.resolve() / "agent"
+    fabric_dir = logs / ".fabric/relay-runtime"
+    fabric_dir.mkdir(parents=True)
+    config_path = fabric_dir / "relay-config.json"
+    config_path.write_text(json.dumps({"relay": {"config": RELAY_OBSERVABILITY}}))
+    monkeypatch.setenv("FABRIC_RELAY_CONFIG_PATH", str(config_path))
+    config = _config(mock_openclaw, plugin_dir)
+    plugin = _prepare(config, _context(logs), logs)
+    trajectory = logs / "artifacts/relay/relay-runtime/trajectory-s1.atif.json"
+    trajectory.write_text(
+        json.dumps(
+            {
+                "schema_version": "ATIF-v1.7",
+                "session_id": "s1",
+                "agent": {"name": "openclaw", "version": "1.0"},
+                "steps": [{"step_id": 1, "source": "agent", "message": "done"}],
+            }
+        )
+    )
+
+    def in_task(value: str) -> str:
+        return value.replace(str(logs), "/logs/agent")
+
+    toml_path = Path(relay.output(plugin)["relay_runtime"]["plugin_config_path"])
+    toml_path.write_text(in_task(toml_path.read_text()))
+    result = RunResult.from_mapping(
+        {
+            "agent_name": "openclaw",
+            "harness": "openclaw",
+            "adapter_kind": "python",
+            "adapter_id": "nvidia.fabric.openclaw",
+            "status": "succeeded",
+            "runtime_id": "relay-runtime",
+            "invocation_id": "relay-invocation",
+            "request_id": "relay-request",
+            "output": json.loads(in_task(json.dumps(relay.output(plugin)))),
+            "error": None,
+            "artifacts": {"root": "/logs/agent", "artifacts": []},
+            "telemetry": [{"provider": "relay", "kind": "trace", "metadata": {}}],
+            "events": [],
+            "metadata": {},
+        }
+    )
+
+    summary = publish_telemetry_evidence(
+        result, logs, strict=True, runtime_stopped=True
+    )
+
+    assert summary["atif"]["files"] == [str(trajectory)]
+    assert (logs / "trajectory.json").exists()
+
+
 # Plugin and configuration checks
 
 
@@ -485,9 +663,44 @@ async def test_verify_warns_when_the_plugin_reports_a_warning(caplog):
         }
 
     with caplog.at_level(logging.WARNING):
-        await relay.verify(call, timeout=1)
+        status = await relay.verify(call, timeout=1)
 
+    assert status == {
+        "state": "degraded",
+        "reason": "config validation produced warnings",
+    }
     assert "config validation produced warnings" in caplog.text
+
+
+@posix_only
+async def test_relay_output_carries_a_degraded_status(
+    mock_openclaw, plugin_dir, tmp_path, monkeypatch
+):
+    # A system policy warning leaves the run working, so report it in the result.
+    monkeypatch.setenv(
+        "FAKE_OPENCLAW_RELAY_STATUS",
+        json.dumps(
+            {
+                "state": "degraded",
+                "lastError": "plugin host config validation produced warnings",
+                "initializedPluginHost": True,
+                "outputs": {"atif": "enabled"},
+            }
+        ),
+    )
+    runtime = adapter.OpenClawRuntime()
+    await runtime.start(
+        _payload(_config(mock_openclaw, plugin_dir), _context(tmp_path), tmp_path)
+    )
+    try:
+        relay_runtime = runtime._relay_output()["relay_runtime"]
+    finally:
+        await runtime.stop()
+
+    assert relay_runtime["status"] == {
+        "state": "degraded",
+        "reason": "plugin host config validation produced warnings",
+    }
 
 
 @pytest.mark.parametrize(
@@ -637,6 +850,8 @@ async def test_relay_runtime_reports_artifacts_and_writes_atif_at_stop(
         "emitter": "openclaw/nemo-relay",
         "plugin_path": str(plugin_dir.resolve()),
         "plugin_version": "0.11.3",
+        "plugin_config_path": str(tmp_path / "relay-config/plugins.toml"),
+        "status": {"state": "ready"},
     }
     assert result.output["relay_artifacts"] == [
         {"kind": "atof", "path": str((output / "events.atof.jsonl").resolve())}
@@ -678,6 +893,78 @@ async def test_relay_stop_without_turns_does_not_warn(
         await runtime.stop()
 
     assert "ATIF" not in caplog.text
+
+
+@posix_only
+async def test_relay_starts_on_openclaw_2026_11_13(
+    mock_openclaw, plugin_dir, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FAKE_OPENCLAW_VERSION", "2026.11.13")
+    runtime = adapter.OpenClawRuntime()
+    await runtime.start(
+        _payload(_config(mock_openclaw, plugin_dir), _context(tmp_path), tmp_path)
+    )
+    await runtime.stop()
+
+    plugins = json.loads((tmp_path / "config.json").read_text())["plugins"]
+    # 2026.11.13 renames allowPromptInjection; conversation access is unchanged.
+    assert plugins["entries"]["nemo-relay"]["hooks"] == {
+        "allowConversationAccess": True
+    }
+    assert str(plugin_dir.resolve()) in plugins["load"]["paths"]
+    assert _commands(tmp_path) == ["plugins.list", "nemoRelay.status"]
+
+
+@posix_only
+async def test_relay_names_its_setting_when_openclaw_rejects_the_plugin_entry(
+    mock_openclaw, plugin_dir, tmp_path, monkeypatch
+):
+    monkeypatch.setenv(
+        "FAKE_OPENCLAW_CONFIG_ISSUES",
+        json.dumps(
+            [
+                {
+                    "path": "plugins.entries.nemo-relay.config.plugins",
+                    "message": "unknown component key",
+                }
+            ]
+        ),
+    )
+
+    error = await _start_error(
+        _payload(_config(mock_openclaw, plugin_dir), _context(tmp_path), tmp_path)
+    )
+
+    assert error.code == "openclaw_invalid_configuration"
+    assert error.metadata["field"] == "harness.settings.relay_plugin_path"
+
+
+@pytest.mark.parametrize(
+    ("native_path", "field"),
+    [
+        ("plugins.load.paths.1", "harness.settings.relay_plugin_path"),
+        ("plugins.load.paths[1]", "harness.settings.relay_plugin_path"),
+        ("plugins.load.paths.0", "harness.settings.plugins.external.paths"),
+        ("plugins.entries.nemo-relay.enabled", "harness.settings.relay_plugin_path"),
+    ],
+)
+def test_relay_load_path_issues_name_the_relay_setting(native_path, field):
+    assert (
+        adapter._plugin_setting_field(
+            {},
+            native_path,
+            load_paths=["/plugins/mine", "/plugins/nemo-relay-openclaw"],
+            relay_path="/plugins/nemo-relay-openclaw",
+        )
+        == field
+    )
+
+
+def test_relay_off_keeps_plugin_issue_fields():
+    assert (
+        adapter._plugin_setting_field({}, "plugins.entries.nemo-relay.enabled")
+        == "harness.settings.plugins"
+    )
 
 
 # Shared and caller-owned Gateways

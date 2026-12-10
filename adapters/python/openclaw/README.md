@@ -222,13 +222,18 @@ When Relay is disabled, the generated configuration does not change.
 Start fails before the Gateway starts when the setting is missing, the folder
 is not a supported `nemo-relay-openclaw` release, another telemetry provider is
 selected, or a user or project `nemo-relay/plugins.toml` would be merged into
-the plugin's configuration. Operator policy in `/etc/nemo-relay/plugins.toml`
+the plugin's configuration. It fails with `openclaw_relay_plugin_conflict`
+when the effective plugin settings would load anything besides the generated
+`nemo-relay` entry, such as native `nemo-relay` settings kept in retained
+runtime state or another copy of the plugin in a plugin path. Operator policy
+in `/etc/nemo-relay/plugins.toml`
 is merged, as it is for NeMo Fabric's other Relay adapters. After the Gateway
 is ready, start reads the plugin's `nemoRelay.status` method and fails with
 `openclaw_relay_unavailable` unless the plugin is loaded and its configured
 outputs are running. Without this check, a plugin whose Relay host fails would
 leave the Gateway serving turns with no telemetry. A plugin warning, such as
-merged operator policy, is logged.
+merged operator policy, is logged and reported in `relay_runtime.status` with
+its reason.
 
 Exporters send OpenTelemetry and OpenInference spans while the Gateway runs.
 Each invocation reports `relay_runtime` and `relay_artifacts` in `output`.
@@ -238,6 +243,9 @@ ATIF trajectory, only when OpenClaw ends the session or the Gateway stops.
 Warm turns of one runtime share one OpenClaw session, so ATIF is not part of
 `relay_artifacts`. After the runtime stops, read the trajectory from
 `./artifacts/relay/<runtime_id>/`; `atif.filename_template` names the file.
+`relay_runtime.plugin_config_path` names a TOML copy of the plugin's Relay
+configuration, which Harbor reads to find that trajectory after the runtime
+stops.
 When a managed runtime served SDK invocations, stop logs a warning if the
 Gateway left no new trajectory, for example after a forced stop. Turns from
 native clients only, and prepared services, are not checked. A long session that OpenClaw compacts may

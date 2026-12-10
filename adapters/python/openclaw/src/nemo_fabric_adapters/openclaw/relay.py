@@ -35,11 +35,27 @@ SETTING = "relay_plugin_path"
 FIELD = f"harness.settings.{SETTING}"
 EMITTER = "openclaw/nemo-relay"
 STATUS_METHOD = "nemoRelay.status"
+MANIFEST = "openclaw.plugin.json"
 # Stable plugin releases on the Relay line NeMo Fabric supports (nemo-relay <0.12).
 SUPPORTED_VERSION = re.compile(r"0\.11\.(0|[1-9]\d*)")
 SUPPORTED_VERSIONS = "0.11.x"
 # The plugin starts its Relay host as a Gateway service; wait briefly for it.
 STATUS_POLL_SECONDS = 0.25
+# Child folder names OpenClaw skips when it scans a load path for plugins.
+SKIPPED_CHILD_FOLDERS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".turbo",
+        ".yarn",
+        ".yarn-cache",
+        "build",
+        "coverage",
+        "dist",
+        "node_modules",
+    }
+)
 
 
 logger = logging.getLogger(__name__)
@@ -52,7 +68,12 @@ class RelayPlugin:
     path: Path
     version: str
     plugin_config: dict[str, Any]
+    # A TOML copy of plugin_config. The plugin reads its config from
+    # openclaw.json; Harbor reads this file to find ATIF written at stop.
+    config_path: Path
     atif_before: relay_artifacts.AtifSnapshot
+    # The plugin's Relay status at start, reported in each invocation's output.
+    status: dict[str, str] | None = None
     # Set once a turn reaches the Gateway; the plugin has no session before.
     invoked: bool = False
 
@@ -146,7 +167,10 @@ def prepare(
         plugin_config = common_utils.load_relay_plugin_config(
             {**payload, "config": config.to_mapping()}
         )
-    except (OSError, RuntimeError, ValueError) as error:
+        _, config_path = common_utils.write_relay_configs(plugin_config=plugin_config)
+        if config_path is None:
+            raise RuntimeError("the Relay plugin configuration was not written")
+    except (OSError, RuntimeError, TypeError, ValueError) as error:
         raise lifecycle.LifecycleError(
             "openclaw_relay_invalid_configuration",
             f"NeMo Relay configuration is invalid: {error}",
@@ -156,6 +180,7 @@ def prepare(
         path=path,
         version=version,
         plugin_config=plugin_config,
+        config_path=config_path,
         atif_before=relay_artifacts.snapshot_atif_files(plugin_config),
     )
 
@@ -190,8 +215,81 @@ def add_to_config(result: dict[str, Any], plugin: RelayPlugin) -> None:
     load["paths"] = list(dict.fromkeys([*load.get("paths", []), str(plugin.path)]))
 
 
-async def verify(call: Any, *, timeout: float) -> None:
+def check_effective_plugins(section: Mapping[str, Any], plugin: RelayPlugin) -> None:
+    """Fail unless the Gateway's plugin settings load only NeMo Fabric's Relay entry.
+
+    ``section`` is the ``plugins`` section OpenClaw will read. With retained
+    state it is merged with the agent's own ``plugins.json``, which keeps
+    native fields NeMo Fabric doesn't own, so a native ``nemo-relay`` entry or
+    another copy of the plugin could change what OpenClaw loads.
+    """
+    expected: dict[str, Any] = {}
+    add_to_config(expected, plugin)
+    entries = section.get("entries")
+    entry = entries.get(PLUGIN_ID) if isinstance(entries, dict) else None
+    if entry != expected["plugins"]["entries"][PLUGIN_ID]:
+        raise lifecycle.LifecycleError(
+            "openclaw_relay_plugin_conflict",
+            f"OpenClaw's plugin settings change the {PLUGIN_ID} entry NeMo Fabric "
+            "generates for Relay telemetry; remove the other "
+            f"{PLUGIN_ID} settings, which retained runtime state can hold",
+            metadata={"field": FIELD},
+        )
+    load = section.get("load")
+    paths = load.get("paths") if isinstance(load, dict) else None
+    for path in paths if isinstance(paths, list) else []:
+        if not isinstance(path, str):
+            continue
+        for root in _plugin_roots(Path(path)):
+            if root == plugin.path.resolve():
+                continue
+            if _read_json(root / MANIFEST).get("id") == PLUGIN_ID:
+                raise lifecycle.LifecycleError(
+                    "openclaw_relay_plugin_conflict",
+                    f"OpenClaw plugin path {path} holds another copy of the "
+                    f"{PLUGIN_ID} plugin at {root}; with Relay on, NeMo Fabric "
+                    f"loads only {FIELD}",
+                    metadata={"field": FIELD, "path": str(root)},
+                )
+
+
+def _plugin_roots(path: Path) -> list[Path]:
+    """Return the plugin folders OpenClaw discovers from one load path.
+
+    A folder with a plugin manifest is a plugin; otherwise OpenClaw scans its
+    child folders, one level deep, skipping the ones it treats as backups,
+    disabled copies or build and tool folders.
+    """
+    try:
+        resolved = path.resolve()
+        if (resolved / MANIFEST).is_file():
+            return [resolved]
+        if not resolved.is_dir():
+            return []
+        return [
+            child.resolve()
+            for child in resolved.iterdir()
+            if child.is_dir() and not _skipped_child_folder(child.name)
+        ]
+    except OSError:
+        return []
+
+
+def _skipped_child_folder(name: str) -> bool:
+    normalized = name.strip().lower()
+    return (
+        not normalized
+        or normalized in SKIPPED_CHILD_FOLDERS
+        or normalized.endswith(".bak")
+        or ".backup-" in normalized
+        or ".disabled" in normalized
+    )
+
+
+async def verify(call: Any, *, timeout: float) -> dict[str, str]:
     """Fail start unless the plugin loaded and its Relay outputs are running.
+
+    Returns the plugin's Relay state, with the reason when it is degraded.
 
     ``call`` is a Gateway method caller such as ``SessionClient.call``. The
     plugin keeps the Gateway running when its Relay host fails, so without this
@@ -239,6 +337,8 @@ async def verify(call: Any, *, timeout: float) -> None:
     if state == "degraded":
         # For example, a warning about system policy merged into the config.
         logger.warning("NeMo Relay in OpenClaw reported a warning: %s", reason)
+        return {"state": state, "reason": reason}
+    return {"state": str(state)}
 
 
 async def _call(call: Any, method: str, *, timeout: float) -> dict[str, Any]:
@@ -272,6 +372,8 @@ def output(plugin: RelayPlugin) -> dict[str, Any]:
             "emitter": EMITTER,
             "plugin_path": str(plugin.path),
             "plugin_version": plugin.version,
+            "plugin_config_path": str(plugin.config_path),
+            **({"status": dict(plugin.status)} if plugin.status else {}),
         },
         "relay_artifacts": [
             artifact
