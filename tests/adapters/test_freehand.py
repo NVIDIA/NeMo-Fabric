@@ -193,7 +193,12 @@ async def test_explicit_no_auth_does_not_use_ambient_key(payload, mock_send):
         (ROOT / "adapters/python/freehand/freehand.fabric-adapter.json").read_text()
     )
     Draft202012Validator(descriptor["model_schema"]).validate(
-        {"provider": model.provider, "model": model.model, "settings": model.settings}
+        {
+            "provider": model.provider,
+            "model": model.model,
+            "settings": model.settings,
+            "base_url": model.base_url,
+        }
     )
     runtime = adapter.FreehandRuntime()
     try:
@@ -698,8 +703,14 @@ async def test_deadline_aborts_native_work_and_rejects_later_invocations(
             finished.set()
 
     monkeypatch.setattr(agent.provider, "send", blocking_send)
-    context.deadline_millis = int((time.time() + 0.15) * 1000)
-    result = await runtime.invoke(contract.AgentRunRequest(input="Wait."), context)
+    deadline = asyncio.timeout(None)
+    monkeypatch.setattr(adapter.asyncio, "timeout_at", lambda _: deadline)
+    pending = asyncio.create_task(
+        runtime.invoke(contract.AgentRunRequest(input="Wait."), context)
+    )
+    assert await asyncio.to_thread(entered.wait, 5)
+    deadline.reschedule(asyncio.get_running_loop().time())
+    result = await pending
     assert entered.is_set() and finished.is_set()
     assert result.error.code == "timeout"
     assert result.error.extensions["owner"] == "fabric_runtime"
@@ -707,7 +718,7 @@ async def test_deadline_aborts_native_work_and_rejects_later_invocations(
 
 
 async def test_deadline_kills_the_native_shell_process(
-    runtime, context, model_reply, mock_send, tmp_path
+    runtime, context, model_reply, mock_send, tmp_path, monkeypatch
 ):
     model_reply["output"] = [
         {
@@ -719,10 +730,17 @@ async def test_deadline_kills_the_native_shell_process(
             ),
         }
     ]
-    context.deadline_millis = int((time.time() + 1) * 1000)
-    result = await runtime.invoke(
-        contract.AgentRunRequest(input="Run the command."), context
+    deadline = asyncio.timeout(None)
+    readiness = asyncio.timeout(5)
+    monkeypatch.setattr(adapter.asyncio, "timeout_at", lambda _: deadline)
+    pending = asyncio.create_task(
+        runtime.invoke(contract.AgentRunRequest(input="Run the command."), context)
     )
+    async with readiness:
+        while not (tmp_path / "shell.pid").exists():
+            await asyncio.sleep(0.01)
+    deadline.reschedule(asyncio.get_running_loop().time())
+    result = await pending
     assert result.error.code == "timeout"
     pid = int((tmp_path / "shell.pid").read_text())
     with pytest.raises(ProcessLookupError):
@@ -1136,13 +1154,28 @@ async def test_disabled_bash_keeps_servers_without_command_note(payload):
 async def test_incomplete_evidence_copy_is_removed(
     payload, tmp_path, mock_send, monkeypatch
 ):
-    from nemo_fabric_adapters.freehand import artifacts
+    from contextlib import contextmanager
 
-    def fail_copy(source, output):
-        output.write(b"incomplete")
-        raise OSError("fixture copy failure")
+    original_open = Path.open
 
-    monkeypatch.setattr(artifacts.shutil, "copyfileobj", fail_copy)
+    @contextmanager
+    def failing_output(path, *args, **kwargs):
+        with original_open(path, *args, **kwargs) as stream:
+            output = MagicMock(wraps=stream)
+
+            def fail_write(data):
+                stream.write(data)
+                raise OSError("fixture copy failure")
+
+            output.write.side_effect = fail_write
+            yield output
+
+    def open_with_failed_copy(path, *args, **kwargs):
+        if args and args[0] == "xb" and path.is_relative_to(root):
+            return failing_output(path, *args, **kwargs)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_with_failed_copy)
     payload["config"].harness = contract.AgentHarnessConfig(
         settings={"capture_native_artifacts": True}
     )
@@ -1161,3 +1194,107 @@ async def test_incomplete_evidence_copy_is_removed(
         assert not [p for p in root.rglob("*") if p.is_file()]
     finally:
         await runtime.stop()
+
+
+@pytest.mark.parametrize(
+    "input_tokens,output_tokens,expected_input",
+    [
+        (2**63, 2**63, 2**63),
+        (2**64, 4, None),
+    ],
+)
+async def test_usage_overflow_keeps_answer_and_runtime(
+    runtime,
+    context,
+    mock_send,
+    model_reply,
+    input_tokens,
+    output_tokens,
+    expected_input,
+):
+    model_reply["usage"].update(input_tokens=input_tokens, output_tokens=output_tokens)
+    for _ in range(2):
+        result = await runtime.invoke(
+            contract.AgentRunRequest(input="Finish."), context
+        )
+        assert result.status == "succeeded"
+        assert result.output["response"] == "done"
+        assert result.usage.input_tokens == expected_input
+        assert result.usage.output_tokens == output_tokens
+        assert result.usage.total_tokens is None
+
+
+async def test_expired_invocation_does_not_relabel_prior_evidence(
+    payload, tmp_path, mock_send
+):
+    payload["config"].harness = contract.AgentHarnessConfig(
+        settings={"capture_native_artifacts": True}
+    )
+    root = tmp_path / "artifacts"
+    payload["runtime_context"]["artifacts"]["root"] = str(root)
+    context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        first = await runtime.invoke(contract.AgentRunRequest(input="First."), context)
+        assert first.artifacts
+        before = sorted(p.relative_to(root) for p in root.rglob("*"))
+        context.deadline_millis = 1
+        result = await runtime.invoke(
+            contract.AgentRunRequest(input="Never executed."), context
+        )
+        assert result.error.code == "timeout"
+        assert result.artifacts == []
+        assert result.usage is None
+        assert sorted(p.relative_to(root) for p in root.rglob("*")) == before
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize(
+    "budget,code",
+    [
+        ({"native_artifact_max_bytes": 1}, "capture_byte_budget_exceeded"),
+        ({"native_artifact_timeout_s": 0}, "capture_time_budget_exceeded"),
+    ],
+)
+async def test_capture_budget_preserves_success_and_native_context(
+    payload, tmp_path, mock_send, budget, code
+):
+    payload["config"].harness = contract.AgentHarnessConfig(
+        settings={"capture_native_artifacts": True, **budget}
+    )
+    payload["runtime_context"]["artifacts"]["root"] = str(tmp_path / "artifacts")
+    context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        for text in ("First turn.", "Second turn."):
+            result = await runtime.invoke(contract.AgentRunRequest(input=text), context)
+            assert result.status == "succeeded"
+            assert result.artifacts == []
+            assert any(
+                code in error for error in result.extensions["native_artifact_errors"]
+            )
+        transcript = (runtime._agent.h / "transcript.json").read_text()
+        assert "First turn." in transcript and "Second turn." in transcript
+        assert not any(name in runtime._agent.cfg for name in budget)
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("no_auth", [False, True])
+async def test_endpoint_policy_rejects_before_native_start(payload, no_auth):
+    model = payload["config"].models["default"]
+    if no_auth:
+        model.base_url = None
+        model.settings = {"auth": "none"}
+        code = "freehand_endpoint_required"
+    else:
+        model.base_url = "http://remote.example/v1"
+        code = "freehand_invalid_endpoint"
+    runtime = adapter.FreehandRuntime()
+    with pytest.raises(lifecycle.LifecycleError) as error:
+        await runtime.start(payload)
+    assert error.value.code == code
+    assert runtime._agent is None and runtime._directory is None

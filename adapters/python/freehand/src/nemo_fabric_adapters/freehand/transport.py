@@ -1,0 +1,113 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Keep credentials on the explicitly configured native HTTP origin."""
+
+import re
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import BaseHandler, HTTPRedirectHandler
+
+from nemo_fabric_adapters.common.lifecycle import LifecycleError
+
+
+# Shared with descriptor admission. HTTP credentials are permitted only on
+# canonical loopback addresses (including RFC 6761 .localhost names).
+CREDENTIAL_URL_PATTERN = (
+    r"^([hH][tT][tT][pP][sS]://|[hH][tT][tT][pP]://"
+    r"((([A-Za-z0-9-]+\.)*[lL][oO][cC][aA][lL][hH][oO][sS][tT])|127\.0\.0\.1|\[::1\])"
+    r"(:[0-9]+)?([/?#]|$))"
+)
+_PROTOCOL_HEADERS = {
+    "accept",
+    "accept-encoding",
+    "connection",
+    "content-length",
+    "content-type",
+    "host",
+    "user-agent",
+    "mcp-session-id",
+    "mcp-protocol-version",
+}
+
+
+def endpoint(url, *, credentialed, code):
+    try:
+        parsed = urlsplit(url)
+        parsed.port
+        valid = (
+            parsed.scheme in {"http", "https"}
+            and parsed.hostname
+            and not parsed.username
+            and not parsed.password
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise LifecycleError(
+            code, "Use a valid HTTP(S) endpoint without URL credentials"
+        )
+    if credentialed and not re.match(CREDENTIAL_URL_PATTERN, url):
+        raise LifecycleError(
+            code,
+            "Credentialed endpoints require HTTPS; HTTP is allowed only on loopback",
+        )
+    return parsed
+
+
+def _credentialed(request):
+    # Native protocol headers are public routing metadata. Any caller-supplied
+    # extra header may carry a credential, regardless of its name.
+    return any(
+        name.lower() not in _PROTOCOL_HEADERS for name, _ in request.header_items()
+    )
+
+
+def _origin(url):
+    parsed = urlsplit(url)
+    return (
+        parsed.scheme,
+        parsed.hostname,
+        parsed.port
+        if parsed.port is not None
+        else (443 if parsed.scheme == "https" else 80),
+    )
+
+
+class CredentialRequestPolicy(BaseHandler):
+    def http_request(self, request):
+        if _credentialed(request):
+            try:
+                endpoint(
+                    request.full_url,
+                    credentialed=True,
+                    code="freehand_insecure_endpoint",
+                )
+            except LifecycleError:
+                raise HTTPError(
+                    request.full_url, 403, "Unsafe credential transport", {}, None
+                ) from None
+        return request
+
+    https_request = http_request
+
+
+class CredentialRedirectPolicy(HTTPRedirectHandler):
+    handler_order = 499  # Run before urllib's default redirect handler.
+
+    def redirect_request(self, request, fp, code, message, headers, newurl):
+        if _credentialed(request) and _origin(request.full_url) != _origin(newurl):
+            raise HTTPError(
+                request.full_url,
+                403,
+                "Cross-origin credential redirect blocked",
+                headers,
+                None,
+            )
+        return super().redirect_request(request, fp, code, message, headers, newurl)
+
+
+def protect_opener(opener):
+    opener.add_handler(CredentialRequestPolicy())
+    opener.add_handler(CredentialRedirectPolicy())
+    return opener

@@ -17,13 +17,18 @@ from importlib.metadata import PackageNotFoundError, version
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from typing import Any
 
 from nemo_fabric_adapter_contract import models as contract
 from nemo_fabric_adapters.common import instructions as common_instructions
 from nemo_fabric_adapters.common import lifecycle
 from nemo_fabric_adapters.common.utils import normalize_user_input
-from nemo_fabric_adapters.freehand.artifacts import export_evidence
+from nemo_fabric_adapters.freehand.artifacts import (
+    DEFAULT_MAX_BYTES,
+    DEFAULT_TIMEOUT_SECONDS,
+    export_evidence,
+)
 from nemo_fabric_adapters.freehand.configuration import (
     bash_enabled,
     harness_settings,
@@ -31,6 +36,7 @@ from nemo_fabric_adapters.freehand.configuration import (
 )
 from nemo_fabric_adapters.freehand.skills import skill_context
 from nemo_fabric_adapters.freehand.mcp import native_servers
+from nemo_fabric_adapters.freehand.transport import endpoint
 
 
 PROVENANCE_PACKAGES = (
@@ -54,6 +60,8 @@ class FreehandRuntime:
         self._failed = False
         self._pending_context = ""
         self._capture_artifacts = False
+        self._capture_max_bytes = DEFAULT_MAX_BYTES
+        self._capture_timeout_seconds = DEFAULT_TIMEOUT_SECONDS
 
     async def start(self, payload: dict[str, Any]) -> None:
         if os.name != "posix":
@@ -120,6 +128,12 @@ class FreehandRuntime:
         allow_bash = bash_enabled(config)
         settings = harness_settings(config)
         self._capture_artifacts = settings.pop("capture_native_artifacts", False)
+        self._capture_max_bytes = settings.pop(
+            "native_artifact_max_bytes", DEFAULT_MAX_BYTES
+        )
+        self._capture_timeout_seconds = settings.pop(
+            "native_artifact_timeout_s", DEFAULT_TIMEOUT_SECONDS
+        )
         if self._capture_artifacts and context.artifacts.root is None:
             raise lifecycle.LifecycleError(
                 "freehand_artifacts_required",
@@ -142,11 +156,21 @@ class FreehandRuntime:
                 "freehand_unsupported_config",
                 "Freehand does not support the supplied configuration block",
             )
+        if native_model["auth"] == "none" and not model.base_url:
+            raise lifecycle.LifecycleError(
+                "freehand_endpoint_required",
+                "No-auth mode requires an explicit models.base_url",
+            )
         base_url = model.base_url or _PROVIDERS[model.provider]
         if not base_url:
             raise lifecycle.LifecycleError(
                 "freehand_endpoint_required", "openai-chat requires models.base_url"
             )
+        endpoint(
+            base_url,
+            credentialed=native_model["auth"] == "api_key",
+            code="freehand_invalid_endpoint",
+        )
         workspace = Path(context.environment.workspace or Path.cwd()).resolve()
         if not workspace.is_dir():
             raise lifecycle.LifecycleError(
@@ -179,7 +203,9 @@ class FreehandRuntime:
         if servers and allow_bash:
             from freehand.mcp import note
 
-            command = shlex.join([sys.executable, "-m", "freehand", "mcp"])
+            command = shlex.join(
+                [sys.executable, "-m", "nemo_fabric_adapters.freehand.mcp_cli"]
+            )
             self._pending_context += "\n" + note(list(servers), command)
         native_config = {
             "provider": model.provider,
@@ -235,9 +261,16 @@ class FreehandRuntime:
         request: contract.AgentRunRequest,
         context: contract.RuntimeContext,
     ) -> contract.AgentRunResult:
-        result = await self._invoke(request, context)
-        if self._capture_artifacts:
-            result.artifacts, errors = export_evidence(self._agent, context)
+        started = Event()
+        result = await self._invoke(request, context, started)
+        if self._capture_artifacts and started.is_set():
+            result.artifacts, errors = await asyncio.to_thread(
+                export_evidence,
+                self._agent,
+                context,
+                max_bytes=self._capture_max_bytes,
+                timeout_seconds=self._capture_timeout_seconds,
+            )
             if errors:
                 result.extensions["native_artifact_errors"] = errors
         return result
@@ -246,6 +279,7 @@ class FreehandRuntime:
         self,
         request: contract.AgentRunRequest,
         context: contract.RuntimeContext,
+        started: Event,
     ) -> contract.AgentRunResult:
         if self._agent is None or self._failed:
             raise lifecycle.LifecycleError(
@@ -267,13 +301,12 @@ class FreehandRuntime:
         if self._pending_context:
             user_input = self._pending_context + "\n\n" + user_input
             self._pending_context = ""
-        task = asyncio.create_task(
-            asyncio.to_thread(
-                self._agent.submit,
-                user_input,
-                clear_cancel=False,
-            )
-        )
+
+        def submit():
+            started.set()
+            return self._agent.submit(user_input, clear_cancel=False)
+
+        task = asyncio.create_task(asyncio.to_thread(submit))
         self._task = task
         deadline = asyncio.timeout_at(invocation_deadline)
         try:
@@ -321,11 +354,21 @@ class FreehandRuntime:
             name: value if agent.usage_known[name] else None
             for name, value in agent.usage_totals.items()
         }
+        maximum = (1 << 64) - 1
+        for name, value in values.items():
+            if name == "cost_usd":
+                if value is not None and (not math.isfinite(value) or value < 0):
+                    values[name] = None
+            elif value is not None and (
+                type(value) is not int or not 0 <= value <= maximum
+            ):
+                values[name] = None
         inp, out = values["input_tokens"], values["output_tokens"]
+        total = inp + out if inp is not None and out is not None else None
         return contract.AgentUsage(
             **values,
             input_tokens_include_cache=True if inp is not None else None,
-            total_tokens=inp + out if inp is not None and out is not None else None,
+            total_tokens=total if total is not None and total <= maximum else None,
         )
 
     def _result(self, code, message, *, native_status=None, context=None):

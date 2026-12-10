@@ -418,7 +418,15 @@ async def test_native_mcp_command_round_trip(
         tool = "get_authorization_header"
     freehand_config.mcp = McpConfig(servers={"probe": server})
     command = shlex.join(
-        [sys.executable, "-m", "freehand", "mcp", "call", "probe", tool, "{}"]
+        [
+            sys.executable,
+            "-m",
+            "nemo_fabric_adapters.freehand.mcp_cli",
+            "call",
+            "probe",
+            tool,
+            "{}",
+        ]
     )
     requests.post(
         f"{api_server}/_scenario",
