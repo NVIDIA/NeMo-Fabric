@@ -215,9 +215,13 @@ config.enable_relay(
 When Relay is enabled, the adapter loads the plugin from `plugins.load.paths`
 into the Gateway it owns and passes NeMo Fabric's resolved Relay configuration
 to the plugin unchanged. It grants the plugin conversation hook access, which
-the plugin needs to receive LLM and tool payloads. It does not set
+the plugin needs to receive LLM and tool payloads. It does not add
 `plugins.allow`, because an allowlist would block every plugin it doesn't name.
-When Relay is disabled, the generated configuration does not change.
+With `runtime.keep_state=true`, when the retained `plugins.json` already has a
+`plugins.allow` list, NeMo Fabric adds `nemo-relay` to it while Relay is
+enabled, as it does for every plugin it enables, and removes it once Relay is
+disabled. Enabling Relay is the approval for the plugin and its conversation
+access. When Relay is disabled, the generated configuration does not change.
 
 Start fails before the Gateway starts when the setting is missing, the folder
 is not a supported `nemo-relay-openclaw` release, another telemetry provider is

@@ -167,7 +167,11 @@ def prepare(
         plugin_config = common_utils.load_relay_plugin_config(
             {**payload, "config": config.to_mapping()}
         )
-        _, config_path = common_utils.write_relay_configs(plugin_config=plugin_config)
+        # TOML has no null, which JSON metadata such as atif.extra can hold.
+        # The plugin reads the JSON configuration; this copy is for discovery.
+        _, config_path = common_utils.write_relay_configs(
+            plugin_config=_without_nulls(plugin_config)
+        )
         if config_path is None:
             raise RuntimeError("the Relay plugin configuration was not written")
     except (OSError, RuntimeError, TypeError, ValueError) as error:
@@ -183,6 +187,17 @@ def prepare(
         config_path=config_path,
         atif_before=relay_artifacts.snapshot_atif_files(plugin_config),
     )
+
+
+def _without_nulls(value: Any) -> Any:
+    """Return a copy of a JSON value with null entries removed, for TOML."""
+    if isinstance(value, dict):
+        return {
+            key: _without_nulls(item) for key, item in value.items() if item is not None
+        }
+    if isinstance(value, list):
+        return [_without_nulls(item) for item in value if item is not None]
+    return value
 
 
 def add_to_config(result: dict[str, Any], plugin: RelayPlugin) -> None:
