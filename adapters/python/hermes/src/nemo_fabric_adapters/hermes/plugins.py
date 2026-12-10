@@ -25,6 +25,7 @@ turns on has loaded.
 from __future__ import annotations
 
 import copy
+from datetime import date, datetime
 import hashlib
 import tempfile
 import json
@@ -208,13 +209,31 @@ def read_native_section(home: Path) -> dict[str, Any]:
         raise LifecycleError(
             "hermes_invalid_config", "Retained Hermes plugin settings are unreadable"
         ) from None
+    return _parse_native_section(source)
+
+
+def _parse_native_section(source: str) -> dict[str, Any]:
     try:
-        import yaml
-    except ImportError:
-        import hermes_yaml as yaml
+        value = json.loads(source)
+    except json.JSONDecodeError:
+        try:
+            try:
+                import yaml
+            except ImportError:
+                import hermes_yaml as yaml
+            value = yaml.safe_load(source)
+        except (ImportError, ValueError, OSError, TypeError):
+            raise LifecycleError(
+                "hermes_invalid_config",
+                "Retained Hermes plugin settings are unreadable",
+            ) from None
+        except yaml.YAMLError:
+            raise LifecycleError(
+                "hermes_invalid_config",
+                "Retained Hermes plugin settings are unreadable",
+            ) from None
     try:
-        value = yaml.safe_load(source) or {}
-        section = value.get("plugins", {})
+        section = (value or {}).get("plugins", {})
         if not isinstance(section, dict):
             raise ValueError("invalid plugins section")
         for field in ("enabled", "disabled"):
@@ -236,10 +255,37 @@ def read_native_section(home: Path) -> dict[str, Any]:
             ):
                 raise ValueError("invalid plugin entries")
         return section
-    except (OSError, ValueError, AttributeError, yaml.YAMLError):
+    except (ValueError, AttributeError):
         raise LifecycleError(
             "hermes_invalid_config", "Retained Hermes plugin settings are unreadable"
         ) from None
+
+
+def _typed_setting(value: Any) -> Any:
+    kind = type(value).__name__
+    if isinstance(value, Mapping):
+        pairs = [
+            (_typed_setting(key), _typed_setting(item)) for key, item in value.items()
+        ]
+        return ["mapping", sorted(pairs, key=lambda pair: json.dumps(pair[0]))]
+    if isinstance(value, (list, tuple)):
+        return [kind, [_typed_setting(item) for item in value]]
+    if isinstance(value, (set, frozenset)):
+        return [kind, sorted((_typed_setting(item) for item in value), key=json.dumps)]
+    if isinstance(value, (date, datetime)):
+        return [kind, value.isoformat()]
+    if isinstance(value, bytes):
+        return [kind, value.hex()]
+    return [kind, value]
+
+
+def native_settings_digest(value: Any) -> str:
+    """Hash native YAML with deterministic ordering and type-preserving keys."""
+    try:
+        encoded = json.dumps(_typed_setting(value), sort_keys=True)
+    except (TypeError, ValueError, RecursionError):
+        raise ValueError("Hermes plugin settings could not be fingerprinted") from None
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 SETTINGS_PENDING = ".nemo-fabric-plugin-settings.pending.json"
@@ -250,6 +296,12 @@ def _config_digest(home: Path) -> str:
         return hashlib.sha256((home / "config.yaml").read_bytes()).hexdigest()
     except FileNotFoundError:
         return "missing"
+
+
+def _publication_digest(home: Path, pending: Mapping[str, Any]) -> str:
+    if pending.get("plugin_section") is True:
+        return native_settings_digest(read_native_section(home))
+    return _config_digest(home)
 
 
 def _private_json(path: Path, value: Any) -> None:
@@ -271,7 +323,10 @@ def _pending_settings(home: Path) -> dict[str, Any] | None:
             pending.get("ownership"), dict
         ):
             raise ValueError("invalid publication record")
-        if _config_digest(home) not in {pending["before"], pending["after"]}:
+        if _publication_digest(home, pending) not in {
+            pending["before"],
+            pending["after"],
+        }:
             raise ValueError("configuration changed during interrupted publication")
         return pending
     except FileNotFoundError:
@@ -300,13 +355,14 @@ def publish_configuration(home: Path, text: str, settings: Mapping[str, Any]) ->
     """Commit native configuration before ownership, with recovery across interruption."""
     previous = _pending_settings(home)
     if previous is not None:
-        if _config_digest(home) == previous["after"]:
+        if _publication_digest(home, previous) == previous["after"]:
             _private_json(home / SETTINGS_RECORD, previous["ownership"])
         (home / SETTINGS_PENDING).unlink()
     ownership = native_section(settings)
     pending = {
-        "before": _config_digest(home),
-        "after": hashlib.sha256(text.encode()).hexdigest(),
+        "plugin_section": True,
+        "before": native_settings_digest(read_native_section(home)),
+        "after": native_settings_digest(_parse_native_section(text)),
         "ownership": ownership,
     }
     _private_json(home / SETTINGS_PENDING, pending)
@@ -355,6 +411,52 @@ def _legacy_agent_choices(home: Path, current: dict[str, Any]) -> dict[str, Any]
     }
 
 
+def _directory_manifest_winners(*, include_project: bool = True) -> dict[str, Any]:
+    from hermes_cli.plugins import collect_directory_manifests
+    from hermes_cli.plugins_discovery import resolve_manifest_winners
+
+    manifests = collect_directory_manifests()
+    if not include_project:
+        manifests = [manifest for manifest in manifests if manifest.source != "project"]
+    return resolve_manifest_winners(manifests)
+
+
+def _manifest_selection_names(key: str, manifest: Any) -> set[str]:
+    from hermes_cli.left_core_migration import legacy_plugin_keys
+
+    return {key, manifest.name, *legacy_plugin_keys(key)}
+
+
+def _retained_after_overrides(
+    retained: dict[str, Any], authored: dict[str, Any]
+) -> dict[str, list[str]]:
+    fields = ("enabled", "disabled")
+    choices = set(authored.get("enabled", [])) | set(authored.get("disabled", []))
+    aliases: dict[str, set[str]] = {}
+    if choices and any(retained.get(field) for field in fields):
+        try:
+            winners = _directory_manifest_winners()
+        except ImportError:
+            winners = {}
+        for key, manifest in winners.items():
+            for name in _manifest_selection_names(key, manifest):
+                aliases.setdefault(name, set()).add(key)
+    overridden = {key for choice in choices for key in aliases.get(choice, {choice})}
+    updated = {}
+    for field in fields:
+        values = []
+        for name in retained.get(field, []):
+            selected = aliases.get(name, {name})
+            if selected & overridden:
+                # A bare native name can select several category plugins.
+                values.extend(sorted(selected - overridden))
+            else:
+                values.append(name)
+        values.extend(authored.get(field, []))
+        updated[field] = list(dict.fromkeys(values))
+    return updated
+
+
 def merge_native_section(home: Path, settings: Mapping[str, Any]) -> dict[str, Any]:
     """Replace Fabric-owned choices, retaining choices made through Hermes."""
     authored = native_section(settings)
@@ -372,7 +474,7 @@ def merge_native_section(home: Path, settings: Mapping[str, Any]) -> dict[str, A
             "hermes_invalid_config", "Fabric plugin ownership record is unreadable"
         ) from None
     pending = _pending_settings(home)
-    if pending is not None and _config_digest(home) == pending["after"]:
+    if pending is not None and _publication_digest(home, pending) == pending["after"]:
         previous = pending["ownership"]
 
     def remove_owned(retained: dict[str, Any], owned: Mapping[str, Any]) -> None:
@@ -405,11 +507,7 @@ def merge_native_section(home: Path, settings: Mapping[str, Any]) -> dict[str, A
             else:
                 retained[key] = copy.deepcopy(value)
 
-    choices = set(authored.get("enabled", [])) | set(authored.get("disabled", []))
-    for key in ("enabled", "disabled"):
-        values = [name for name in current.get(key, []) if name not in choices]
-        values.extend(authored.get(key, []))
-        current[key] = list(dict.fromkeys(values))
+    current.update(_retained_after_overrides(current, authored))
     overlay(
         current,
         {
@@ -479,11 +577,41 @@ def _enabling_shell_command(command: str) -> bool:
             args = args[module + 1 :]
         elif program not in {"hermes", "hermes.exe"}:
             continue
-        if (
-            len(args) >= 2
-            and args[0] == "plugins"
-            and args[1] in {"enable", "install", "update"}
-        ):
+        if args and args[0].startswith("-"):
+            try:
+                from hermes_cli._parser import top_level_value_flag_sets
+            except ImportError:
+                value_flags, optional_flags = set(), set()
+            else:
+                value_flags, optional_flags = top_level_value_flag_sets()
+            value_flags = {*value_flags, "-p", "--profile"}
+            while args and args[0].startswith("-"):
+                flag = args[0]
+                if flag == "--":
+                    args = args[1:]
+                    break
+                if flag in {"-h", "--help", "-V", "--version"}:
+                    break
+                takes_value = flag in value_flags or (
+                    flag in optional_flags
+                    and len(args) > 1
+                    and not args[1].startswith("-")
+                )
+                args = args[2 if takes_value else 1 :]
+        if args[:1] != ["plugins"]:
+            continue
+        actions = args[1:]
+        # Hermes removes its profile option before parsing the command, even
+        # when the option appears between the plugins group and its action.
+        while actions:
+            flag = actions[0]
+            if flag in {"-p", "--profile"}:
+                actions = actions[2:]
+            elif flag.startswith("--profile="):
+                actions = actions[1:]
+            else:
+                break
+        if actions and actions[0] in {"enable", "install", "update"}:
             return True
     return False
 

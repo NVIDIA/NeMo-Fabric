@@ -285,6 +285,8 @@ class HermesRuntime:
                 runtime_context, common_utils.base_dir(payload)
             )
             self._hermes_home.mkdir(parents=True, exist_ok=True)
+            os.environ["HOME"] = str(self._hermes_home)
+            os.environ["HERMES_HOME"] = str(self._hermes_home)
             retained = plugins.merge_native_section(self._hermes_home, self._settings)
             plugins.validate_persistence(
                 agent_config,
@@ -309,8 +311,6 @@ class HermesRuntime:
                 # Refuse before Hermes's setup, whose MCP discovery can take
                 # minutes and outlast the caller's start deadline.
                 interfaces.require_supported_platform()
-            os.environ["HOME"] = str(self._hermes_home)
-            os.environ["HERMES_HOME"] = str(self._hermes_home)
             os.environ.setdefault("HERMES_YOLO_MODE", "1")
             os.environ.setdefault("HERMES_ACCEPT_HOOKS", "1")
             os.environ["HERMES_SESSION_SOURCE"] = "fabric"
@@ -432,11 +432,14 @@ class HermesRuntime:
                 from hermes_cli.config import load_config
                 from hermes_cli.plugins import discover_plugins
                 from hermes_state import SessionDB
-                from run_agent import AIAgent
+
+                with plugin_environment.guard_support_discovery(self._hermes_home):
+                    from run_agent import AIAgent
 
                 with redirect_stdout(StringIO()):
                     if relay_enabled:
                         common_utils.reject_ambient_relay_plugin_config()
+                    plugin_environment.verify_enabled_support(self._hermes_home)
                     discover_plugins(force=True)
                     # Before MCP discovery, which can take minutes.
                     plugins.check_loaded_plugins(self._settings)
@@ -519,6 +522,7 @@ class HermesRuntime:
                 from hermes_cli.plugins import discover_plugins
 
                 with redirect_stdout(StringIO()):
+                    plugin_environment.verify_enabled_support(self._hermes_home)
                     discover_plugins(force=True)
                 plugins.check_loaded_plugins(self._settings)
             if interface_ports:

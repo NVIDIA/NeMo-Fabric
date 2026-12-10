@@ -316,19 +316,38 @@ async def test_snapshot_captures_one_generation_under_the_registry_lock(monkeypa
             lock.release()
         return acquired
 
-    original = type(runtime._plan).to_mapping
+    original_plan = type(runtime._plan).to_mapping
+    original_handle = type(runtime.handle).to_mapping
+    expected_plan, expected_handle = (
+        original_plan(runtime._plan),
+        original_handle(runtime.handle),
+    )
+    next_plan = {**expected_plan, "base_dir": "./replacement"}
+    next_handle = {
+        **expected_handle,
+        "runtime_id": "runtime-2",
+        "runtime_binding": "binding-2",
+    }
 
-    def mapping(plan):
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            assert not executor.submit(can_acquire).result(timeout=2)
-        return original(plan)
+    def capture(original):
+        def mapping(value):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                assert not executor.submit(can_acquire).result(timeout=2)
+            return original(value)
 
-    monkeypatch.setattr(type(runtime._plan), "to_mapping", mapping)
+        return mapping
 
-    def snapshot(*args):
+    monkeypatch.setattr(type(runtime._plan), "to_mapping", capture(original_plan))
+    monkeypatch.setattr(type(runtime.handle), "to_mapping", capture(original_handle))
+
+    def snapshot(plan, handle):
         with ThreadPoolExecutor(max_workers=1) as executor:
             assert executor.submit(can_acquire).result(timeout=2)
+        runtime._adopt_plugin_runtime(next_plan, next_handle)
+        assert json.loads(plan) == expected_plan
+        assert json.loads(handle) == expected_handle
         return json.dumps(_SNAPSHOT)
 
     module.runtime_resource_snapshot.side_effect = snapshot
     assert (await runtime.resource_snapshot()).runtime_id == "runtime-1"
+    assert runtime.runtime_id == "runtime-2"

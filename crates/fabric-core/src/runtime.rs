@@ -2374,11 +2374,19 @@ impl RuntimeAdapter for LocalHostAdapter {
         if timeout_seconds.is_none() {
             return run_local_host_adapter(plan, runtime, request);
         }
-        run_local_host_adapter_with_timeout(
+        let budget = bounded_invoke_timeout(plan, timeout_seconds)?;
+        let deadline = budget
+            .and_then(|budget| Instant::now().checked_add(budget))
+            .ok_or_else(|| FabricError::InvalidConfig {
+                field: "timeout_seconds".into(),
+                reason: "must be a positive, finite, representable timeout".into(),
+            })?;
+        run_local_host_invocation_with_timeout(
             plan,
             runtime,
             request,
-            bounded_invoke_timeout(plan, timeout_seconds)?,
+            LocalHostInvocation::Invoke,
+            LocalInvokeTiming::Deadline(deadline),
         )
     }
 
@@ -3132,7 +3140,7 @@ fn run_local_host_openai_stream_adapter(
         runtime,
         request,
         LocalHostInvocation::OpenAiStream(transport),
-        local_host_invoke_timeout(plan)?,
+        LocalInvokeTiming::AfterLock(local_host_invoke_timeout(plan)?),
     )
 }
 
@@ -3188,8 +3196,39 @@ fn run_local_host_adapter_with_timeout(
         runtime,
         request,
         LocalHostInvocation::Invoke,
-        invoke_timeout,
+        LocalInvokeTiming::AfterLock(invoke_timeout.into()),
     )
+}
+
+#[derive(Clone, Copy)]
+enum LocalInvokeTiming {
+    AfterLock(Option<Duration>),
+    Deadline(Instant),
+}
+
+impl LocalInvokeTiming {
+    fn remaining(
+        self,
+        operation: AdapterLifecycleOperation,
+        runtime_id: &str,
+    ) -> Result<Option<Duration>> {
+        match self {
+            Self::AfterLock(timeout) => Ok(timeout),
+            Self::Deadline(deadline) => deadline
+                .checked_duration_since(Instant::now())
+                .filter(|remaining| !remaining.is_zero())
+                .map(Some)
+                .ok_or_else(|| {
+                    lifecycle_error(
+                        operation,
+                        runtime_id,
+                        "invocation_deadline_elapsed",
+                        "The deadline expired before the invocation was dispatched.",
+                        "",
+                    )
+                }),
+        }
+    }
 }
 
 enum LocalHostInvocation {
@@ -3211,9 +3250,8 @@ fn run_local_host_invocation_with_timeout(
     runtime: &RuntimeHandle,
     request: RunRequest,
     invocation_kind: LocalHostInvocation,
-    invoke_timeout: impl Into<Option<Duration>>,
+    timing: LocalInvokeTiming,
 ) -> Result<RunResult> {
-    let invoke_timeout = invoke_timeout.into();
     if !valid_request_id(&request.request_id) {
         return Err(FabricError::InvalidConfig {
             field: "request_id".into(),
@@ -3257,8 +3295,18 @@ fn run_local_host_invocation_with_timeout(
                 "",
             )
         })?;
-    let host_guard =
-        match lock_invocation_or_existing(&host.adapter, &host.reservation_generation, || {
+    let host_guard = match lock_invocation_or_existing(
+        &host.adapter,
+        &host.reservation_generation,
+        |interval| match timing {
+            LocalInvokeTiming::AfterLock(_) => Ok(interval),
+            LocalInvokeTiming::Deadline(_) => {
+                let remaining =
+                    timing.remaining(invocation_kind.operation(), &runtime.runtime_id)?;
+                Ok(remaining.unwrap_or(interval).min(interval))
+            }
+        },
+        || {
             results::existing_request(
                 &root,
                 runtime,
@@ -3266,10 +3314,11 @@ fn run_local_host_invocation_with_timeout(
                 matches!(&invocation_kind, LocalHostInvocation::OpenAiStream(_)),
                 max_result_bytes,
             )
-        })? {
-            std::ops::ControlFlow::Break(result) => return Ok(result),
-            std::ops::ControlFlow::Continue(guard) => guard,
-        };
+        },
+    )? {
+        std::ops::ControlFlow::Break(result) => return Ok(result),
+        std::ops::ControlFlow::Continue(guard) => guard,
+    };
     if host
         .activity
         .lock()
@@ -3302,7 +3351,7 @@ fn run_local_host_invocation_with_timeout(
         runtime,
         request,
         invocation_kind,
-        invoke_timeout,
+        timing,
         invocation.clone(),
         &mut reservation,
         &host,
@@ -3379,6 +3428,7 @@ fn run_local_host_invocation_with_timeout(
 fn lock_invocation_or_existing<'a, T, R>(
     host: &'a Mutex<T>,
     publication: &AtomicU64,
+    wait: impl Fn(Duration) -> Result<Duration>,
     mut lookup: impl FnMut() -> Result<Option<R>>,
 ) -> Result<std::ops::ControlFlow<R, std::sync::MutexGuard<'a, T>>> {
     let mut observed_generation = None;
@@ -3397,7 +3447,7 @@ fn lock_invocation_or_existing<'a, T, R>(
                         return Ok(std::ops::ControlFlow::Break(result));
                     }
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(wait(Duration::from_millis(10))?);
             }
         }
     }
@@ -3409,7 +3459,7 @@ fn execute_local_host_invocation(
     runtime: &RuntimeHandle,
     request: RunRequest,
     invocation_kind: LocalHostInvocation,
-    invoke_timeout: Option<Duration>,
+    timing: LocalInvokeTiming,
     invocation: InvocationHandle,
     reservation: &mut results::PendingReservation,
     host: &Arc<LocalHost>,
@@ -3463,8 +3513,9 @@ fn execute_local_host_invocation(
             &host_guard.environment_env,
             &adapter_invocation.runtime_context.environment.env,
         )?;
-        adapter_invocation.runtime_context.deadline_millis =
-            invoke_timeout.and_then(adapter_deadline_millis);
+        adapter_invocation.runtime_context.deadline_millis = timing
+            .remaining(operation, &runtime.runtime_id)?
+            .and_then(adapter_deadline_millis);
         let (lifecycle_request, adapter_payload) = match invocation_kind {
             LocalHostInvocation::Invoke => {
                 let mut persisted = adapter_invocation.clone();
@@ -3522,7 +3573,7 @@ fn execute_local_host_invocation(
             &mut host_guard,
             &runtime.runtime_id,
             &lifecycle_request,
-            invoke_timeout,
+            timing,
             || {
                 active_exchange = Some(host.begin_exchange(operation, &runtime.runtime_id)?);
                 reservation.mark_dispatched();
@@ -4534,17 +4585,22 @@ fn exchange_lifecycle_message(
     request: &AdapterLifecycleRequest,
     timeout: impl Into<Option<Duration>>,
 ) -> Result<Value> {
-    exchange_lifecycle_message_with_dispatch(host, runtime_id, request, timeout, || Ok(()))
+    exchange_lifecycle_message_with_dispatch(
+        host,
+        runtime_id,
+        request,
+        LocalInvokeTiming::AfterLock(timeout.into()),
+        || Ok(()),
+    )
 }
 
 fn exchange_lifecycle_message_with_dispatch(
     host: &mut LocalAdapterHost,
     runtime_id: &str,
     request: &AdapterLifecycleRequest,
-    timeout: impl Into<Option<Duration>>,
+    timing: LocalInvokeTiming,
     before_dispatch: impl FnOnce() -> Result<()>,
 ) -> Result<Value> {
-    let timeout = timeout.into();
     let operation = request.operation();
     if let Some(status) = host.child.try_wait().map_err(|source| {
         lifecycle_error(
@@ -4569,6 +4625,7 @@ fn exchange_lifecycle_message_with_dispatch(
     }
     let mut message = serde_json::to_string(request).map_err(FabricError::SerializeJson)?;
     message.push('\n');
+    let timeout = timing.remaining(operation, runtime_id)?;
     // A write can fail after partial delivery, so retain the reservation from
     // the first possible dispatch rather than treating a write error as safe.
     before_dispatch()?;
@@ -4598,7 +4655,13 @@ fn exchange_lifecycle_message_with_dispatch(
         ));
     }
 
-    let received = match timeout {
+    let receive_timeout = match timing {
+        LocalInvokeTiming::Deadline(deadline) => {
+            Some(deadline.saturating_duration_since(Instant::now()))
+        }
+        LocalInvokeTiming::AfterLock(_) => timeout,
+    };
+    let received = match receive_timeout {
         Some(timeout) => host.responses.recv_timeout(timeout),
         None => host
             .responses
@@ -6849,7 +6912,7 @@ else:
         let (observed_tx, observed_rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             matches!(
-                lock_invocation_or_existing(&worker_lock, &AtomicU64::new(0), || {
+                lock_invocation_or_existing(&worker_lock, &AtomicU64::new(0), Ok, || {
                     worker_calls.fetch_add(1, Ordering::SeqCst);
                     observed_tx.send(()).unwrap();
                     Ok(None::<usize>)
@@ -6877,7 +6940,7 @@ else:
         let (done_tx, done_rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             let mut reads = 0;
-            let result = lock_invocation_or_existing(&worker_lock, &worker_generation, || {
+            let result = lock_invocation_or_existing(&worker_lock, &worker_generation, Ok, || {
                 reads += 1;
                 if reads == 1 {
                     first_tx.send(()).unwrap();
@@ -6978,7 +7041,7 @@ else:
         let (publish_tx, publish_rx) = mpsc::channel();
         let (result_tx, result_rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let result = lock_invocation_or_existing(&worker_lock, &AtomicU64::new(0), || {
+            let result = lock_invocation_or_existing(&worker_lock, &AtomicU64::new(0), Ok, || {
                 checked_tx.send(()).unwrap();
                 publish_rx.recv_timeout(Duration::from_secs(2)).unwrap();
                 Ok(Some(42))
@@ -11067,6 +11130,40 @@ else:
                 if field == "runtime.max_turns"
         ));
 
+        stop_runtime(&plan, &runtime).expect("stop local host");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn overridden_invoke_deadline_expires_while_waiting_for_host() {
+        let (root, plan) = local_host_plan("ok");
+        let runtime = start_runtime(&plan).expect("start local host");
+        let host = local_hosts()
+            .get(&runtime.runtime_id)
+            .cloned()
+            .expect("active local host");
+        let guard = host.lock().expect("lock local host");
+        let request = RunRequest::text("no dispatch before the host is available");
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        thread::scope(|scope| {
+            let plan = &plan;
+            let runtime = &runtime;
+            let request = request.clone();
+            scope.spawn(move || {
+                let result = invoke_runtime_with_timeout(plan, runtime, request, Some(0.05));
+                send.send(result).expect("send invocation result");
+            });
+            let result = receive.recv_timeout(Duration::from_secs(2));
+            drop(guard);
+            assert!(matches!(
+                result.expect("invocation must time out while the host is still held"),
+                Err(FabricError::AdapterLifecycleOperation { code, .. })
+                    if code == "invocation_deadline_elapsed"
+            ));
+        });
+
+        let result = invoke_runtime(&plan, &runtime, request).expect("retry on live host");
+        assert_eq!(result.status, RunStatus::Succeeded);
         stop_runtime(&plan, &runtime).expect("stop local host");
         let _ = fs::remove_dir_all(root);
     }

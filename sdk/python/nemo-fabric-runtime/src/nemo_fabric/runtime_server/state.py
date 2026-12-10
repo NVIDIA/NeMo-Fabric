@@ -357,6 +357,13 @@ class RuntimeServer:
                 elif (
                     stage == "invoke"
                     and isinstance(error, FabricRuntimeError)
+                    and error.code == "invocation_deadline_elapsed"
+                ):
+                    changed, effects = False, "none"
+                    error = ProtocolError(error.code, stage)
+                elif (
+                    stage == "invoke"
+                    and isinstance(error, FabricRuntimeError)
                     and error.code == "timeout"
                 ):
                     error = ProtocolError("timeout", stage, details=error.details)

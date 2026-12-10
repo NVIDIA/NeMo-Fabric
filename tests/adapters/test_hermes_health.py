@@ -389,6 +389,11 @@ async def test_readiness_observes_plugin_enablement_committed_during_diagnostics
             while not entered.is_set():
                 await asyncio.sleep(0.01)
         observed[0] = False
+    except BaseException:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
     finally:
         release.set()
     result = await task

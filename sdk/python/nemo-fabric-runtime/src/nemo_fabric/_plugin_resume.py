@@ -67,10 +67,13 @@ def invoke_with_resume(
     request: dict,
     *,
     on_replacement: Callable[[dict, dict], None],
+    on_cleanup: Callable[[dict, dict], None] | None = None,
     attempted: set[tuple[str, str]] | None = None,
     logical_requests: dict | None = None,
     should_resume: Callable[[], bool] = lambda: True,
     replacement_lock: Any = None,
+    dispatch_lock: Any = None,
+    timeout_seconds: float | None = None,
     before_invoke: Callable[[dict, dict, dict], None] | None = None,
     on_stopped: Callable[[dict, dict, dict, list], None] | None = None,
 ) -> dict:
@@ -176,13 +179,23 @@ def invoke_with_resume(
         return result
 
     timeout = plan.get("config", {}).get("runtime", {}).get("timeout_seconds")
+    if timeout_seconds is not None:
+        timeout = (
+            min(timeout, timeout_seconds) if timeout is not None else timeout_seconds
+        )
     deadline = monotonic() + timeout if timeout is not None else None
 
-    def remaining_time(pause: dict) -> float | None:
+    def remaining_time(pause: dict | None) -> float | None:
         if deadline is None:
             return None
         remaining = deadline - monotonic()
         if remaining <= 0:
+            if pause is None:
+                raise FabricRuntimeError(
+                    "The deadline expired before the invocation was dispatched.",
+                    stage="invoke",
+                    code="invocation_deadline_elapsed",
+                )
             remember(pause, submitted=last_submitted)
             raise FabricRuntimeError(
                 "The invocation deadline expired before Hermes could continue",
@@ -200,17 +213,29 @@ def invoke_with_resume(
             before_invoke(current_plan, current_runtime, current_request)
         if result is not None and not should_resume():
             return finish(result)
-        budget = remaining_time(result) if result is not None else None
-        # Record the submitted identity before dispatch. An indeterminate result
-        # must not turn a retry of the original ID into a fresh invocation.
+        arguments = (
+            json.dumps(current_plan),
+            json.dumps(current_runtime),
+            json.dumps(current_request),
+        )
+        budget = (
+            remaining_time(result)
+            if result is not None or timeout_seconds is not None
+            else None
+        )
         if result is not None:
-            remember()
+            # Claim dispatch after preparing the request. Cancellation and public
+            # stop use the same lock to mark continuations as no longer allowed.
+            with dispatch_lock if dispatch_lock is not None else nullcontext():
+                if not should_resume():
+                    return finish(result)
+                # An indeterminate result must not turn an original ID into
+                # a fresh invocation on retry.
+                remember()
         last_submitted = current_request
         result = json.loads(
             native.invoke_runtime(
-                json.dumps(current_plan),
-                json.dumps(current_runtime),
-                json.dumps(current_request),
+                *arguments,
                 **({"timeout_seconds": budget} if budget is not None else {}),
             )
         )
@@ -251,16 +276,17 @@ def invoke_with_resume(
             except Exception as error:
                 cleanup = getattr(error, "_fabric_cleanup_runtime_handle", None)
                 if cleanup is not None:
-                    on_replacement(current_plan, cleanup)
+                    (on_cleanup or on_replacement)(current_plan, cleanup)
                 raise
             current_runtime = json.loads(started)
-            on_replacement(current_plan, current_runtime)
             if current_runtime.get("session_ref") != current_plan["session_ref"]:
+                (on_cleanup or on_replacement)(current_plan, current_runtime)
                 raise FabricRuntimeError(
                     "Replacement runtime did not confirm the saved session",
                     stage="start",
                     code="session_resume_unconfirmed",
                 )
+            on_replacement(current_plan, current_runtime)
         if not should_resume():
             return finish(result)
         remaining_time(result)

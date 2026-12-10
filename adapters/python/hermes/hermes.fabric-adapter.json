@@ -241,7 +241,7 @@
         "exclusiveMinimum": 0,
         "maximum": 75,
         "default": 60,
-        "description": "Time for every enabled interface to pass its health check. Managed plugin package preparation has a separate startup allowance."
+        "description": "Startup time for all enabled interfaces to pass their health checks, including SDK and MCP setup. This interval excludes managed plugin package preparation."
       },
       "sdk": {
         "type": "object",

@@ -164,7 +164,9 @@ def _runtime_wrapper(
     )
 
 
-@pytest.mark.parametrize("outcome", ["resumed", "start_failed", "stream_finished"])
+@pytest.mark.parametrize(
+    "outcome", ["resumed", "start_failed", "start_rejected", "stream_finished"]
+)
 async def test_plugin_cold_resume_updates_the_handle_and_client_registry(
     native_client, mock_native, outcome, monkeypatch
 ):
@@ -233,11 +235,27 @@ async def test_plugin_cold_resume_updates_the_handle_and_client_registry(
     original_record = native_client._record_stopped_runtime
 
     def record(owner, **kwargs):
-        if owner.runtime_id == "runtime-1":
+        if owner.runtime_id == "runtime-1" and kwargs.get("replaced"):
             assert owner.status is RuntimeStatus.ACTIVE
         return original_record(owner, **kwargs)
 
     monkeypatch.setattr(native_client, "_record_stopped_runtime", record)
+
+    def start(*args):
+        assert "runtime-1" not in native_client._runtimes
+        assert native_client._stopped_status["runtime-1"][1].handle is None
+        if outcome == "start_rejected":
+            raise RuntimeError("replacement rejected before startup")
+        return json.dumps(replacement)
+
+    mock_native.start_runtime.side_effect = start
+    if outcome == "start_rejected":
+        with pytest.raises(FabricRuntimeError):
+            await runtime.invoke(input="original task")
+        assert runtime.status is RuntimeStatus.STOPPED
+        assert not native_client._runtimes
+        assert not native_client._pending_runtime_starts
+        return
     if outcome == "start_failed":
         error = RuntimeError("cleanup unconfirmed")
         error.code = "cleanup_unconfirmed"
@@ -2273,7 +2291,10 @@ def test_replacements_evict_only_stopped_records_and_preserve_pending_slots(
     reservation = object()
     native_client._pending_runtime_starts.add(reservation)
     for index in range(5):
+        previous = owner.runtime_id
         owner._adopt_plugin_runtime(_plan(), _runtime(f"replacement-{index}"))
+        assert native_client._runtimes[owner.runtime_id] is owner
+        assert previous not in native_client._runtimes
         assert (
             len(native_client._runtimes)
             + len(native_client._stopped_status)

@@ -7,7 +7,7 @@ import json
 import sys
 
 import pytest
-from nemo_fabric import RunRequest, RuntimeHandle
+from nemo_fabric import FabricRuntimeError, RunRequest, RuntimeHandle
 from nemo_fabric.runtime_server import cli, protocol
 
 
@@ -66,6 +66,27 @@ async def test_invoke_with_deadline_rejects_expired_requests_before_sdk_work(
     assert response["error"]["effects"] == "none"
     mock_runtime.invoke.assert_not_awaited()
     mock_runtime._invoke_payload.assert_not_awaited()
+
+
+async def test_queued_invocation_deadline_reports_no_effects_and_keeps_runtime_usable(
+    host, host_request, mock_runtime, monkeypatch
+):
+    from nemo_fabric.runtime_server import state
+
+    monkeypatch.setattr(state.time, "time_ns", lambda: 10_000_000_000)
+    await host.handle(host_request("start"))
+    mock_runtime._invoke_payload.side_effect = FabricRuntimeError(
+        "expired before dispatch", stage="invoke", code="invocation_deadline_elapsed"
+    )
+
+    response = await host.handle(
+        host_request("invoke", input="queued", deadline_millis=10_500)
+    )
+    assert response["error"]["code"] == "invocation_deadline_elapsed"
+    assert response["error"]["effects"] == "none"
+    assert response["changed"] is False
+    follow_up = await host.handle(host_request("invoke", input="another request"))
+    assert follow_up["status"] == "succeeded"
 
 
 def test_invoke_cli_reads_deadline_separately_from_request(tmp_path):

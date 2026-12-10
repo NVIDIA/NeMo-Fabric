@@ -81,6 +81,14 @@ def managed_environment_fixture(tmp_path, monkeypatch):
         *options,
     ]
     monkeypatch.setattr(plugin_environment, "_environment_api", lambda: api)
+    from importlib.util import find_spec
+
+    if find_spec("hermes_cli") is None:
+        monkeypatch.setattr(
+            plugin_environment, "_verify_support_selection", lambda *_, **__: None
+        )
+    else:
+        monkeypatch.setenv("HERMES_HOME", str(home))
     verify = MagicMock()
     monkeypatch.setattr(plugin_environment.subprocess, "run", verify)
     return home, api, verify
@@ -232,6 +240,8 @@ def test_support_failures_are_explicit_and_do_not_expose_package_source_secrets(
         verify.side_effect = subprocess.CalledProcessError(1, ["python"])
     with pytest.raises(LifecycleError) as caught:
         plugin_environment.prepare(home, relay_enabled=False)
+    api.sync_venv.assert_called_once_with()
+    assert verify.call_count == (1 if failure == "resolver" else 2)
     assert caught.value.code == "hermes_support_environment_failed"
     assert "credential" not in caught.value.message
     assert "secret" not in caught.value.message
@@ -295,7 +305,7 @@ def test_bootstrap_disables_source_update_completion_only_during_import(monkeypa
     import os
     from nemo_fabric_adapters.hermes import plugin_environment
 
-    os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "original"
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "original")
 
     def import_bootstrap(name):
         assert os.environ["HERMES_DISABLE_LAZY_INSTALLS"] == "1"
@@ -508,8 +518,9 @@ def platform_text_io_fixture(monkeypatch, request):
 
 @pytest.mark.usefixtures("platform_text_io")
 @pytest.mark.parametrize("interruption", ["config", "ownership"])
+@pytest.mark.parametrize("edited_model", [False, True])
 def test_plugin_ownership_recovers_interrupted_publication(
-    tmp_path, plugin_config, monkeypatch, interruption
+    tmp_path, plugin_config, monkeypatch, interruption, edited_model
 ):
     plugin_config.harness.settings = {"plugins_enabled": ["owned"]}
     configuration.write_hermes_config(plugin_config, tmp_path, workspace=str(tmp_path))
@@ -533,6 +544,9 @@ def test_plugin_ownership_recovers_interrupted_publication(
             plugin_config, tmp_path, workspace=str(tmp_path)
         )
     assert failed
+    if edited_model:
+        with (tmp_path / "config.yaml").open("a", encoding="utf-8") as file:
+            file.write("\n# unrelated edit\nunrelated_option: updated\n")
     _, resumed = configuration.write_hermes_config(
         plugin_config, tmp_path, workspace=str(tmp_path)
     )
@@ -907,6 +921,12 @@ def test_native_plugin_diagnostics_are_filtered_during_fabric_ownership(caplog):
         "echo ready && hermes plugins enable example",
         "env X=1 python -m hermes_cli.main plugins install example",
         "/opt/bin/hermes plugins update example",
+        "hermes --profile default plugins enable example",
+        "python -m hermes_cli.main -p default plugins install example",
+        "hermes --profile=default plugins update example",
+        "hermes plugins --profile default enable example",
+        "python -m hermes_cli.main plugins -p default install example",
+        "hermes -- plugins update example",
     ],
 )
 def test_actual_shell_plugin_commands_still_require_persistence(
@@ -949,3 +969,236 @@ def test_unowned_support_conflict_gives_a_migration_path_without_overwriting(
         plugin_environment.prepare(home, relay_enabled=False)
     assert content.read_text() == "retained user files"
     api.sync_venv.assert_not_called()
+
+
+def test_inspection_fingerprints_mixed_yaml_keys(tmp_path, monkeypatch):
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    (tmp_path / "config.yaml").write_text(
+        "plugins: {entries: {probe: {settings: {443: tls, default: plain}}}}\n"
+    )
+    monkeypatch.setattr(
+        plugin_environment,
+        "inspect_state",
+        lambda _: {
+            "plugins": [],
+            "restart_required": False,
+        },
+    )
+    monitor = plugin_environment.PluginMonitor(tmp_path, enabled=True)
+
+    assert monitor.check()["restart_required"] is False
+
+
+@pytest.mark.parametrize("project_plugins_enabled", [False, True])
+def test_support_plugin_selection_checks_project_overrides_after_preparation(
+    managed_environment, monkeypatch, tmp_path, project_plugins_enabled
+):
+    import os
+    from types import SimpleNamespace
+
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    native_plugins = pytest.importorskip("hermes_cli.plugins")
+    home, _, _ = managed_environment
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    user = SimpleNamespace(
+        name=plugins.SUPPORT_PLUGIN,
+        source="user",
+        path=str(home / "plugins" / plugins.SUPPORT_PLUGIN),
+        key=plugins.SUPPORT_PLUGIN,
+    )
+    project = SimpleNamespace(
+        name=plugins.SUPPORT_PLUGIN,
+        source="project",
+        path=str(tmp_path / "project" / plugins.SUPPORT_PLUGIN),
+        key=plugins.SUPPORT_PLUGIN,
+    )
+    monkeypatch.setattr(
+        native_plugins,
+        "collect_directory_manifests",
+        lambda: (
+            [user, project]
+            if os.environ["HERMES_ENABLE_PROJECT_PLUGINS"] == "1"
+            else [user]
+        ),
+    )
+
+    plugin_environment.prepare(home, relay_enabled=False)
+    discover = MagicMock()
+    monkeypatch.setattr(native_plugins, "discover_plugins", discover)
+    with plugin_environment.guard_support_discovery(home):
+        # Apply the effective configuration that Hermes loads before discovery.
+        monkeypatch.setenv(
+            "HERMES_ENABLE_PROJECT_PLUGINS", "1" if project_plugins_enabled else "0"
+        )
+        if project_plugins_enabled:
+            with pytest.raises(LifecycleError, match="support plugin"):
+                native_plugins.discover_plugins()
+            discover.assert_not_called()
+        else:
+            native_plugins.discover_plugins()
+            discover.assert_called_once()
+
+
+def test_authored_selection_overrides_hermes_aliases_without_removing_other_choices(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    native_plugins = pytest.importorskip("hermes_cli.plugins")
+    manifest = SimpleNamespace(
+        name="web-firecrawl",
+        key="web/firecrawl",
+        source="bundled",
+        path=str(tmp_path / "bundled" / "web" / "firecrawl"),
+    )
+    monkeypatch.setattr(
+        native_plugins, "collect_directory_manifests", lambda: [manifest]
+    )
+    (tmp_path / "config.yaml").write_text(
+        "plugins: {disabled: [web-firecrawl, unrelated], enabled: [native-plugin]}\n"
+    )
+    (tmp_path / plugins.SETTINGS_RECORD).write_text("{}")
+
+    section = plugins.merge_native_section(
+        tmp_path, {"plugins_enabled": ["web/firecrawl"]}
+    )
+
+    assert section["disabled"] == ["unrelated"]
+    assert section["enabled"] == ["native-plugin", "web/firecrawl"]
+
+
+def test_profile_options_do_not_turn_plugin_listing_into_a_mutation(
+    plugin_config, plugin_context
+):
+    plugin_context.state_dir = None
+    assert (
+        plugins.validate_enabling_tool(
+            plugin_config,
+            plugin_context,
+            "terminal",
+            {"command": "hermes --profile default plugins list"},
+        )
+        is None
+    )
+
+
+def test_authored_override_preserves_other_winners_of_retained_alias(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    native_plugins = pytest.importorskip("hermes_cli.plugins")
+    monkeypatch.setattr(
+        native_plugins,
+        "collect_directory_manifests",
+        lambda: [
+            SimpleNamespace(
+                name="shared", key=key, source="user", path=str(tmp_path / key)
+            )
+            for key in ("first/item", "second/item")
+        ],
+    )
+    (tmp_path / "config.yaml").write_text("plugins: {enabled: [shared]}\n")
+    (tmp_path / plugins.SETTINGS_RECORD).write_text("{}")
+
+    section = plugins.merge_native_section(
+        tmp_path,
+        {"plugins": {"bundled": {"entries": {"first/item": {"enabled": False}}}}},
+    )
+
+    assert section["enabled"] == ["second/item"]
+    assert section["disabled"] == ["first/item"]
+
+
+def test_native_yaml_setting_digest_distinguishes_numeric_and_string_keys():
+    assert plugins.native_settings_digest({"settings": {443: "tls"}}) != (
+        plugins.native_settings_digest({"settings": {"443": "tls"}})
+    )
+
+
+def test_support_plugin_selection_rejects_a_second_manifest_selected_by_name(
+    managed_environment, monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    native_plugins = pytest.importorskip("hermes_cli.plugins")
+    home, api, _ = managed_environment
+    monkeypatch.delenv("HERMES_ENABLE_PROJECT_PLUGINS", raising=False)
+    monkeypatch.setattr(
+        native_plugins,
+        "collect_directory_manifests",
+        lambda: [
+            SimpleNamespace(
+                name=plugins.SUPPORT_PLUGIN, key=key, source="user", path=str(path)
+            )
+            for key, path in [
+                (plugins.SUPPORT_PLUGIN, home / "plugins" / plugins.SUPPORT_PLUGIN),
+                ("category/other", tmp_path / "category" / "other"),
+            ]
+        ],
+    )
+    with pytest.raises(LifecycleError, match="support plugin"):
+        plugin_environment.prepare(home, relay_enabled=False)
+
+    api.sync_venv.assert_not_called()
+    assert plugins.SUPPORT_PLUGIN not in plugins.read_native_section(home).get(
+        "enabled", []
+    )
+
+
+def test_native_yaml_setting_digest_is_stable_across_mixed_key_order():
+    first = {"settings": {443: "tls", "default": "plain"}}
+    reordered = {"settings": {"default": "plain", 443: "tls"}}
+    assert plugins.native_settings_digest(first) == plugins.native_settings_digest(
+        reordered
+    )
+
+
+def test_support_selection_follows_project_opt_in_after_preparation(
+    managed_environment, monkeypatch, tmp_path
+):
+    import os
+    from types import SimpleNamespace
+
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    native_plugins = pytest.importorskip("hermes_cli.plugins")
+    home, _, _ = managed_environment
+    monkeypatch.delenv("HERMES_ENABLE_PROJECT_PLUGINS", raising=False)
+    user = SimpleNamespace(
+        name=plugins.SUPPORT_PLUGIN,
+        key=plugins.SUPPORT_PLUGIN,
+        source="user",
+        path=str(home / "plugins" / plugins.SUPPORT_PLUGIN),
+    )
+    project = SimpleNamespace(
+        name=plugins.SUPPORT_PLUGIN,
+        key="category/other",
+        source="project",
+        path=str(tmp_path / "project" / "category" / "other"),
+    )
+    monkeypatch.setattr(
+        native_plugins,
+        "collect_directory_manifests",
+        lambda: (
+            [user, project]
+            if os.environ.get("HERMES_ENABLE_PROJECT_PLUGINS")
+            else [user]
+        ),
+    )
+
+    plugin_environment.prepare(home, relay_enabled=False)
+    discover = MagicMock()
+    monkeypatch.setattr(native_plugins, "discover_plugins", discover)
+
+    with plugin_environment.guard_support_discovery(home):
+        # Hermes loads dotenv between importing run_agent and discovering tools.
+        monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+        with pytest.raises(LifecycleError, match="support plugin"):
+            native_plugins.discover_plugins()
+
+    discover.assert_not_called()
+    assert native_plugins.discover_plugins is discover

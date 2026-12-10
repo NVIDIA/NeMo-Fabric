@@ -53,6 +53,7 @@ _PI_STREAM_CORRELATION_MODE = "pi_turn_window"
 _INVOCATION_REJECTION_CODES = (
     "request_conflict",
     "invocation_pending",
+    "invocation_deadline_elapsed",
     "stream_replay_unsupported",
     "result_unavailable",
     "invalid_result_target",
@@ -130,6 +131,7 @@ class Runtime:
         self._automatic_plugin_resume = True
         self._plugin_resume_attempts: set[tuple[str, str]] = set()
         self._plugin_resume_lock = threading.Lock()
+        self._plugin_dispatch_lock = threading.Lock()
         self._plugin_logical_requests: dict = {}
 
     @property
@@ -261,6 +263,11 @@ class Runtime:
         timeout_seconds: float | None = None,
     ) -> RunResult:
         cancelled = threading.Event()
+
+        def cancel() -> None:
+            with self._plugin_dispatch_lock:
+                cancelled.set()
+
         if not invocation_claimed:
             self._ensure_invocable()
             self._current_task = asyncio.current_task()
@@ -287,19 +294,50 @@ class Runtime:
                         ):
                             from nemo_fabric._plugin_resume import invoke_with_resume
 
-                            native_result = invoke_with_resume(
-                                native,
-                                self._plan.to_mapping(),
-                                self._runtime.to_mapping(),
-                                payload,
-                                on_replacement=self._adopt_plugin_runtime,
-                                attempted=self._plugin_resume_attempts,
-                                logical_requests=self._plugin_logical_requests,
-                                should_resume=lambda: (
-                                    not self._closing and not cancelled.is_set()
-                                ),
-                                replacement_lock=self._plugin_resume_lock,
-                            )
+                            reservation = object()
+                            client = self._client
+
+                            def retire(*_args: Any) -> None:
+                                with client._runtime_records_lock:
+                                    client._record_stopped_runtime(self, replaced=True)
+                                    client._pending_runtime_starts.add(reservation)
+                                    client._evict_stopped_runtime_records()
+
+                            def adopt(plan, handle, *, cleanup_only=False) -> None:
+                                self._adopt_plugin_runtime(
+                                    plan,
+                                    handle,
+                                    cleanup_only=cleanup_only,
+                                    reservation=reservation,
+                                )
+
+                            try:
+                                native_result = invoke_with_resume(
+                                    native,
+                                    self._plan.to_mapping(),
+                                    self._runtime.to_mapping(),
+                                    payload,
+                                    on_replacement=adopt,
+                                    on_cleanup=lambda plan, handle: adopt(
+                                        plan, handle, cleanup_only=True
+                                    ),
+                                    on_stopped=retire,
+                                    attempted=self._plugin_resume_attempts,
+                                    logical_requests=self._plugin_logical_requests,
+                                    should_resume=lambda: (
+                                        not self._closing and not cancelled.is_set()
+                                    ),
+                                    replacement_lock=self._plugin_resume_lock,
+                                    dispatch_lock=self._plugin_dispatch_lock,
+                                    timeout_seconds=timeout_seconds,
+                                )
+                            finally:
+                                with client._runtime_records_lock:
+                                    if reservation in client._pending_runtime_starts:
+                                        client._pending_runtime_starts.remove(
+                                            reservation
+                                        )
+                                        self._status = RuntimeStatus.STOPPED
                             return native_result
                         encoded = native.invoke_runtime(
                             plan_json,
@@ -325,13 +363,13 @@ class Runtime:
                     self._current_stream is not None
                     and not self._current_stream._finalized
                 ):
-                    result = await _call_blocking(invoke, on_cancel=cancelled.set)
+                    result = await _call_blocking(invoke, on_cancel=cancel)
                 else:
                     with ThreadPoolExecutor(
                         max_workers=1, thread_name_prefix="fabric-invoke"
                     ) as executor:
                         result = await _call_blocking(
-                            invoke, executor=executor, on_cancel=cancelled.set
+                            invoke, executor=executor, on_cancel=cancel
                         )
                 typed_result = RunResult.from_mapping(result)
             except asyncio.CancelledError:
@@ -986,7 +1024,8 @@ class Runtime:
         active_task = self._current_task
         if self._closing:
             raise FabricStateError("runtime shutdown is already in progress")
-        self._closing = True
+        with self._plugin_dispatch_lock:
+            self._closing = True
         stopped = False
         stop_error: BaseException | None = None
         try:
@@ -1028,7 +1067,8 @@ class Runtime:
         else:
             self._status = RuntimeStatus.STOPPED
         finally:
-            self._closing = False
+            with self._plugin_dispatch_lock:
+                self._closing = False
             self._client._record_stopped_runtime(self)
             try:
                 await self._deregister_requests()
@@ -1087,7 +1127,12 @@ class Runtime:
             self._messages = deepcopy(list(messages))
 
     def _adopt_plugin_runtime(
-        self, plan: dict[str, Any], runtime: dict[str, Any]
+        self,
+        plan: dict[str, Any],
+        runtime: dict[str, Any],
+        *,
+        cleanup_only: bool = False,
+        reservation: object | None = None,
     ) -> None:
         """Keep the existing SDK owner attached to its replacement lifecycle."""
         next_plan = RunPlan.from_mapping(plan)
@@ -1096,7 +1141,11 @@ class Runtime:
             self._client._record_stopped_runtime(self, replaced=True)
             self._plan = next_plan
             self._runtime = next_handle
+            if cleanup_only:
+                self._status = RuntimeStatus.FAILED
             self._client._runtimes[self.runtime_id] = self
+            if reservation is not None:
+                self._client._pending_runtime_starts.discard(reservation)
             self._client._evict_stopped_runtime_records()
 
     async def __aenter__(self) -> "Runtime":
@@ -1201,6 +1250,12 @@ async def _run_native_lifecycle(
     request: Mapping[str, Any],
 ) -> dict[str, Any]:
     cancelled = threading.Event()
+    dispatch_lock = threading.Lock()
+
+    def cancel() -> None:
+        with dispatch_lock:
+            cancelled.set()
+
     observations = {"request_id": request.get("request_id")}
     cleanup_runtime_handle: dict[str, Any] | None = None
     cleanup_runtime_plan = dict(plan)
@@ -1238,13 +1293,14 @@ async def _run_native_lifecycle(
         result: dict[str, Any] | None = None
         invoke_error: FabricError | None = None
         submitted_request = dict(request)
+        submitted_runtime_id = None
         try:
             try:
 
                 def begin_result(
                     next_plan: dict, next_runtime: dict, submitted: dict
                 ) -> None:
-                    nonlocal submitted_request
+                    nonlocal submitted_request, submitted_runtime_id
                     submitted_request = submitted
                     if next_runtime.get("environment", {}).get("provider") == "local":
                         native._begin_run_result(
@@ -1252,6 +1308,7 @@ async def _run_native_lifecycle(
                             json.dumps(next_runtime),
                             json.dumps(submitted),
                         )
+                        submitted_runtime_id = next_runtime.get("runtime_id")
 
                 def finalize_pause(
                     previous_plan: dict,
@@ -1298,6 +1355,7 @@ async def _run_native_lifecycle(
                         before_invoke=begin_result,
                         on_stopped=finalize_pause,
                         should_resume=lambda: not cancelled.is_set(),
+                        dispatch_lock=dispatch_lock,
                     )
                 else:
                     begin_result(dict(plan), runtime, dict(request))
@@ -1372,7 +1430,7 @@ async def _run_native_lifecycle(
                             native._save_run_result(
                                 plan_json, runtime_json, json.dumps(result)
                             )
-                        else:
+                        elif runtime.get("runtime_id") == submitted_runtime_id:
                             native._finish_failed_run_result(
                                 plan_json,
                                 runtime_json,
@@ -1423,7 +1481,7 @@ async def _run_native_lifecycle(
                 _retain_runtime_evidence(invoke_error, observations)
 
     try:
-        return await _call_blocking(run, on_cancel=cancelled.set)
+        return await _call_blocking(run, on_cancel=cancel)
     except asyncio.CancelledError as error:
         # _call_blocking waits for native cleanup before propagating cancellation.
         error._fabric_runtime_evidence = dict(observations)

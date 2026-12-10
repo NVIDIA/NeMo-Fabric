@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from functools import wraps
 import hashlib
 import importlib
 import importlib.metadata
@@ -61,6 +63,53 @@ def _support_error() -> LifecycleError:
     )
 
 
+def _verify_support_selection(target: Path, *, include_project: bool = True) -> None:
+    winners = plugins._directory_manifest_winners(include_project=include_project)
+    selected = [
+        (key, manifest)
+        for key, manifest in winners.items()
+        if plugins.SUPPORT_PLUGIN in plugins._manifest_selection_names(key, manifest)
+    ]
+    if (
+        len(selected) != 1
+        or selected[0][0] != plugins.SUPPORT_PLUGIN
+        or selected[0][1].source != "user"
+        or Path(selected[0][1].path).resolve() != target.resolve()
+    ):
+        raise LifecycleError(
+            "hermes_support_environment_failed",
+            "Hermes must select only Fabric's reserved support plugin from the Hermes home before starting.",
+        )
+
+
+def verify_enabled_support(home: Path) -> None:
+    """Check the effective native selection after Hermes loads its environment."""
+    section = plugins.read_native_section(home)
+    if plugins.SUPPORT_PLUGIN in section.get(
+        "enabled", []
+    ) and plugins.SUPPORT_PLUGIN not in section.get("disabled", []):
+        _verify_support_selection(home / "plugins" / plugins.SUPPORT_PLUGIN)
+
+
+@contextmanager
+def guard_support_discovery(home: Path):
+    """Validate the effective environment even on Hermes's import-time discovery."""
+    from hermes_cli import plugins as native_plugins
+
+    discover = native_plugins.discover_plugins
+
+    @wraps(discover)
+    def checked(*args: Any, **kwargs: Any) -> Any:
+        verify_enabled_support(home)
+        return discover(*args, **kwargs)
+
+    native_plugins.discover_plugins = checked
+    try:
+        yield
+    finally:
+        native_plugins.discover_plugins = discover
+
+
 def prepare(home: Path, *, relay_enabled: bool) -> None:
     """Retain exact Fabric packages using Hermes's native dependency resolver."""
     try:
@@ -111,6 +160,8 @@ def prepare(home: Path, *, relay_enabled: bool) -> None:
                 raise _support_error()
             if not path.exists() or path.read_text(encoding="utf-8") != text:
                 path.write_text(text, encoding="utf-8")
+        # Hermes loads the effective project opt-in before guarded discovery.
+        _verify_support_selection(target, include_project=False)
         section = plugins.read_native_section(home)
         if plugins.SUPPORT_PLUGIN not in section.get(
             "enabled", []
@@ -428,8 +479,7 @@ class PluginMonitor:
                         (str(path), hashlib.file_digest(source, "sha256").hexdigest())
                     )
                 continue
-            content = json.dumps(value, sort_keys=True).encode()
-            inputs.append((str(path), hashlib.sha256(content).hexdigest()))
+            inputs.append((str(path), plugins.native_settings_digest(value)))
         return hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
 
     def check(self) -> dict[str, Any] | None:

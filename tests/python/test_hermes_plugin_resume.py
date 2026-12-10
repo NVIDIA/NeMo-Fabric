@@ -147,6 +147,30 @@ def test_replacement_does_not_acknowledge_unverified_recovery(
     native.invoke_runtime.assert_called_once()
 
 
+def test_explicit_deadline_before_first_plugin_dispatch_has_no_effects(
+    plugin_lifecycle, monkeypatch
+):
+    from nemo_fabric import FabricRuntimeError
+    from nemo_fabric import _plugin_resume
+
+    native, plan, runtime, request, _ = plugin_lifecycle
+    time_reads = iter([10.0, 12.0])
+    monkeypatch.setattr(_plugin_resume, "monotonic", lambda: next(time_reads))
+
+    with pytest.raises(FabricRuntimeError) as caught:
+        _plugin_resume.invoke_with_resume(
+            native,
+            plan,
+            runtime,
+            request,
+            on_replacement=MagicMock(),
+            timeout_seconds=1.0,
+        )
+
+    assert caught.value.code == "invocation_deadline_elapsed"
+    native.invoke_runtime.assert_not_called()
+
+
 @pytest.mark.parametrize("start_ends", [18.0, 22.0])
 def test_replacement_shares_the_original_invocation_deadline(
     plugin_lifecycle, monkeypatch, start_ends
@@ -410,13 +434,17 @@ def test_replacement_and_public_stop_use_a_shared_lock(plugin_lifecycle):
         return replacement
 
     native.start_runtime.side_effect = start
+
+    def adopt(*args):
+        assert lock.locked()
+
     assert (
         invoke_with_resume(
             native,
             plan,
             runtime,
             request,
-            on_replacement=MagicMock(),
+            on_replacement=adopt,
             replacement_lock=lock,
         )["status"]
         == "succeeded"
@@ -480,6 +508,11 @@ def test_original_request_retry_uses_the_reserved_continuation(plugin_lifecycle)
         logical_requests=logical_requests,
     )
     assert second == first
+    first_dispatch, retry_dispatch = native.invoke_runtime.call_args_list[-2:]
+    assert json.loads(first_dispatch.args[1])["runtime_id"] == "runtime-2"
+    assert json.loads(retry_dispatch.args[1])["runtime_id"] == "runtime-2"
+    assert json.loads(first_dispatch.args[2]) == json.loads(retry_dispatch.args[2])
+    assert len(reservations) == 1
     changed = {**request, "input": "a different task"}
     from nemo_fabric import FabricRuntimeError
 
@@ -907,12 +940,14 @@ async def test_cancelled_one_shot_plugin_turn_does_not_continue(
             json.loads(call.args[1])["runtime_id"]
             == json.loads(call.args[2])["runtime_id"]
         )
-    if phase != "invoke":
+    if phase == "before_invoke":
         native._finish_failed_run_result.assert_called_once()
         assert (
             json.loads(native._finish_failed_run_result.call_args.args[1])["runtime_id"]
             == "runtime-2"
         )
+    else:
+        native._finish_failed_run_result.assert_not_called()
 
 
 def test_budget_rejection_preserves_the_verified_restart_control(plugin_lifecycle):
@@ -1106,3 +1141,34 @@ def test_budget_control_cannot_bypass_restart_prerequisites(plugin_lifecycle, un
     )
     native.stop_runtime.assert_not_called()
     native.start_runtime_in.assert_not_called()
+
+
+def test_cancellation_during_deadline_calculation_prevents_dispatch(
+    plugin_lifecycle, monkeypatch
+):
+    from nemo_fabric import _plugin_resume
+
+    native, plan, runtime, request, pause = plugin_lifecycle
+    plan["config"]["runtime"]["timeout_seconds"] = 30
+    cancelled = False
+    replacement_clock_reads = 0
+
+    def clock():
+        nonlocal cancelled, replacement_clock_reads
+        if native.start_runtime_in.called:
+            replacement_clock_reads += 1
+            cancelled = replacement_clock_reads >= 2
+        return 0
+
+    monkeypatch.setattr(_plugin_resume, "monotonic", clock)
+    result = _plugin_resume.invoke_with_resume(
+        native,
+        plan,
+        runtime,
+        request,
+        on_replacement=MagicMock(),
+        should_resume=lambda: not cancelled,
+    )
+
+    assert result == pause
+    native.invoke_runtime.assert_called_once()

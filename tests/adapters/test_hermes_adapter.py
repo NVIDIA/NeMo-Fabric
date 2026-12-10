@@ -4546,6 +4546,8 @@ async def test_cancelled_preparation_finishes_before_start_cleanup(
         assert not stopped
     finally:
         release.set()
+        if not task.done() and not task.cancelling():
+            task.cancel()
         results = await asyncio.gather(task, return_exceptions=True)
     assert isinstance(results[0], asyncio.CancelledError)
     assert stopped

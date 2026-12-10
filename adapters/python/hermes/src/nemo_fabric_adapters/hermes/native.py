@@ -121,8 +121,11 @@ def main() -> None:
     plugin_environment.bootstrap()
     configure_plugin_guard(config)
 
-    import run_agent
     from hermes_cli.config import load_config
+
+    home = options.fabric_config.parent.parent
+    with plugin_environment.guard_support_discovery(home):
+        import run_agent
 
     native_agent = run_agent.AIAgent
     signature = inspect.signature(native_agent)
@@ -146,8 +149,10 @@ def main() -> None:
     run_agent.AIAgent = ConfiguredAIAgent
     if arguments and arguments[0] in {"dashboard", "serve"}:
         configure_browser_attachment()
-    from hermes_cli.main import main as hermes_main
+    with plugin_environment.guard_support_discovery(home):
+        from hermes_cli.main import main as hermes_main
 
+    plugin_environment.verify_enabled_support(home)
     sys.argv = ["hermes", *arguments]
     hermes_main()
 
