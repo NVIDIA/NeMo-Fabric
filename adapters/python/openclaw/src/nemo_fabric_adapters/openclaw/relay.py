@@ -68,7 +68,12 @@ class RelayPlugin:
     path: Path
     version: str
     plugin_config: dict[str, Any]
+    # A TOML copy of plugin_config. The plugin reads its config from
+    # openclaw.json; Harbor reads this file to find ATIF written at stop.
+    config_path: Path
     atif_before: relay_artifacts.AtifSnapshot
+    # The plugin's Relay status at start, reported in each invocation's output.
+    status: dict[str, str] | None = None
     # Set once a turn reaches the Gateway; the plugin has no session before.
     invoked: bool = False
 
@@ -162,7 +167,10 @@ def prepare(
         plugin_config = common_utils.load_relay_plugin_config(
             {**payload, "config": config.to_mapping()}
         )
-    except (OSError, RuntimeError, ValueError) as error:
+        _, config_path = common_utils.write_relay_configs(plugin_config=plugin_config)
+        if config_path is None:
+            raise RuntimeError("the Relay plugin configuration was not written")
+    except (OSError, RuntimeError, TypeError, ValueError) as error:
         raise lifecycle.LifecycleError(
             "openclaw_relay_invalid_configuration",
             f"NeMo Relay configuration is invalid: {error}",
@@ -172,6 +180,7 @@ def prepare(
         path=path,
         version=version,
         plugin_config=plugin_config,
+        config_path=config_path,
         atif_before=relay_artifacts.snapshot_atif_files(plugin_config),
     )
 
@@ -277,8 +286,10 @@ def _skipped_child_folder(name: str) -> bool:
     )
 
 
-async def verify(call: Any, *, timeout: float) -> None:
+async def verify(call: Any, *, timeout: float) -> dict[str, str]:
     """Fail start unless the plugin loaded and its Relay outputs are running.
+
+    Returns the plugin's Relay state, with the reason when it is degraded.
 
     ``call`` is a Gateway method caller such as ``SessionClient.call``. The
     plugin keeps the Gateway running when its Relay host fails, so without this
@@ -326,6 +337,8 @@ async def verify(call: Any, *, timeout: float) -> None:
     if state == "degraded":
         # For example, a warning about system policy merged into the config.
         logger.warning("NeMo Relay in OpenClaw reported a warning: %s", reason)
+        return {"state": state, "reason": reason}
+    return {"state": str(state)}
 
 
 async def _call(call: Any, method: str, *, timeout: float) -> dict[str, Any]:
@@ -359,6 +372,8 @@ def output(plugin: RelayPlugin) -> dict[str, Any]:
             "emitter": EMITTER,
             "plugin_path": str(plugin.path),
             "plugin_version": plugin.version,
+            "plugin_config_path": str(plugin.config_path),
+            **({"status": dict(plugin.status)} if plugin.status else {}),
         },
         "relay_artifacts": [
             artifact

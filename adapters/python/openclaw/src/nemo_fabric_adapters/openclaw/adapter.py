@@ -836,11 +836,11 @@ async def _check_plugins(
     )
 
 
-async def _verify_relay(port: int, token: str, *, timeout: float) -> None:
+async def _verify_relay(port: int, token: str, *, timeout: float) -> dict[str, str]:
     """Fail start unless the managed Gateway runs NeMo Relay telemetry."""
     client = gateway.SessionClient(f"http://127.0.0.1:{port}", token)
     try:
-        await openclaw_relay.verify(client.call, timeout=timeout)
+        return await openclaw_relay.verify(client.call, timeout=timeout)
     finally:
         await client.close()
 
@@ -2061,7 +2061,9 @@ class OpenClawRuntime:
                 port, token, _requested_plugins(settings), timeout=startup_remaining()
             )
             if relay_plugin is not None:
-                await _verify_relay(port, token, timeout=startup_remaining())
+                relay_plugin.status = await _verify_relay(
+                    port, token, timeout=startup_remaining()
+                )
                 self._relay_plugin = relay_plugin
             if SHARED_CONFIG_PLUGIN in plugin_section.get("entries", {}):
                 await self._verify_shared_configuration(

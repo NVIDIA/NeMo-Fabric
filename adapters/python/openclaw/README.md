@@ -232,7 +232,8 @@ is ready, start reads the plugin's `nemoRelay.status` method and fails with
 `openclaw_relay_unavailable` unless the plugin is loaded and its configured
 outputs are running. Without this check, a plugin whose Relay host fails would
 leave the Gateway serving turns with no telemetry. A plugin warning, such as
-merged operator policy, is logged.
+merged operator policy, is logged and reported in `relay_runtime.status` with
+its reason.
 
 Exporters send OpenTelemetry and OpenInference spans while the Gateway runs.
 Each invocation reports `relay_runtime` and `relay_artifacts` in `output`.
@@ -242,6 +243,9 @@ ATIF trajectory, only when OpenClaw ends the session or the Gateway stops.
 Warm turns of one runtime share one OpenClaw session, so ATIF is not part of
 `relay_artifacts`. After the runtime stops, read the trajectory from
 `./artifacts/relay/<runtime_id>/`; `atif.filename_template` names the file.
+`relay_runtime.plugin_config_path` names a TOML copy of the plugin's Relay
+configuration, which Harbor reads to find that trajectory after the runtime
+stops.
 When a managed runtime served SDK invocations, stop logs a warning if the
 Gateway left no new trajectory, for example after a forced stop. Turns from
 native clients only, and prepared services, are not checked. A long session that OpenClaw compacts may

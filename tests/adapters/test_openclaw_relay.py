@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from nemo_fabric import RunResult
+from nemo_fabric.integrations.harbor.telemetry import publish_telemetry_evidence
 from nemo_fabric_adapter_contract.models import AgentConfig
 from nemo_fabric_adapter_contract.models import AgentRunRequest
 from nemo_fabric_adapter_contract.models import RuntimeContext
@@ -439,6 +441,62 @@ async def test_relay_start_rejects_another_plugin_copy_before_launch(
     assert _commands(tmp_path) == []
 
 
+def test_relay_output_lets_harbor_find_atif_written_at_stop(
+    mock_openclaw, plugin_dir, tmp_path, monkeypatch
+):
+    # Harbor collects task logs from /logs/agent; stand in for it with "agent".
+    logs = tmp_path.resolve() / "agent"
+    fabric_dir = logs / ".fabric/relay-runtime"
+    fabric_dir.mkdir(parents=True)
+    config_path = fabric_dir / "relay-config.json"
+    config_path.write_text(json.dumps({"relay": {"config": RELAY_OBSERVABILITY}}))
+    monkeypatch.setenv("FABRIC_RELAY_CONFIG_PATH", str(config_path))
+    config = _config(mock_openclaw, plugin_dir)
+    plugin = _prepare(config, _context(logs), logs)
+    trajectory = logs / "artifacts/relay/relay-runtime/trajectory-s1.atif.json"
+    trajectory.write_text(
+        json.dumps(
+            {
+                "schema_version": "ATIF-v1.7",
+                "session_id": "s1",
+                "agent": {"name": "openclaw", "version": "1.0"},
+                "steps": [{"step_id": 1, "source": "agent", "message": "done"}],
+            }
+        )
+    )
+
+    def in_task(value: str) -> str:
+        return value.replace(str(logs), "/logs/agent")
+
+    toml_path = Path(relay.output(plugin)["relay_runtime"]["plugin_config_path"])
+    toml_path.write_text(in_task(toml_path.read_text()))
+    result = RunResult.from_mapping(
+        {
+            "agent_name": "openclaw",
+            "harness": "openclaw",
+            "adapter_kind": "python",
+            "adapter_id": "nvidia.fabric.openclaw",
+            "status": "succeeded",
+            "runtime_id": "relay-runtime",
+            "invocation_id": "relay-invocation",
+            "request_id": "relay-request",
+            "output": json.loads(in_task(json.dumps(relay.output(plugin)))),
+            "error": None,
+            "artifacts": {"root": "/logs/agent", "artifacts": []},
+            "telemetry": [{"provider": "relay", "kind": "trace", "metadata": {}}],
+            "events": [],
+            "metadata": {},
+        }
+    )
+
+    summary = publish_telemetry_evidence(
+        result, logs, strict=True, runtime_stopped=True
+    )
+
+    assert summary["atif"]["files"] == [str(trajectory)]
+    assert (logs / "trajectory.json").exists()
+
+
 # Plugin and configuration checks
 
 
@@ -605,9 +663,44 @@ async def test_verify_warns_when_the_plugin_reports_a_warning(caplog):
         }
 
     with caplog.at_level(logging.WARNING):
-        await relay.verify(call, timeout=1)
+        status = await relay.verify(call, timeout=1)
 
+    assert status == {
+        "state": "degraded",
+        "reason": "config validation produced warnings",
+    }
     assert "config validation produced warnings" in caplog.text
+
+
+@posix_only
+async def test_relay_output_carries_a_degraded_status(
+    mock_openclaw, plugin_dir, tmp_path, monkeypatch
+):
+    # A system policy warning leaves the run working, so report it in the result.
+    monkeypatch.setenv(
+        "FAKE_OPENCLAW_RELAY_STATUS",
+        json.dumps(
+            {
+                "state": "degraded",
+                "lastError": "plugin host config validation produced warnings",
+                "initializedPluginHost": True,
+                "outputs": {"atif": "enabled"},
+            }
+        ),
+    )
+    runtime = adapter.OpenClawRuntime()
+    await runtime.start(
+        _payload(_config(mock_openclaw, plugin_dir), _context(tmp_path), tmp_path)
+    )
+    try:
+        relay_runtime = runtime._relay_output()["relay_runtime"]
+    finally:
+        await runtime.stop()
+
+    assert relay_runtime["status"] == {
+        "state": "degraded",
+        "reason": "plugin host config validation produced warnings",
+    }
 
 
 @pytest.mark.parametrize(
@@ -757,6 +850,8 @@ async def test_relay_runtime_reports_artifacts_and_writes_atif_at_stop(
         "emitter": "openclaw/nemo-relay",
         "plugin_path": str(plugin_dir.resolve()),
         "plugin_version": "0.11.3",
+        "plugin_config_path": str(tmp_path / "relay-config/plugins.toml"),
+        "status": {"state": "ready"},
     }
     assert result.output["relay_artifacts"] == [
         {"kind": "atof", "path": str((output / "events.atof.jsonl").resolve())}
