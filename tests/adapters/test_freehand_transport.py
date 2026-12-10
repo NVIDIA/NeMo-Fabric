@@ -142,7 +142,8 @@ def test_credentials_stay_on_origin(
 
 
 @pytest.mark.usefixtures("requires_freehand")
-def test_native_mcp_cli_blocks_credential_redirect(redirect_servers, tmp_path):
+@pytest.mark.parametrize("header", ["Authorization", "User-Agent"])
+def test_native_mcp_cli_blocks_credential_redirect(redirect_servers, tmp_path, header):
     url, received, _, _ = redirect_servers
     home = tmp_path / "home"
     home.mkdir()
@@ -152,7 +153,7 @@ def test_native_mcp_cli_blocks_credential_redirect(redirect_servers, tmp_path):
                 "mcp_servers": {
                     "docs": {
                         "url": url + "/redirect-cross",
-                        "headers": {"Authorization": "Bearer fixture"},
+                        "headers": {header: "Bearer fixture"},
                     }
                 }
             }
