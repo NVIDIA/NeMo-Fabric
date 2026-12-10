@@ -21,6 +21,7 @@ from nemo_fabric_adapter_contract.models import AgentConfig
 from nemo_fabric_adapter_contract.models import AgentRunRequest
 from nemo_fabric_adapter_contract.models import RuntimeContext
 from nemo_fabric_adapters.openclaw import adapter
+from nemo_fabric_adapters.openclaw import plugins as openclaw_plugins
 from nemo_fabric_adapters.openclaw import relay
 
 posix_only = pytest.mark.skipif(
@@ -344,6 +345,25 @@ def test_relay_accepts_the_generated_plugin_section(
     section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
 
     relay.check_effective_plugins(section, plugin)
+
+
+def test_relay_joins_a_retained_allowlist_only_while_enabled(
+    mock_openclaw, plugin_dir, tmp_path
+):
+    # Enabling Relay approves its plugin, like every plugin NeMo Fabric enables;
+    # without the entry, an agent's allowlist would keep OpenClaw from loading it.
+    section, plugin = _relay_section(mock_openclaw, plugin_dir, tmp_path)
+    merged, owned = openclaw_plugins.merge_plugins(
+        {"allow": ["installed"]}, section, {}
+    )
+
+    assert merged["allow"] == ["installed", "nemo-relay"]
+    relay.check_effective_plugins(merged, plugin)
+
+    merged, _ = openclaw_plugins.merge_plugins(merged, {}, owned)
+
+    assert merged["allow"] == ["installed"]
+    assert "nemo-relay" not in merged.get("entries", {})
 
 
 def test_relay_rejects_a_retained_native_relay_entry(
