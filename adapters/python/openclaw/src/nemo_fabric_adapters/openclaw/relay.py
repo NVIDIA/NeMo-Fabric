@@ -230,14 +230,33 @@ def add_to_config(result: dict[str, Any], plugin: RelayPlugin) -> None:
     load["paths"] = list(dict.fromkeys([*load.get("paths", []), str(plugin.path)]))
 
 
-def check_effective_plugins(section: Mapping[str, Any], plugin: RelayPlugin) -> None:
+def check_effective_plugins(
+    section: Mapping[str, Any],
+    plugin: RelayPlugin,
+    record: Mapping[str, Any] | None = None,
+) -> None:
     """Fail unless the Gateway's plugin settings load only NeMo Fabric's Relay entry.
 
     ``section`` is the ``plugins`` section OpenClaw will read. With retained
     state it is merged with the agent's own ``plugins.json``, which keeps
     native fields NeMo Fabric doesn't own, so a native ``nemo-relay`` entry or
-    another copy of the plugin could change what OpenClaw loads.
+    another copy of the plugin could change what OpenClaw loads. ``record`` is
+    that merge's ownership record: a retained ``nemo-relay`` value the
+    generated entry would replace, such as a refusal of conversation access,
+    is kept, and start fails instead of overriding it.
     """
+    for leaf in (record or {}).get("leaves", []):
+        path = leaf.get("path") if isinstance(leaf, dict) else None
+        overrides = "shadowed" in leaf or "displaced" in leaf if path else False
+        if overrides and path[:2] == ["entries", PLUGIN_ID]:
+            raise lifecycle.LifecycleError(
+                "openclaw_relay_plugin_conflict",
+                f"Retained OpenClaw plugin settings set {'.'.join(path)}, which "
+                f"NeMo Fabric's {PLUGIN_ID} entry for Relay telemetry would "
+                "replace; remove that setting from the retained plugins.json "
+                "to enable Relay",
+                metadata={"field": FIELD, "setting": ".".join(path)},
+            )
     expected: dict[str, Any] = {}
     add_to_config(expected, plugin)
     entries = section.get("entries")

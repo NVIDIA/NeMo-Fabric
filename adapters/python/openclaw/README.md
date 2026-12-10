@@ -229,7 +229,10 @@ selected, or a user or project `nemo-relay/plugins.toml` would be merged into
 the plugin's configuration. It fails with `openclaw_relay_plugin_conflict`
 when the effective plugin settings would load anything besides the generated
 `nemo-relay` entry, such as native `nemo-relay` settings kept in retained
-runtime state or another copy of the plugin in a plugin path. Operator policy
+runtime state or another copy of the plugin in a plugin path. A retained
+`nemo-relay` setting that the generated entry would replace, such as
+`hooks.allowConversationAccess: false`, also fails start, before the retained
+settings are changed; `metadata.setting` names it. Operator policy
 in `/etc/nemo-relay/plugins.toml`
 is merged, as it is for NeMo Fabric's other Relay adapters. After the Gateway
 is ready, start reads the plugin's `nemoRelay.status` method and fails with
