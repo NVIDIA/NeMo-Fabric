@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -441,6 +443,9 @@ async def test_relay_start_rejects_another_plugin_copy_before_launch(
     assert _commands(tmp_path) == []
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Harbor task paths are POSIX paths in a container"
+)
 def test_relay_output_lets_harbor_find_atif_written_at_stop(
     mock_openclaw, plugin_dir, tmp_path, monkeypatch
 ):
@@ -495,6 +500,25 @@ def test_relay_output_lets_harbor_find_atif_written_at_stop(
 
     assert summary["atif"]["files"] == [str(trajectory)]
     assert (logs / "trajectory.json").exists()
+
+
+def test_relay_writes_null_metadata_only_to_the_plugin(
+    mock_openclaw, plugin_dir, tmp_path, relay_env
+):
+    # ATIF extra holds arbitrary JSON, which TOML can't represent when null.
+    observability = copy.deepcopy(RELAY_OBSERVABILITY)
+    observability["atif"]["extra"] = {"optional": None, "kept": "x", "list": [1, None]}
+    relay_env.write_text(json.dumps({"relay": {"config": observability}}))
+
+    plugin = _prepare(_config(mock_openclaw, plugin_dir), _context(tmp_path), tmp_path)
+
+    atif = plugin.plugin_config["components"][0]["config"]["atif"]
+    assert atif["extra"] == {"optional": None, "kept": "x", "list": [1, None]}
+    written = tomllib.loads(plugin.config_path.read_text())
+    assert written["components"][0]["config"]["atif"]["extra"] == {
+        "kept": "x",
+        "list": [1],
+    }
 
 
 # Plugin and configuration checks
