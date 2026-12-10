@@ -27,6 +27,7 @@ review handoff details.
 - [ ] Branch scope is coherent and reviewable
 - [ ] Relevant tests passed under `validate-change`
 - [ ] Changed files were formatted with the language-native formatter
+- [ ] Generated skill cards retain portable public references and identify the evaluated skill source revision; a private parent project version does not identify an exported skill. Regenerate through the official card workflow and request CI signing after metadata changes. Preserve evaluation verdicts and distinguish signing success from a passing quality evaluation.
 - [ ] Any Rust change ran `just test-rust`
 - [ ] Any Rust change ran `cargo fmt --all -- --check`
 - [ ] Native binding changes ran `cargo check -p fabric-python --locked`
