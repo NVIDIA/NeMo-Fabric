@@ -252,7 +252,12 @@ async def test_secure_client_refuses_plaintext_requests_and_redirects():
     async with client:
         assert (await client.post("https://auth.example.test/token")).status_code == 200
         assert (await client.post("http://127.0.0.1:8765/token")).status_code == 200
-        assert (await client.post("https://auth.example.test/stay-secure")).status_code == 200
+        # MCP 1.30 clients leave redirect following to the transport, so ask
+        # for it here to check that the hooks let a secure redirect through.
+        stay_secure = await client.post(
+            "https://auth.example.test/stay-secure", follow_redirects=True
+        )
+        assert stay_secure.status_code == 200
         with pytest.raises(
             mcp_oauth.McpInsecureRequestError,
             match=r"'jira' refused a request to http://auth\.example\.test",
