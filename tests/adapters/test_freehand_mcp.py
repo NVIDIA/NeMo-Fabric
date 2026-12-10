@@ -80,3 +80,24 @@ def test_malformed_http_url_has_actionable_error(tmp_path, url):
     with pytest.raises(LifecycleError) as error:
         native_servers(config, tmp_path)
     assert error.value.code == "freehand_invalid_mcp"
+
+
+@pytest.mark.parametrize(
+    "target,valid",
+    [("https://docs.example/mcp", True), ("http://docs.example/mcp", False)],
+)
+def test_late_bound_http_url_is_checked_after_resolution(tmp_path, target, valid):
+    import os
+
+    os.environ["MCP_TEST_URL"] = target
+    server = contract.AgentMcpServerConfig(
+        transport="streamable-http",
+        url="${MCP_TEST_URL}",
+        custom_headers={"Authorization": "Bearer ${TEST_TOKEN}"},
+    )
+    config = contract.AgentConfig(mcp=contract.AgentMcpConfig(servers={"docs": server}))
+    if valid:
+        assert native_servers(config, tmp_path)["docs"]["url"] == target
+    else:
+        with pytest.raises(LifecycleError):
+            native_servers(config, tmp_path)

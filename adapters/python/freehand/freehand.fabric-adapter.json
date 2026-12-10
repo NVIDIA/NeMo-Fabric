@@ -48,7 +48,7 @@
       "base_url": {
         "type": "string",
         "minLength": 1,
-        "pattern": "^[hH][tT][tT][pP][sS]?://"
+        "pattern": "(^[hH][tT][tT][pP][sS]?://)|(^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$)"
       },
       "api_key_env": {
         "type": "string",
@@ -208,7 +208,7 @@
           ],
           "properties": {
             "base_url": {
-              "pattern": "^([hH][tT][tT][pP][sS]://|[hH][tT][tT][pP]://((([A-Za-z0-9-]+\\.)*[lL][oO][cC][aA][lL][hH][oO][sS][tT])|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?([/?#]|$))"
+              "pattern": "(^([hH][tT][tT][pP][sS]://|[hH][tT][tT][pP]://((([A-Za-z0-9-]+\\.)*[lL][oO][cC][aA][lL][hH][oO][sS][tT])|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?([/?#]|$)))|(^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$)"
             }
           }
         },
@@ -644,7 +644,7 @@
                         "maxItems": 0
                       },
                       "url": {
-                        "pattern": "^[hH][tT][tT][pP][sS]?://"
+                        "pattern": "(^[hH][tT][tT][pP][sS]?://)|(^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$)"
                       }
                     },
                     "allOf": [
@@ -662,7 +662,7 @@
                         "then": {
                           "properties": {
                             "url": {
-                              "pattern": "^([hH][tT][tT][pP][sS]://|[hH][tT][tT][pP]://((([A-Za-z0-9-]+\\.)*[lL][oO][cC][aA][lL][hH][oO][sS][tT])|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?([/?#]|$))"
+                              "pattern": "(^([hH][tT][tT][pP][sS]://|[hH][tT][tT][pP]://((([A-Za-z0-9-]+\\.)*[lL][oO][cC][aA][lL][hH][oO][sS][tT])|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?([/?#]|$)))|(^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$)"
                             }
                           }
                         }

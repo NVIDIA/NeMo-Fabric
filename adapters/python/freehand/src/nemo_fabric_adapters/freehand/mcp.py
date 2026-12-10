@@ -4,6 +4,7 @@
 """Translate configured MCP servers into Freehand's command-based access."""
 
 import re
+import os
 
 from nemo_fabric_adapters.common.lifecycle import LifecycleError
 from nemo_fabric_adapters.freehand.transport import endpoint
@@ -42,8 +43,9 @@ def native_servers(config, workspace):
                 "cwd": str(workspace),
             }
         elif server.transport in {"http", "streamable-http"}:
+            target = os.path.expandvars(server.url).strip()
             endpoint(
-                server.url,
+                target,
                 credentialed=bool(server.custom_headers),
                 code="freehand_invalid_mcp",
             )
@@ -52,7 +54,7 @@ def native_servers(config, workspace):
                     "freehand_invalid_mcp",
                     "HTTP MCP requires an HTTP(S) URL without credentials and no command arguments",
                 )
-            result[name] = {"url": server.url, "headers": dict(server.custom_headers)}
+            result[name] = {"url": target, "headers": dict(server.custom_headers)}
         else:
             raise LifecycleError(
                 "freehand_unsupported_mcp_transport",

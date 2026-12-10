@@ -165,9 +165,12 @@ class FreehandRuntime:
                 "No-auth mode requires an explicit models.base_url",
             )
         base_url = model.base_url or _PROVIDERS[model.provider]
+        if base_url:
+            base_url = os.path.expandvars(base_url).strip()
         if not base_url:
             raise lifecycle.LifecycleError(
-                "freehand_endpoint_required", "openai-chat requires models.base_url"
+                "freehand_endpoint_required",
+                "The selected provider/authentication requires models.base_url",
             )
         endpoint(
             base_url,
