@@ -316,8 +316,8 @@ test("rejects a lockfile from the other TypeScript scope", () => {
   assert.throws(() => checkAudit(adapters.audit, contract.lock, "adapters"));
 });
 
-const tarNow = Date.parse("2026-12-02T12:00:00Z");
-const tarDeadline = Date.parse("2026-12-10T00:00:00Z");
+const tarNow = Date.parse("2026-12-10T12:00:00Z");
+const tarDeadline = Date.parse("2027-01-10T00:00:00Z");
 const tarAdvisory = {
   name: "tar",
   severity: "high",
