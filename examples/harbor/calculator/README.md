@@ -220,3 +220,7 @@ After the runs, remove the generated build-context copy:
 ```bash
 rm -rf "$TASK_DIR/environment/vendor"
 ```
+
+## Freehand
+
+The [Freehand calculator profile](./freehand/README.md) provides explicit Harbor CLI commands using noneditable wheels and a dedicated task image. It runs the same calculator task and unchanged verifier with bounded model/harness settings and native bash policy. Its workspace-local temporary directory supports Snap Docker. A successful smoke proves the Freehand round trip; it does not qualify other harnesses or the SWE-Bench dataset.
