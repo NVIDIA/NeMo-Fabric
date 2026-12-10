@@ -473,7 +473,8 @@ egress to its DNS hostname, and provide its credential through
 `OPENAI_API_KEY`. OpenShell 0.1.2 rejects IP-literal endpoints for
 policy-controlled TCP; for a private service, use a hostname that resolves to
 the service from the sandbox and scope the profile's `allowed_ips` to its
-address (for example, `10.0.0.10/32`). The Freehand unauthenticated example below uses a REST policy, which also supports an explicit IP endpoint.
+address (for example, `10.0.0.10/32`). A local inference URL that uses an IP
+literal cannot be used directly through this OpenShell policy path.
 
 The [custom LangGraph example](../langgraph_custom_agent/README.md#run-the-custom-agent-in-openshell) uses the same SDK and launcher with an application-owned agent and dedicated adapter.
 
@@ -484,41 +485,3 @@ The example's `config.runtime.response_limits` accepts the normalized
 for every harness, on the host or inside OpenShell. Increase the per-file and
 aggregate artifact byte budgets together when returning large screenshots.
 Check `result.status` and `result.error` before consuming output or artifact paths.
-
-## Freehand Variant
-
-Install `nemo-fabric[freehand]` and separately install `freehand-ai==0.1.2` in the adapter environment, export `NVIDIA_API_KEY`, and run the buffered variant from the repository root:
-
-```bash
-python -m examples.code_review_agent --variant freehand
-```
-
-This variant appends review instructions, loads the explicit code-review skill, allows native bash, and sets temperature, top-p, output-token and retry limits. Use `--model`, `--base-url`, and `--api-key-env` for an authenticated self-hosted endpoint, or `--model-auth none` for an unauthenticated service without a dummy key. MCP can be composed through the Python configuration; native interfaces, Relay, and streaming remain deferred. Refer to the [Freehand adapter guide](../../adapters/python/freehand/README.md) for lifecycle limits.
-
-### Run Freehand in OpenShell
-
-Complete the [OpenShell launcher prerequisites](../openshell/README.md), then run from the repository root with an explicit model connection:
-
-```bash
-export OPENSHELL_CODE_REVIEW_MODEL="your-served-model"
-export OPENSHELL_CODE_REVIEW_BASE_URL="http://model-server:8000/v1"
-export OPENSHELL_CODE_REVIEW_AUTH=none
-bash examples/openshell/run-demo.sh \
-  examples/code_review_agent/demo-openshell-freehand-sdk.sh
-```
-
-The model address must be reachable from the sandbox. Unauthenticated mode needs no dummy API key. The launcher generates an endpoint-specific network policy; all command binaries may use that destination, leaving Freehand free to choose its commands. Set `OPENSHELL_CODE_REVIEW_POLICY` to an explicit policy file when the task needs additional network destinations or different filesystem access. Policy controls the environment; it does not filter individual MCP tools.
-
-For authenticated access, set `OPENSHELL_CODE_REVIEW_AUTH=api_key` and use the provider profile setup described above. The default profile uses `NVIDIA_API_KEY`; a custom `OPENSHELL_MODEL_PROVIDER_PROFILE` uses `OPENAI_API_KEY`. Credentials are supplied through OpenShell's provider mechanism rather than copied from the host's Freehand home.
-
-Both ownership modes run two review turns through `fabric-agent-ctl`, preserving the native session between calls. `OPENSHELL_EXAMPLE_MODE` selects one mode or both. Reports and declared native evidence are saved under `.tmp/code-review-freehand/`; the task uses native command/retry defaults and an explicit 900-second invocation deadline. NeMo Fabric-owned release deletes its sandbox; caller-owned release detaches, and the launcher subsequently cleans up the sandbox it created. Freehand Relay and NeMo Fabric event streaming remain deferred.
-
-
-After building the Freehand example image, the opt-in native qualification checks MCP transports, policy enforcement, warm context, separate runtimes, busy-stop behavior and total deadlines:
-
-```bash
-OPENSHELL_EXAMPLE_MODE=fabric_owned \
-  bash examples/openshell/run-demo.sh tests/e2e/openshell-freehand-workload.sh
-```
-
-Use the same model environment variables and a host environment with pytest installed. This fixture uses only nonsecret MCP header markers. It saves native evidence and a qualification report; the ordinary code-review example remains separate from these diagnostics.
