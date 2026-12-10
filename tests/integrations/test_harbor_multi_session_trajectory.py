@@ -341,7 +341,15 @@ def test_distinct_task_sessions_remain_ambiguous(trial: Trial, declared: bool):
 
 
 @pytest.mark.parametrize(
-    "problem", ["overlap", "no-timestamp", "null-timestamp", "agent"]
+    "problem",
+    [
+        "overlap",
+        "interior-overlap",
+        "no-timestamp",
+        "interior-no-timestamp",
+        "null-timestamp",
+        "agent",
+    ],
 )
 def test_turns_that_cannot_be_ordered_are_ambiguous(trial: Trial, problem: str):
     first, second = claude_trial(trial)
@@ -350,6 +358,14 @@ def test_turns_that_cannot_be_ordered_are_ambiguous(trial: Trial, problem: str):
         value["steps"][0]["timestamp"] = "2026-12-08T22:00:15.000000+00:00"
     elif problem == "no-timestamp":
         del value["steps"][0]["timestamp"]
+    elif problem == "interior-overlap":
+        # Turn 1 ends at 20 s by its last step, but an interior step reaches 45 s.
+        value = json.loads(first.read_text())
+        value["steps"][1]["timestamp"] = "2026-12-08T22:00:45.000000+00:00"
+        first.write_text(json.dumps(value))
+        value = json.loads(second.read_text())
+    elif problem == "interior-no-timestamp":
+        del value["steps"][-1]["timestamp"]
     elif problem == "null-timestamp":
         value["steps"][0]["timestamp"] = None
     else:
@@ -414,3 +430,16 @@ def test_host_keeps_references_when_a_merged_turn_was_retained(trial: Trial):
     _apply_trajectory_relocation(fabric, summary)
 
     assert [entry["path"] for entry in fabric["artifacts"]["artifacts"]] == before
+
+
+def test_a_closing_step_stamped_early_does_not_split_turn_order(trial: Trial):
+    # Relay can stamp a turn's closing step before the step that precedes it.
+    first, second = claude_trial(trial)
+    value = json.loads(first.read_text())
+    value["steps"][-1]["timestamp"] = "2026-12-08T22:00:05.000000+00:00"
+    first.write_text(json.dumps(value))
+
+    verdict = trial.publish()["trajectory"]
+
+    assert verdict["status"] == "valid"
+    assert verdict["steps"] == 5

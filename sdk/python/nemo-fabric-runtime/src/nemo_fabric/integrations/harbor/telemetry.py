@@ -540,25 +540,26 @@ def _merge_turns(
     Returns the trajectory and the candidates in the order they were joined.
 
     Turns must not overlap in time; overlapping or unordered files are not
-    turns of one conversation, so they are reported as ambiguous.
+    turns of one conversation, so they are reported as ambiguous. A turn spans
+    its earliest to latest step timestamp: Relay can stamp a turn's closing
+    step earlier than the step before it, so the last step is not its end.
     """
 
     def bounds(candidate: dict[str, Any]) -> tuple[datetime, datetime]:
-        steps = candidate["trajectory"]["steps"]
         try:
-            first = _step_time(steps[0])
-            last = _step_time(steps[-1])
+            times = [_step_time(step) for step in candidate["trajectory"]["steps"]]
         except (KeyError, TypeError, ValueError) as error:
             raise AmbiguousTrajectoryError(
                 f"cannot order the turns of ATIF session {candidate['session_id']}: "
-                f"{candidate['path']} has steps without timestamps"
+                f"{candidate['path']} has steps without valid timestamps"
             ) from error
-        return first, last
+        return min(times), max(times)
 
-    ordered = sorted(candidates, key=lambda candidate: bounds(candidate)[0])
+    spans = {id(candidate): bounds(candidate) for candidate in candidates}
+    ordered = sorted(candidates, key=lambda candidate: spans[id(candidate)][0])
     first = ordered[0]["trajectory"]
     for previous, current in zip(ordered, ordered[1:]):
-        if bounds(current)[0] <= bounds(previous)[1]:
+        if spans[id(current)][0] <= spans[id(previous)][1]:
             raise AmbiguousTrajectoryError(
                 f"ATIF files {previous['path']} and {current['path']} overlap in "
                 f"session {current['session_id']}"
