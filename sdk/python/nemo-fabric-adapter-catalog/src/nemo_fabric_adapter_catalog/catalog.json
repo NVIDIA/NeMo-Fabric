@@ -878,7 +878,7 @@
                               "then": {
                                 "properties": {
                                   "url": {
-                                    "pattern": "^([hH][tT][tT][pP][sS]://|[hH][tT][tT][pP]://((([A-Za-z0-9-]+\\.)*[lL][oO][cC][aA][lL][hH][oO][sS][tT])|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?([/?#]|$))"
+                                    "pattern": "(^([hH][tT][tT][pP][sS]://|[hH][tT][tT][pP]://((([A-Za-z0-9-]+\\.)*[lL][oO][cC][aA][lL][hH][oO][sS][tT])|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?([/?#]|$)))|(^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$)"
                                   }
                                 }
                               }
@@ -889,7 +889,7 @@
                               "maxItems": 0
                             },
                             "url": {
-                              "pattern": "^[hH][tT][tT][pP][sS]?://"
+                              "pattern": "(^[hH][tT][tT][pP][sS]?://)|(^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$)"
                             }
                           }
                         }
@@ -1028,7 +1028,7 @@
               "else": {
                 "properties": {
                   "base_url": {
-                    "pattern": "^([hH][tT][tT][pP][sS]://|[hH][tT][tT][pP]://((([A-Za-z0-9-]+\\.)*[lL][oO][cC][aA][lL][hH][oO][sS][tT])|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?([/?#]|$))"
+                    "pattern": "(^([hH][tT][tT][pP][sS]://|[hH][tT][tT][pP]://((([A-Za-z0-9-]+\\.)*[lL][oO][cC][aA][lL][hH][oO][sS][tT])|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?([/?#]|$)))|(^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$)"
                   }
                 },
                 "required": [
@@ -1270,7 +1270,7 @@
             },
             "base_url": {
               "minLength": 1,
-              "pattern": "^[hH][tT][tT][pP][sS]?://",
+              "pattern": "(^[hH][tT][tT][pP][sS]?://)|(^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$)",
               "type": "string"
             },
             "max_tokens": {
@@ -1551,7 +1551,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "1719f05d5c7853f6bcdbd95107d4a30523ee7d5c0f86cfffddd096dcbd82104f",
+      "sha256": "10c88d43c83846b9e5fa4518f9c6a3eadb9bafa8222feb165864f652f79debb8",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {
