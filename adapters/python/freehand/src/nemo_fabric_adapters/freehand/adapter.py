@@ -12,6 +12,7 @@ import os
 import shutil
 import shlex
 import sys
+import time
 from contextlib import suppress
 from importlib.metadata import PackageNotFoundError, version
 from importlib.resources import files
@@ -62,6 +63,8 @@ class FreehandRuntime:
         self._capture_artifacts = False
         self._capture_max_bytes = DEFAULT_MAX_BYTES
         self._capture_timeout_seconds = DEFAULT_TIMEOUT_SECONDS
+        self._capture_task = None
+        self._capture_cancel = None
 
     async def start(self, payload: dict[str, Any]) -> None:
         if os.name != "posix":
@@ -264,13 +267,48 @@ class FreehandRuntime:
         started = Event()
         result = await self._invoke(request, context, started)
         if self._capture_artifacts and started.is_set():
-            result.artifacts, errors = await asyncio.to_thread(
-                export_evidence,
-                self._agent,
-                context,
-                max_bytes=self._capture_max_bytes,
-                timeout_seconds=self._capture_timeout_seconds,
+            if self._capture_task is not None and not self._capture_task.done():
+                result.extensions["native_artifact_errors"] = [
+                    "previous_capture_pending"
+                ]
+                return result
+            budget = self._capture_timeout_seconds
+            if context.deadline_millis is not None:
+                budget = min(
+                    budget, max(0, context.deadline_millis / 1000 - time.time())
+                )
+            if budget <= 0:
+                result.extensions["native_artifact_errors"] = [
+                    "capture_time_budget_exceeded"
+                ]
+                return result
+            cancelled = Event()
+            self._capture_cancel = cancelled
+            task = asyncio.create_task(
+                asyncio.to_thread(
+                    export_evidence,
+                    self._agent,
+                    context,
+                    max_bytes=self._capture_max_bytes,
+                    timeout_seconds=budget,
+                    cancelled=cancelled,
+                )
             )
+            self._capture_task = task
+            task.add_done_callback(
+                lambda done: None if done.cancelled() else done.exception()
+            )
+            try:
+                async with asyncio.timeout(budget):
+                    result.artifacts, errors = await asyncio.shield(task)
+            except TimeoutError:
+                cancelled.set()
+                errors = ["capture_time_budget_exceeded"]
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            except Exception:
+                errors = ["artifact_export_failed"]
             if errors:
                 result.extensions["native_artifact_errors"] = errors
         return result
@@ -407,6 +445,8 @@ class FreehandRuntime:
             self._task = None
 
     async def stop(self) -> None:
+        if self._capture_cancel is not None:
+            self._capture_cancel.set()
         if self._agent is not None:
             await self._abort()
         try:

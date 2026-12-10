@@ -1298,3 +1298,50 @@ async def test_endpoint_policy_rejects_before_native_start(payload, no_auth):
         await runtime.start(payload)
     assert error.value.code == code
     assert runtime._agent is None and runtime._directory is None
+
+
+async def test_capture_deadline_returns_answer_during_blocked_io(
+    payload, context, tmp_path, mock_send, monkeypatch
+):
+    entered, release = threading.Event(), threading.Event()
+    deadline = asyncio.timeout(None)
+
+    def blocked_export(agent, ctx, *, cancelled, **kwargs):
+        entered.set()
+        release.wait(5)
+        assert cancelled.is_set()
+        return [], ["capture_time_budget_exceeded"]
+
+    monkeypatch.setattr(adapter, "export_evidence", blocked_export)
+    monkeypatch.setattr(adapter.asyncio, "timeout", lambda _: deadline)
+    payload["config"].harness = contract.AgentHarnessConfig(
+        settings={"capture_native_artifacts": True}
+    )
+    payload["runtime_context"]["artifacts"]["root"] = str(tmp_path / "artifacts")
+    context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        pending = asyncio.create_task(
+            runtime.invoke(contract.AgentRunRequest(input="Finish."), context)
+        )
+        assert await asyncio.to_thread(entered.wait, 5)
+        deadline.reschedule(asyncio.get_running_loop().time())
+        result = await pending
+        assert result.status == "succeeded"
+        assert result.extensions["native_artifact_errors"] == [
+            "capture_time_budget_exceeded"
+        ]
+        assert not runtime._capture_task.done()
+        second = await runtime.invoke(
+            contract.AgentRunRequest(input="Continue."), context
+        )
+        assert second.status == "succeeded"
+        assert second.extensions["native_artifact_errors"] == [
+            "previous_capture_pending"
+        ]
+    finally:
+        release.set()
+        if runtime._capture_task is not None:
+            await runtime._capture_task
+        await runtime.stop()

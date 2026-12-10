@@ -26,6 +26,7 @@ def export_evidence(
     *,
     max_bytes=DEFAULT_MAX_BYTES,
     timeout_seconds=DEFAULT_TIMEOUT_SECONDS,
+    cancelled=None,
 ):
     if context.artifacts.root is None:
         return [], ["artifact_root_missing"]
@@ -35,6 +36,8 @@ def export_evidence(
             deadline,
             time.monotonic() + max(0, context.deadline_millis / 1000 - time.time()),
         )
+    if cancelled is not None and cancelled.is_set():
+        return [], ["capture_time_budget_exceeded"]
     root = Path(context.artifacts.root)
     try:
         root.mkdir(parents=True, exist_ok=True)
@@ -52,7 +55,9 @@ def export_evidence(
     artifacts, errors = [], []
     remaining = max_bytes
     for source, kind in sources:
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline or (
+            cancelled is not None and cancelled.is_set()
+        ):
             errors.append("capture_time_budget_exceeded")
             break
         destination = directory / source.name
@@ -72,14 +77,18 @@ def export_evidence(
                     created_destination = True
                     os.fchmod(output.fileno(), 0o600)
                     while True:
-                        if time.monotonic() >= deadline:
+                        if time.monotonic() >= deadline or (
+                            cancelled is not None and cancelled.is_set()
+                        ):
                             raise _CaptureBudgetExceeded("capture_time_budget_exceeded")
                         data = stream.read(min(_CHUNK_BYTES, remaining + 1))
                         if not data:
                             break
                         if len(data) > remaining:
                             raise _CaptureBudgetExceeded("capture_byte_budget_exceeded")
-                        if time.monotonic() >= deadline:
+                        if time.monotonic() >= deadline or (
+                            cancelled is not None and cancelled.is_set()
+                        ):
                             raise _CaptureBudgetExceeded("capture_time_budget_exceeded")
                         output.write(data)
                         remaining -= len(data)
