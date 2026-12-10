@@ -55,11 +55,13 @@ def endpoint(url, *, credentialed, code):
     return parsed
 
 
-def _credentialed(request):
+def _credentialed(request, headers_by_origin=None):
     # Native protocol headers are public routing metadata. Any caller-supplied
     # extra header may carry a credential, regardless of its name.
+    configured = (headers_by_origin or {}).get(_origin(request.full_url), ())
     return any(
-        name.lower() not in _PROTOCOL_HEADERS for name, _ in request.header_items()
+        name.lower() in configured or name.lower() not in _PROTOCOL_HEADERS
+        for name, _ in request.header_items()
     )
 
 
@@ -75,8 +77,11 @@ def _origin(url):
 
 
 class CredentialRequestPolicy(BaseHandler):
+    def __init__(self, headers_by_origin=None):
+        self.headers_by_origin = headers_by_origin
+
     def http_request(self, request):
-        if _credentialed(request):
+        if _credentialed(request, self.headers_by_origin):
             try:
                 endpoint(
                     request.full_url,
@@ -95,8 +100,13 @@ class CredentialRequestPolicy(BaseHandler):
 class CredentialRedirectPolicy(HTTPRedirectHandler):
     handler_order = 499  # Run before urllib's default redirect handler.
 
+    def __init__(self, headers_by_origin=None):
+        self.headers_by_origin = headers_by_origin
+
     def redirect_request(self, request, fp, code, message, headers, newurl):
-        if _credentialed(request) and _origin(request.full_url) != _origin(newurl):
+        if _credentialed(request, self.headers_by_origin) and _origin(
+            request.full_url
+        ) != _origin(newurl):
             raise HTTPError(
                 request.full_url,
                 403,
@@ -107,9 +117,9 @@ class CredentialRedirectPolicy(HTTPRedirectHandler):
         return super().redirect_request(request, fp, code, message, headers, newurl)
 
 
-def protect_opener(opener):
-    opener.add_handler(CredentialRequestPolicy())
-    opener.add_handler(CredentialRedirectPolicy())
+def protect_opener(opener, *, headers_by_origin=None):
+    opener.add_handler(CredentialRequestPolicy(headers_by_origin))
+    opener.add_handler(CredentialRedirectPolicy(headers_by_origin))
     return opener
 
 
@@ -124,3 +134,18 @@ def protect_anthropic_client(client, base_url):
 
     client._client.event_hooks["request"].append(check_origin)
     return client
+
+
+def mcp_header_origins(servers):
+    origins = {}
+    for spec in servers.values():
+        if not spec.get("url") or not isinstance(spec.get("headers"), dict):
+            continue
+        try:
+            origin = _origin(spec["url"])
+        except ValueError:
+            continue  # Let the native CLI diagnose a malformed selected server.
+        origins.setdefault(origin, set()).update(
+            name.lower() for name in spec["headers"]
+        )
+    return origins

@@ -8,7 +8,7 @@ The skill should be reviewed before publication. Address the blocking findings b
 
 - Skill: `nemo-fabric-build-adapter`
 - Validation status: `failed`
-- Evaluation date: 2026-12-09
+- Evaluation date: 2026-12-10
 - Evaluator version: `1.6.15`
 - Agents: Codex (`openai/openai/gpt-6.1-sol`)
 - Tasks: 7 evaluation tasks (5 positive, 2 negative)
@@ -49,12 +49,12 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Codex (Baseline → Skill Uplift) |
 |---|---:|
-| Overall | 69.2% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 64.3% → 64.3% (±0.0 points) |
-| Correctness | 65.7% → 88.6% (+22.9 points) |
-| Discoverability | 81.0% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 27.3% → 43.9% (+16.6 points) |
-| Efficiency | 68.0% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 69.0% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 71.4% → 64.3% (-7.1 points) |
+| Correctness | 60.0% → 88.6% (+28.6 points) |
+| Discoverability | 86.0% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 24.3% → 42.1% (+17.8 points) |
+| Efficiency | 64.1% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -69,7 +69,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 84.7% → 81.7% (-3.0 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 87.2% → 80.8% (-6.4 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -77,15 +77,15 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| codex | All cases | 4,079,395 | 968,947 | +3,110,448 | +321.01% | skill 7/7; base 7/7 |
-| codex | nemo-fabric-build-adapter-001-new-python-adapter | 3,289,845 | 529,352 | +2,760,493 | +521.49% | skill 1/1; base 1/1 |
-| codex | nemo-fabric-build-adapter-002-native-openai-streaming | 107,909 | 109,813 | -1,904 | -1.73% | skill 1/1; base 1/1 |
-| codex | nemo-fabric-build-adapter-003-consumer-integration-negative | 55,934 | 61,046 | -5,112 | -8.37% | skill 1/1; base 1/1 |
-| codex | nemo-fabric-build-adapter-004-first-party-maintenance-negative | 65,549 | 42,917 | +22,632 | +52.73% | skill 1/1; base 1/1 |
-| codex | nemo-fabric-build-adapter-005-system-instruction-composition | 208,213 | 54,896 | +153,317 | +279.29% | skill 1/1; base 1/1 |
-| codex | nemo-fabric-build-adapter-006-relay-request-correlation | 239,287 | 102,662 | +136,625 | +133.08% | skill 1/1; base 1/1 |
-| codex | nemo-fabric-build-adapter-007-warm-session-continuation | 112,658 | 68,261 | +44,397 | +65.04% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 4,079,395 | 968,947 | +3,110,448 | +321.01% | skill 7/7; base 7/7 |
+| codex | All cases | 4,907,663 | 952,141 | +3,955,522 | +415.43% | skill 7/7; base 7/7 |
+| codex | nemo-fabric-build-adapter-001-new-python-adapter | 4,418,960 | 550,458 | +3,868,502 | +702.78% | skill 1/1; base 1/1 |
+| codex | nemo-fabric-build-adapter-002-native-openai-streaming | 116,259 | 118,319 | -2,060 | -1.74% | skill 1/1; base 1/1 |
+| codex | nemo-fabric-build-adapter-003-consumer-integration-negative | 41,758 | 45,416 | -3,658 | -8.05% | skill 1/1; base 1/1 |
+| codex | nemo-fabric-build-adapter-004-first-party-maintenance-negative | 45,938 | 54,861 | -8,923 | -16.26% | skill 1/1; base 1/1 |
+| codex | nemo-fabric-build-adapter-005-system-instruction-composition | 105,247 | 54,799 | +50,448 | +92.06% | skill 1/1; base 1/1 |
+| codex | nemo-fabric-build-adapter-006-relay-request-correlation | 93,482 | 55,714 | +37,768 | +67.79% | skill 1/1; base 1/1 |
+| codex | nemo-fabric-build-adapter-007-warm-session-continuation | 86,019 | 72,574 | +13,445 | +18.53% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 4,907,663 | 952,141 | +3,955,522 | +415.43% | skill 7/7; base 7/7 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -93,7 +93,7 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 15 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 14 finding(s) |
 | Tier 2 | Semantic deduplication | **PASSED** | 2 validator(s); 0 finding(s) |
 | Tier 3 | Live agent evaluation | **FAILED** | 1 validator(s); 0 finding(s) |
 
@@ -107,7 +107,7 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 - **MEDIUM** QUALITY/quality_reliability: MCP skill lacks connection/error guidance (`skills/nemo-fabric-build-adapter/SKILL.md`)
 - **MEDIUM** QUALITY/quality_efficiency: Large skill (5284 tokens, recommended max <5000). Per agentskills.io, SKILL.md should be concise (~500 lines) — large skill bodies increase token cost after invocation; long or unfocused top-level descriptions can degrade agent routing accuracy (`skills/nemo-fabric-build-adapter/SKILL.md`)
 - **MEDIUM** SCHEMA/body_recommended_section: Missing recommended section: '## Instructions' (`skills/nemo-fabric-build-adapter/SKILL.md`)
-- 10 additional finding(s) are available in the full evaluation artifacts.
+- 9 additional finding(s) are available in the full evaluation artifacts.
 
 </details>
 
