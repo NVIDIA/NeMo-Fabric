@@ -436,7 +436,10 @@ def _validate_atif(
             )
         merged, selected = _merge_turns(selected)
         trajectory = _validate_atif_structure(merged, canonical)
-        _write_canonical(canonical, json.dumps(trajectory, indent=2).encode("utf-8"))
+        text = json.dumps(trajectory, indent=2)
+        # Decoding can turn JSON escapes into text the input scan did not see.
+        _reject_obvious_secrets(text, canonical)
+        _write_canonical(canonical, text.encode("utf-8"))
         sources = [_source_record(candidate, retained=True) for candidate in selected]
         if retention == "canonical":
             for candidate, source in zip(selected, sources, strict=True):

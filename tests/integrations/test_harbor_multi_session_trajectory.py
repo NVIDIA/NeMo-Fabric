@@ -597,3 +597,22 @@ def test_conflicting_subagents_are_ambiguous(trial: Trial):
     summary = json.loads((trial.logs / "telemetry-validation.json").read_text())
     assert summary["trajectory"]["code"] == "trajectory_ambiguous"
     assert trial.atif_files() == sorted([first, second])
+
+
+def test_a_credential_hidden_by_json_escapes_is_caught_after_merging(trial: Trial):
+    first, second = claude_trial(trial)
+    value = json.loads(second.read_text())
+    value["steps"][0]["message"] = "PLACEHOLDER"
+    # The raw file spells the dash as \\u002d, so the input scan cannot match it.
+    second.write_text(
+        json.dumps(value).replace(
+            "PLACEHOLDER", "key sk\\u002dabcdefghijklmnopqrstuvwx"
+        )
+    )
+    assert "sk-" not in second.read_text()
+
+    with pytest.raises(TelemetryValidationError, match="credential"):
+        trial.publish(retention="canonical")
+
+    assert not (trial.logs / "trajectory.json").exists()
+    assert trial.atif_files() == sorted([first, second])
