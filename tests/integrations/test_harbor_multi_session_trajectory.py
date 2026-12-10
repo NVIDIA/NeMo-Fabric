@@ -535,3 +535,65 @@ def test_a_closing_step_stamped_early_does_not_split_turn_order(trial: Trial):
 
     assert verdict["status"] == "valid"
     assert verdict["steps"] == 5
+
+
+def subagent(trajectory_id: str, message: str = "delegated") -> dict[str, Any]:
+    return {
+        "schema_version": "ATIF-v1.7",
+        "trajectory_id": trajectory_id,
+        "agent": {"name": "subagent", "version": "1.0"},
+        "steps": [step(1, "agent", message, 12)],
+    }
+
+
+def test_subagents_from_every_turn_are_kept(trial: Trial):
+    first, second = claude_trial(trial)
+    for path, embedded in (
+        (first, [subagent("shared")]),
+        (second, [subagent("shared"), subagent("later")]),
+    ):
+        value = json.loads(path.read_text())
+        value["subagent_trajectories"] = embedded
+        path.write_text(json.dumps(value))
+
+    trial.publish(retention="canonical")
+
+    merged = json.loads((trial.logs / "trajectory.json").read_text())
+    assert [item["trajectory_id"] for item in merged["subagent_trajectories"]] == [
+        "shared",
+        "later",
+    ]
+
+
+def test_a_later_turn_s_only_subagent_is_kept(trial: Trial):
+    pytest.importorskip("harbor")
+    first, second = claude_trial(trial)
+    value = json.loads(second.read_text())
+    value["subagent_trajectories"] = [subagent("later")]
+    second.write_text(json.dumps(value))
+
+    summary = trial.publish()
+
+    merged = json.loads((trial.logs / "trajectory.json").read_text())
+    assert [item["trajectory_id"] for item in merged["subagent_trajectories"]] == [
+        "later"
+    ]
+    evidence = trajectory_evidence(
+        summary, trial.logs / "trajectory.json", result=trial.result()
+    )
+    assert evidence["status"] == "valid"
+
+
+def test_conflicting_subagents_are_ambiguous(trial: Trial):
+    first, second = claude_trial(trial)
+    for path, message in ((first, "one"), (second, "two")):
+        value = json.loads(path.read_text())
+        value["subagent_trajectories"] = [subagent("same", message)]
+        path.write_text(json.dumps(value))
+
+    with pytest.raises(TelemetryValidationError):
+        trial.publish(retention="canonical")
+
+    summary = json.loads((trial.logs / "telemetry-validation.json").read_text())
+    assert summary["trajectory"]["code"] == "trajectory_ambiguous"
+    assert trial.atif_files() == sorted([first, second])

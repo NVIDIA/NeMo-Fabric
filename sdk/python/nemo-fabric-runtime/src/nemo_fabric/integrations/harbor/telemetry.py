@@ -590,9 +590,14 @@ def _merge_turns(
         for step in candidate["trajectory"]["steps"]:
             steps.append({**step, "step_id": len(steps) + 1})
     merged: dict[str, Any] = {
-        key: value for key, value in first.items() if key not in {"steps", "extra"}
+        key: value
+        for key, value in first.items()
+        if key not in {"steps", "extra", "subagent_trajectories"}
     }
     merged["steps"] = steps
+    subagents = _merge_subagents(ordered)
+    if subagents:
+        merged["subagent_trajectories"] = subagents
     trajectory_ids = [
         candidate["trajectory"].get("trajectory_id") for candidate in ordered
     ]
@@ -609,6 +614,44 @@ def _merge_turns(
     if extra is not None:
         merged["extra"] = extra
     return merged, ordered
+
+
+def _merge_subagents(candidates: list[dict[str, Any]]) -> list[Any]:
+    """Keep every turn's embedded subagent trajectories, in turn order.
+
+    Steps reference subagents by ``trajectory_id``, so each one must survive
+    the merge. The same subagent repeated across turns is kept once; two
+    different subagents with one ``trajectory_id`` cannot both be referenced.
+    """
+
+    merged: list[Any] = []
+    by_id: dict[str, Any] = {}
+    for candidate in candidates:
+        subagents = candidate["trajectory"].get("subagent_trajectories")
+        if subagents is None:
+            continue
+        if not isinstance(subagents, list):
+            raise TelemetryValidationError(
+                f"ATIF subagent_trajectories must be an array: {candidate['path']}"
+            )
+        for subagent in subagents:
+            identifier = (
+                subagent.get("trajectory_id") if isinstance(subagent, dict) else None
+            )
+            if not isinstance(identifier, str) or not identifier:
+                raise TelemetryValidationError(
+                    f"ATIF embedded subagent needs a trajectory_id: {candidate['path']}"
+                )
+            if identifier in by_id:
+                if by_id[identifier] != subagent:
+                    raise AmbiguousTrajectoryError(
+                        f"turns of session {candidate['session_id']} embed different "
+                        f"subagent trajectories with trajectory_id {identifier}"
+                    )
+                continue
+            by_id[identifier] = subagent
+            merged.append(subagent)
+    return merged
 
 
 def _step_time(step: dict[str, Any]) -> datetime:
