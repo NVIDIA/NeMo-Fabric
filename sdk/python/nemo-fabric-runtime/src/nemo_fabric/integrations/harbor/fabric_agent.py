@@ -110,10 +110,10 @@ _BRIDGE_EVIDENCE_KEYS = (
 class FabricTrajectoryError(RuntimeError):
     """A required ATIF trajectory is missing or unusable after a completed run.
 
-    The bridge raises it under Harbor's ``RuntimeRequestError`` policy, so in
-    single-step and multi-step trials Harbor records the error, skips the
-    verifier, and excludes the attempt's reward. The completed invocation's
-    usage accounting and trajectory evidence are kept.
+    In a single-step trial, Harbor records the error and skips the verifier, so
+    the attempt is unscored. Harbor's multi-step trials still run each step's
+    verifier after an agent error; there the error and verdict are recorded but
+    do not prevent scoring. The completed invocation's usage accounting is kept.
     """
 
     def __init__(self, code: str, message: str) -> None:
@@ -148,7 +148,7 @@ if _HARBOR_IMPORT_ERROR is not None:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             raise ModuleNotFoundError(
                 "nemo_fabric.integrations.harbor requires the Harbor optional "
-                "dependency and a compatible Harbor release (0.28.x) on Python "
+                "dependency and a compatible Harbor release (0.24.x) on Python "
                 "3.12 or later; install nemo-fabric[harbor] on a supported interpreter"
             ) from _HARBOR_IMPORT_ERROR
 
@@ -384,15 +384,6 @@ else:
         def validate_tool_names(cls, value: list[str] | None) -> list[str] | None:
             if value is not None and any(not tool.strip() for tool in value):
                 raise ValueError("tool names must contain non-empty strings")
-            return value
-
-        @field_validator("disable_web_search", check_fields=False)
-        @classmethod
-        def reject_unsupported_web_search_option(cls, value: bool) -> bool:
-            if value:
-                raise ValueError(
-                    "The Fabric bridge does not support disable_web_search"
-                )
             return value
 
         @model_validator(mode="after")
@@ -790,12 +781,10 @@ else:
             )
             try:
                 await environment.download_file(remote_result_path, host_result_path)
-            except Exception as error:
+            except Exception:
                 # Abrupt termination can leave no result: retain the process error.
                 ensure_success("NeMo Fabric run failed", result)
-                raise RuntimeRequestError(
-                    "Could not download the NeMo Fabric run result"
-                ) from error
+                raise
             try:
                 document = json.loads(host_result_path.read_text(encoding="utf-8"))
                 if isinstance(document, dict) and "runner_error" in document:
@@ -830,10 +819,9 @@ else:
                     normalized = (
                         None if diagnostic else RunResult.from_mapping(document)
                     )
-            except (ValueError, TypeError, KeyError, FabricConfigError) as error:
-                # A result missing a required field fails normalization with KeyError.
+            except (ValueError, TypeError, FabricConfigError):
                 ensure_success("NeMo Fabric run failed", result)
-                raise RuntimeRequestError("Invalid NeMo Fabric run result") from error
+                raise
             self._result_path = host_result_path
             if diagnostic is not None:
                 raise_run_failure("failed", diagnostic.runner_error.model_dump())
@@ -887,7 +875,7 @@ else:
             evidence["required"] = True
             self._trajectory_evidence = evidence
             if evidence["code"] is not None:
-                raise _UngradedTrajectoryError(
+                raise FabricTrajectoryError(
                     evidence["code"],
                     "NeMo Fabric run produced no usable ATIF trajectory: "
                     f"{evidence.get('reason') or evidence['status']}",
@@ -1431,27 +1419,6 @@ def fabric_install_command(*, fabric_python: str, package: str, venv_path: str) 
     )
 
 
-class RuntimeRequestError(RuntimeError):
-    """Bridge execution failure that Harbor records without grading the trial.
-
-    Harbor 0.28 selects its error policy by exception class name.
-    """
-
-
-# Harbor 0.28 selects the error policy by the raised class's name and grades
-# unknown names. This subclass keeps the public FabricTrajectoryError type but
-# is named for RuntimeRequestError's policy, so the trial is not graded.
-_UngradedTrajectoryError = type(
-    "RuntimeRequestError",
-    (FabricTrajectoryError, RuntimeRequestError),
-    {
-        "__module__": __name__,
-        "__qualname__": "_UngradedTrajectoryError",
-        "__doc__": "A required-trajectory failure that Harbor does not grade.",
-    },
-)
-
-
 def ensure_success(message: str, result: Any) -> None:
     """Raise when a Harbor environment command fails."""
 
@@ -1459,9 +1426,7 @@ def ensure_success(message: str, result: Any) -> None:
         return
     stdout = getattr(result, "stdout", "")
     stderr = getattr(result, "stderr", "")
-    raise RuntimeRequestError(
-        f"{message} (exit {result.return_code}): {stderr or stdout}"
-    )
+    raise RuntimeError(f"{message} (exit {result.return_code}): {stderr or stdout}")
 
 
 def _spec_document(spec: FabricRunPayload) -> str:
@@ -1598,7 +1563,7 @@ def raise_run_failure(status: str, error: dict[str, Any] | None) -> NoReturn:
     if status == "cancelled":
         # An invocation outcome must not cancel Harbor's job orchestration.
         # Actual task cancellation still propagates from the awaited operations.
-        raise RuntimeRequestError(message)
+        raise RuntimeError(message)
     if (
         error is not None
         and error.get("code") == "timeout"
@@ -1607,7 +1572,7 @@ def raise_run_failure(status: str, error: dict[str, Any] | None) -> NoReturn:
         from harbor.trial.errors import AgentTimeoutError
 
         raise AgentTimeoutError(message)
-    raise RuntimeRequestError(message)
+    raise RuntimeError(message)
 
 
 def _usage_counter(usage: Mapping[str, Any], field: str) -> int | None:

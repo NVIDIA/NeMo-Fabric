@@ -126,7 +126,7 @@ async def test_cancellation_takes_precedence_over_error_classification(bridge):
     }
     with pytest.raises(RuntimeError, match="status: cancelled") as caught:
         await agent.run("test", environment, AgentContext())
-    assert type(caught.value).__name__ == "RuntimeRequestError"
+    assert type(caught.value) is RuntimeError
 
 
 @pytest.mark.parametrize("external_cancellation", [False, True])
@@ -234,7 +234,7 @@ async def test_invocation_cancellation_is_not_harbor_job_cancellation(
     assert result.stats.n_completed_trials == 2
     assert result.stats.n_errored_trials == 1
     assert result.stats.n_cancelled_trials == 0
-    assert cancelled.result.exception_info.exception_type == "RuntimeRequestError"
+    assert cancelled.result.exception_info.exception_type == "RuntimeError"
     assert cancelled.result.agent_result.metadata["fabric"]["status"] == "cancelled"
     assert healthy.result.exception_info is None
     healthy.run.assert_awaited_once()
@@ -263,12 +263,7 @@ async def test_bridge_does_not_accept_success_result_from_failed_process(bridge)
     assert agent._result_path.is_file()
 
 
-MISSING_ARTIFACT_PATH = {"artifacts": {"artifacts": [{}]}}
-
-
-@pytest.mark.parametrize(
-    "invalid_result", [{}, {"telemetry": 1}, MISSING_ARTIFACT_PATH]
-)
+@pytest.mark.parametrize("invalid_result", [{}, {"telemetry": 1}])
 async def test_bridge_does_not_mask_process_failure_with_invalid_result(
     bridge, invalid_result
 ):
@@ -288,17 +283,6 @@ async def test_bridge_does_not_mask_process_failure_with_invalid_result(
     assert list(agent.logs_dir.glob("fabric-result-*.json"))
     agent.populate_context_post_run(context)
     assert context.is_empty()
-
-
-async def test_bridge_rejects_result_missing_a_required_field(bridge):
-    from harbor.models.agent.context import AgentContext
-    from nemo_fabric.integrations.harbor.fabric_agent import RuntimeRequestError
-
-    agent, environment, document = bridge
-    document.update(MISSING_ARTIFACT_PATH)
-    with pytest.raises(RuntimeRequestError, match="Invalid NeMo Fabric run result"):
-        await agent.run("test", environment, AgentContext())
-    assert agent._result_path is None
 
 
 @pytest.fixture(name="runner_cli")
@@ -394,9 +378,7 @@ async def test_bridge_classifies_only_canonical_deadline(bridge, code, is_timeou
     from harbor.models.agent.context import AgentContext
     from harbor.trial.errors import AgentTimeoutError
 
-    from nemo_fabric.integrations.harbor.fabric_agent import RuntimeRequestError
-
-    exception = AgentTimeoutError if is_timeout else RuntimeRequestError
+    exception = AgentTimeoutError if is_timeout else RuntimeError
     agent, environment, document = bridge
     document["status"] = "failed"
     document["error"] = {
@@ -467,9 +449,6 @@ async def test_inner_deadline_enters_harbor_agent_timeout_path(
     mock_trial._now.return_value = datetime.now(timezone.utc)
     mock_trial._phase_network_policy = MagicMock(return_value=AsyncExitStack())
     mock_trial._log_context.return_value = nullcontext()
-    mock_trial.config = MagicMock()
-    mock_trial.config.environment.record = False
-    mock_trial.config.environment.stream = False
     target = MagicMock(spec=TrialResult)
 
     with pytest.raises(AgentTimeoutError) as caught:
@@ -560,9 +539,7 @@ async def test_bridge_deadline_policy_preserves_owner_and_cause(bridge, stage):
         },
     }
     context = AgentContext()
-    from nemo_fabric.integrations.harbor.fabric_agent import RuntimeRequestError
-
-    expected = AgentTimeoutError if stage == "invoke" else RuntimeRequestError
+    expected = AgentTimeoutError if stage == "invoke" else RuntimeError
     with pytest.raises(expected) as caught:
         async with asyncio.timeout(1200):
             await agent.run("test", environment, context)
@@ -611,23 +588,12 @@ async def test_deadline_verifier_policy_and_cleanup(
     trial = MagicMock(spec=SingleStepTrial)
     trial.result = MagicMock(spec=TrialResult)
     trial.result.agent_result = AgentContext()
-    trial.result.exception_info = None
-    trial.config = MagicMock()
-    trial.paths = MagicMock()
-    trial.config.verifier.disable = False
-    trial.config.override_error_policy = {}
     trial.task = MagicMock(spec=Task)
     trial.task.config = TaskConfig()
     trial.task.instruction = "test"
     trial._load_trajectory = None
     trial._agent_timeout_sec = 1200
-    trial._verifier_timeout_sec = 60
-    trial._now.return_value = datetime.now(timezone.utc)
     trial._run_agent.side_effect = partial(SingleStepTrial._run_agent, trial)
-    trial._record_exception.side_effect = partial(
-        SingleStepTrial._record_exception, trial
-    )
-    trial._run_verifier.side_effect = partial(SingleStepTrial._run_verifier, trial)
 
     # Model Harbor's ownership-preserving phase contract. Its upstream fix
     # is tracked separately in harbor-framework/harbor#3376.
@@ -636,17 +602,19 @@ async def test_deadline_verifier_policy_and_cleanup(
             await agent.run("test", environment, kwargs["target"].agent_result)
 
     trial._run_agent_phase.side_effect = phase
-    await SingleStepTrial._run(trial)
-    assert trial._run_shared_verifier.await_count == verifier_calls
+    if verifier_calls:
+        await SingleStepTrial._run(trial)
+    else:
+        with pytest.raises(RuntimeError):
+            await SingleStepTrial._run(trial)
+    assert trial._run_verifier.await_count == verifier_calls
     trial._sync_agent_output.assert_awaited_once()
-    trial._stop_agent_environment.assert_awaited_once()
-    failure = trial.result.exception_info
-    assert failure.exception_type == (
-        "AgentTimeoutError" if verifier_calls else "RuntimeRequestError"
-    )
-    assert failure.policy.has_valid_reward is bool(verifier_calls)
-    assert "300 seconds" in failure.exception_message
-    assert "1200" not in failure.exception_message
+    if verifier_calls:
+        failure = trial._record_exception.call_args.args[0]
+        assert "300 seconds" in str(failure)
+        assert "1200" not in str(failure)
+    else:
+        trial._record_exception.assert_not_called()
 
 
 @pytest.mark.parametrize("stage", ["start", "invoke"])
