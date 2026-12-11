@@ -184,6 +184,7 @@ Capabilities describe what the selected runtime can support; callers should stil
  - <b>`streaming`</b>:  Whether event streaming is supported.
  - <b>`updates`</b>:  Whether runtime configuration updates are supported.
  - <b>`cancellation`</b>:  Whether in-flight cancellation is supported.
+ - <b>`steering`</b>:  Whether an active invocation can receive corrections.
  - <b>`metadata`</b>:  Additional capability details.
 
 
@@ -199,6 +200,7 @@ The mapping exposes the following typed fields:
 | `streaming` | `bool` |
 | `updates` | `bool` |
 | `cancellation` | `bool` |
+| `steering` | `bool` |
 | `metadata` | `Mapping[str, Any]` |
 
 ### <kbd>method</kbd> `__init__`

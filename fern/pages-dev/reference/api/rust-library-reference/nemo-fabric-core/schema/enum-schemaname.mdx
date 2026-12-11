@@ -13,6 +13,8 @@ Generated from `cargo doc --no-deps -p nemo-fabric-core`.
 pub enum SchemaName {
     SessionRef,
     ExecutionEvidence,
+    SteerRequest,
+    SteerReport,
     CheckRequest,
     CheckReport,
     AdapterCheckRequest,
@@ -59,6 +61,18 @@ Portable durable native session reference.
 <pre className="rust-signature"><code dangerouslySetInnerHTML={{"__html": "ExecutionEvidence"}} /></pre>
 
 Typed selected software report used by SDK and lifecycle transports.
+
+### `SteerRequest`
+
+<pre className="rust-signature"><code dangerouslySetInnerHTML={{"__html": "SteerRequest"}} /></pre>
+
+Request to steer an active invocation.
+
+### `SteerReport`
+
+<pre className="rust-signature"><code dangerouslySetInnerHTML={{"__html": "SteerReport"}} /></pre>
+
+Report for one steer operation.
 
 ### `CheckRequest`
 
@@ -236,7 +250,7 @@ Runtime resource snapshot schema.
 
 #### `ALL`
 
-<pre className="rust-signature"><code dangerouslySetInnerHTML={{"__html": "pub const ALL: [Self; <a href=\"https://doc.rust-lang.org/1.100.1/std/primitive.array.html\">30</a>]"}} /></pre>
+<pre className="rust-signature"><code dangerouslySetInnerHTML={{"__html": "pub const ALL: [Self; <a href=\"https://doc.rust-lang.org/1.100.1/std/primitive.array.html\">32</a>]"}} /></pre>
 
 All public schemas in stable output order.
 

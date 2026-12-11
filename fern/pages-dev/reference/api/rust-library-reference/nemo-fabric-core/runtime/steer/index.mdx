@@ -1,0 +1,25 @@
+---
+title: "Module steer"
+sidebar-title: "steer"
+description: "Control an exact invocation through the adapter's authenticated side channel."
+position: 1
+---
+{/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 */}
+
+Generated from `cargo doc --no-deps -p nemo-fabric-core`.
+
+Control an exact invocation through the adapter's authenticated side channel.
+
+## Structs
+
+- [SteerReport](struct-steerreport.mdx): Evidence for the selected invocation, independent of its original RunResult.
+- [SteerRequest](struct-steerrequest.mdx): Select the original request. NVIDIA NeMo Fabric resolves the invocation before dispatch.
+
+## Enums
+
+- [SteerOutcome](enum-steeroutcome.mdx): Evidence obtained from a steering attempt.
+
+## Functions
+
+- [steer_runtime](fn-steer-runtime.mdx): Steer one selected invocation while preserving its runtime and native session.
