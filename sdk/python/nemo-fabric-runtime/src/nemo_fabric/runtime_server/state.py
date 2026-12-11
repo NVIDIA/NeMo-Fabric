@@ -164,6 +164,27 @@ class RuntimeServer:
                 return envelope(
                     operation, result.to_mapping() if result is not None else None
                 )
+            if operation == "cancel":
+                if self.shutting_down:
+                    raise ProtocolError("host_stopping")
+                owned = self._owned(request)
+                stage = "cancel"
+                if owned.runtime is None or owned.state != "running":
+                    raise ProtocolError("runtime_unavailable", stage)
+                timeout = request.get("timeout_seconds", 3.0)
+                if "deadline_monotonic" in request:
+                    timeout = min(
+                        timeout, request["deadline_monotonic"] - time.monotonic()
+                    )
+                if timeout <= 0:
+                    raise ProtocolError("cancel_failed", stage)
+                changed, effects = None, "unknown"
+                report = await owned.runtime._cancel(
+                    request_id=request["request_id"],
+                    timeout_seconds=timeout,
+                    deadline_monotonic=request.get("deadline_monotonic"),
+                )
+                return envelope(operation, report.to_mapping(), changed=None)
             if operation == "steer":
                 if self.shutting_down:
                     raise ProtocolError("host_stopping")

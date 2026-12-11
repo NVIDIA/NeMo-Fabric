@@ -38,6 +38,7 @@ use crate::session::{SESSION_REF_SCHEMA_VERSION, SessionRef, session_error};
 use crate::system_stats::ResourceObservation;
 use crate::system_stats::{CgroupStats, InvocationSystemStats, StatsSession, SystemReader};
 
+pub mod cancel;
 mod openshell;
 mod response_limits;
 mod results;
@@ -320,6 +321,12 @@ pub struct RunResult {
 }
 
 impl RunResult {
+    /// Append cleanup events while preserving an already bounded SDK diagnostic.
+    #[doc(hidden)]
+    pub fn append_cleanup_events(&mut self, events: Vec<FabricEvent>) {
+        response_limits::append_cleanup_events(self, events);
+    }
+
     /// Enforce the response byte budget after the result has been finalized.
     /// A breach replaces returned payloads with a bounded limit diagnostic.
     pub fn enforce_response_limit(&mut self, limits: crate::config::ResponseLimits) -> Result<()> {
@@ -1223,7 +1230,7 @@ fn finish_run_result(
     stopped: Result<Vec<FabricEvent>>,
 ) -> Result<RunResult> {
     match stopped {
-        Ok(events) => result.events.extend(events),
+        Ok(events) => result.append_cleanup_events(events),
         Err(error) if result.status == RunStatus::Succeeded => {
             result.status = RunStatus::Failed;
             result.error = Some(ErrorInfo {
@@ -6777,6 +6784,34 @@ else:
     }
 
     #[test]
+    fn cleanup_keeps_cancelled_limit_diagnostics_canonical() {
+        let (root, mut plan) = local_host_plan("success");
+        let mut result = run_plan(&plan, RunRequest::text("test")).unwrap();
+        result.status = RunStatus::Cancelled;
+        response_limits::reject(&mut result, "max_response_bytes", 1, 1000, "RunResult");
+        plan.config.runtime.response_limits = Some(crate::ResponseLimits {
+            max_response_bytes: 1,
+            ..Default::default()
+        });
+        let result = finish_run_result(
+            &plan,
+            result,
+            Ok(vec![event_with_metadata(
+                "stop",
+                "stopped",
+                BTreeMap::new(),
+            )]),
+        )
+        .unwrap();
+        assert_eq!(
+            response_limits::terminal_status(&result),
+            RunStatus::Cancelled
+        );
+        assert!(result.events.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn queued_invocation_reads_storage_only_after_publication_changes() {
         let lock = Arc::new(Mutex::new(()));
         let guard = lock.lock().unwrap();
@@ -6872,6 +6907,37 @@ else:
             "reservation work must not force-stop an idle adapter"
         );
         assert!(result.unwrap()[0].metadata["code"].is_null());
+    }
+
+    #[test]
+    fn cancel_requires_the_descriptor_to_opt_in() {
+        let (root, mut plan) = local_host_plan("success");
+        plan.capabilities.cancellation = true;
+        assert!(
+            !plan
+                .adapter_descriptor
+                .as_ref()
+                .unwrap()
+                .descriptor
+                .capabilities
+                .cancellation
+        );
+        let runtime = start_runtime(&plan).unwrap();
+        let report = crate::cancel_runtime(
+            &plan,
+            &runtime,
+            &crate::CancelRequest {
+                request_id: "q".into(),
+                timeout_seconds: 1.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            report.outcome,
+            crate::runtime::cancel::CancelOutcome::Unsupported
+        );
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -9980,6 +10046,34 @@ else:
     }
 
     #[test]
+    fn cancel_rejects_mismatched_runtime_binding_before_routing() {
+        let (root, plan) = local_host_plan("success");
+        let runtime = start_runtime(&plan).unwrap();
+        for provider in ["local", "openshell"] {
+            let mut invalid = runtime.clone();
+            invalid.environment.provider = provider.into();
+            invalid.runtime_binding = "wrong-binding".into();
+            let result = crate::cancel_runtime(
+                &plan,
+                &invalid,
+                &crate::CancelRequest {
+                    request_id: "original".into(),
+                    timeout_seconds: 1.0,
+                },
+            );
+            assert!(matches!(
+                result,
+                Err(FabricError::RuntimeHandleMismatch {
+                    field: "runtime_binding",
+                    ..
+                })
+            ));
+        }
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn steer_rejects_mismatched_runtime_binding_before_routing() {
         let (root, plan) = local_host_plan("success");
         let runtime = start_runtime(&plan).unwrap();
@@ -10033,6 +10127,61 @@ else:
         }
         stop_runtime(&plan, &runtime).unwrap();
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cancel_targets_the_original_completed_request() {
+        for request_id in [
+            "request-ascii".to_owned(),
+            "界".repeat(400),
+            "界".repeat(1024),
+            "界".repeat(1025),
+            "q".repeat(131073),
+        ] {
+            let (root, mut plan) = local_host_plan("success");
+            plan.capabilities.cancellation = true;
+            plan.adapter_descriptor
+                .as_mut()
+                .unwrap()
+                .descriptor
+                .capabilities
+                .cancellation = true;
+            let runtime = start_runtime(&plan).unwrap();
+            let mut request = RunRequest::text("first");
+            request.request_id = request_id;
+            let result = invoke_runtime(&plan, &runtime, request.clone()).unwrap();
+            let report = crate::cancel_runtime(
+                &plan,
+                &runtime,
+                &crate::CancelRequest {
+                    request_id: request.request_id.clone(),
+                    timeout_seconds: 1.0,
+                },
+            )
+            .unwrap();
+            assert_eq!(report.invocation_id, Some(result.invocation_id.clone()));
+            assert_eq!(
+                report.outcome,
+                crate::runtime::cancel::CancelOutcome::AlreadyCompleted
+            );
+            let later = invoke_runtime(&plan, &runtime, RunRequest::text("later")).unwrap();
+            assert_eq!(later.status, RunStatus::Succeeded);
+            assert_ne!(later.invocation_id, result.invocation_id);
+            assert_eq!(
+                invocation_result(
+                    result.artifacts.root.as_ref().unwrap(),
+                    &runtime.agent_name,
+                    &runtime.runtime_id,
+                    &request.request_id
+                )
+                .unwrap()
+                .unwrap()
+                .invocation_id,
+                result.invocation_id
+            );
+            stop_runtime(&plan, &runtime).unwrap();
+            let _ = fs::remove_dir_all(root);
+        }
     }
 
     #[test]

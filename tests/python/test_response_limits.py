@@ -221,3 +221,42 @@ async def test_python_convenience_run_rechecks_final_native_result(stop_failure)
     assert final["error"]["code"] == "response_limit_exceeded"
     assert final["error"]["metadata"]["observed"] > 2048
     module.stop_runtime.assert_called_once()
+
+
+@pytest.mark.parametrize("final_limit", [1, 4096])
+async def test_one_shot_cleanup_preserves_cancelled_limit_result(final_limit):
+    from unittest.mock import MagicMock
+    from nemo_fabric.runtime import _run_native_lifecycle
+
+    native = pytest.importorskip("nemo_fabric._native")
+    module = MagicMock()
+    result = dict(
+        agent_name="test",
+        harness="echo",
+        adapter_kind="python",
+        runtime_id="r",
+        invocation_id="i",
+        request_id="q",
+        status="cancelled",
+        output="done",
+    )
+    rejected = json.loads(native.finalize_run_result(json.dumps(result), 1))
+    module.start_runtime.return_value = "{}"
+    module.invoke_runtime.return_value = json.dumps(rejected)
+    module.stop_runtime.return_value = json.dumps(
+        [dict(event_id="stop-test", timestamp_millis=0, kind="stop", message="stopped")]
+    )
+    module.finalize_run_result.side_effect = native.finalize_run_result
+    final = await _run_native_lifecycle(
+        module,
+        {
+            "config": {
+                "runtime": {"response_limits": {"max_response_bytes": final_limit}}
+            }
+        },
+        {},
+    )
+    assert final["error"]["metadata"]["original_status"] == "cancelled"
+    assert final.get("events", []) == []
+    assert final["status"] == "failed"
+    module.stop_runtime.assert_called_once()

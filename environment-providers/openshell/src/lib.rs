@@ -349,7 +349,10 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
     let health_budget = command
         .check_timeout()
         .map(|seconds| Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX));
-    let control_expiry = if matches!(&command, TaskCommand::Steer { .. }) {
+    let control_expiry = if matches!(
+        &command,
+        TaskCommand::Steer { .. } | TaskCommand::Cancel { .. }
+    ) {
         let expiry = std::time::SystemTime::now()
             .checked_add(health_budget.expect("control budget"))
             .and_then(|expiry| expiry.duration_since(std::time::UNIX_EPOCH).ok())
@@ -401,7 +404,7 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
                 "SDK command payload could not be encoded",
             )
         })?;
-    let request_limit = if operation == "steer" {
+    let request_limit = if matches!(operation, "steer" | "cancel") {
         512 * 1024 + 16 * 1024
     } else {
         512 * 1024
@@ -487,6 +490,7 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
                     | "check"
                     | "status"
                     | "steer"
+                    | "cancel"
                     | "transport"
             )
             || !valid_diagnostic_code(&error.code)
@@ -548,7 +552,7 @@ fn decode_sdk_command_response(
             "task command output was not one SDK response envelope",
         ));
     }
-    if matches!(operation, "status" | "result" | "steer") {
+    if matches!(operation, "status" | "result" | "steer" | "cancel") {
         strict_json::validate(stdout).map_err(|_| {
             ProviderError::contract("invalid_response", "status command returned invalid JSON")
         })?;
@@ -687,6 +691,7 @@ fn decode_sdk_command_response(
                 | "status"
                 | "result"
                 | "steer"
+                | "cancel"
                 | "transport"
         )
         || !matches!(effects, "none" | "applied" | "unknown")
@@ -743,6 +748,7 @@ fn valid_diagnostic_code(code: &str) -> bool {
             | "stop_failed"
             | "invoke_failed"
             | "steer_failed"
+            | "cancel_failed"
             | "control_timeout"
             | "timeout"
             | "host_stopping"
@@ -1717,6 +1723,12 @@ enum TaskCommand {
         runtime_id: String,
         request: Value,
     },
+    Cancel {
+        agent: String,
+        runtime_id: String,
+        request_id: String,
+        timeout_seconds: f64,
+    },
     Steer {
         agent: String,
         runtime_id: String,
@@ -1743,6 +1755,9 @@ impl TaskCommand {
         match self {
             Self::Steer {
                 timeout_seconds, ..
+            }
+            | Self::Cancel {
+                timeout_seconds, ..
             } => Some(*timeout_seconds),
             Self::Check {
                 timeout_seconds, ..
@@ -1755,6 +1770,36 @@ impl TaskCommand {
         let mut arguments = vec!["fabric-agent-ctl".to_string()];
         let mut bundled_start = false;
         let (operation, agent, runtime_id, payload) = match self {
+            Self::Cancel {
+                agent,
+                runtime_id,
+                request_id,
+                timeout_seconds,
+            } => {
+                if [agent.as_str(), runtime_id.as_str(), request_id.as_str()]
+                    .iter()
+                    .any(|v| v.trim().is_empty() || v.contains('\0'))
+                    || !timeout_seconds.is_finite()
+                    || !(0.0 < timeout_seconds && timeout_seconds <= 300.0)
+                {
+                    return Err(ProviderError::contract(
+                        "invalid_runtime_command",
+                        "invalid invocation control",
+                    ));
+                }
+                arguments.extend([
+                    "cancel".into(),
+                    "--timeout-seconds".into(),
+                    timeout_seconds.to_string(),
+                    "--agent".into(),
+                    agent,
+                    "--runtime-id".into(),
+                    runtime_id,
+                ]);
+
+                arguments.extend(["--request".into(), "-".into()]);
+                return Ok(("cancel", arguments, Some(json!({"request_id": request_id}))));
+            }
             Self::Steer {
                 agent,
                 runtime_id,
@@ -2847,6 +2892,16 @@ fn grpc_error_code(code: tonic::Code) -> &'static str {
 mod tests {
     use super::*;
     use miniz_oxide::deflate::compress_to_vec_zlib;
+
+    #[test]
+    fn cancel_timeout_keeps_guest_effect_evidence() {
+        for effects in ["none", "unknown"] {
+            let encoded = serde_json::to_vec(&json!({"operation":"cancel","status":"failed","changed":null,"result":null,"error":{"code":"control_timeout","stage":"cancel","effects":effects,"message":"private"}})).unwrap();
+            let result = decode_sdk_command_response("cancel", 1, &encoded).unwrap();
+            assert_eq!(result["error"]["code"], "control_timeout");
+            assert_eq!(result["error"]["effects"], effects);
+        }
+    }
 
     #[test]
     fn control_timeout_keeps_guest_effect_evidence() {
@@ -4090,6 +4145,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancel_provider_carries_control_expiry_to_guest() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let factory = MockFactory { calls: Arc::clone(&calls), ready_id: "sandbox-id-1", deletion: None,
+            execution: Some((1, serde_json::to_vec(&json!({"operation":"cancel","status":"failed","changed":false,"result":null,"error":{"code":"invalid_request","stage":"request","effects":"none","message":"invalid"}})).unwrap(), Vec::new())) };
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        runtime_command(
+            environment_handle_fixture(),
+            TaskCommand::Cancel {
+                agent: "echo".into(),
+                runtime_id: "runtime-task".into(),
+                request_id: "q".into(),
+                timeout_seconds: 3.0,
+            },
+            3,
+            &factory,
+        )
+        .await
+        .unwrap();
+        let calls = calls.lock().unwrap();
+        let expiry: u128 = calls
+            .iter()
+            .find_map(|call| call.strip_prefix("control_expiry:"))
+            .expect("guest must receive provider expiry")
+            .parse()
+            .unwrap();
+        let finished = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        assert!(expiry >= started + 3000 && expiry <= finished + 3000);
+    }
+
+    #[tokio::test]
+    async fn cancel_timeout_rewrite_preserves_flag_shaped_request_id() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let factory = MockFactory { calls: Arc::clone(&calls), ready_id: "sandbox-id-1", deletion:None,
+            execution:Some((1, serde_json::to_vec(&json!({"operation":"cancel","status":"failed","changed":false,"result":null,"error":{"code":"invalid_request","stage":"request","effects":"none","message":"invalid"}})).unwrap(), Vec::new())) };
+        runtime_command(
+            environment_handle_fixture(),
+            TaskCommand::Cancel {
+                agent: "echo".into(),
+                runtime_id: "runtime-task".into(),
+                request_id: "--timeout-seconds".into(),
+                timeout_seconds: 3.0,
+            },
+            3,
+            &factory,
+        )
+        .await
+        .unwrap();
+        let calls = calls.lock().unwrap();
+        assert!(
+            calls.iter().any(|call| call.contains("--request -:")),
+            "{calls:?}"
+        );
+    }
+
+    #[test]
+    fn cancel_failure_is_an_allowed_diagnostic() {
+        for code in ["cancel_failed", "unrecognized_private"] {
+            let encoded = serde_json::to_vec(&json!({"operation":"cancel","status":"failed","changed":null,"result":null,"error":{"code":code,"stage":"cancel","effects":"unknown","message":"private"}})).unwrap();
+            let result = decode_sdk_command_response("cancel", 1, &encoded);
+            if code == "cancel_failed" {
+                assert_eq!(result.unwrap()["status"], "rejected");
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn runtime_command_forwards_long_and_unlimited_exec_deadlines() {
         for timeout in [Some(900), None] {
             let calls = Arc::new(Mutex::new(Vec::new()));
@@ -4693,6 +4822,34 @@ mod steer_command_tests {
         );
         let report = json!({"outcome":"accepted"});
         let wire = json!({"operation":"steer","status":"succeeded","changed":null,"result":report,"error":null});
+        assert_eq!(
+            decode_sdk_command_response(operation, 0, wire.to_string().as_bytes()).unwrap()["value"],
+            report
+        );
+    }
+}
+
+#[cfg(test)]
+mod cancel_command_tests {
+    use super::*;
+    #[test]
+    fn long_original_id_uses_stdin() {
+        let request_id = "q".repeat(131073);
+        let command: TaskCommand = serde_json::from_value(json!({"operation":"cancel", "agent":"demo", "runtime_id":"r", "request_id":request_id, "timeout_seconds":1.0})).unwrap();
+        let (_, args, payload) = command.arguments().unwrap();
+        assert!(args.iter().all(|value| value.len() < 1024));
+        assert_eq!(payload.unwrap()["request_id"], request_id);
+    }
+
+    #[test]
+    fn forwards_exact_invocation_control() {
+        let command: TaskCommand=serde_json::from_value(json!({"operation":"cancel", "agent":"demo", "runtime_id":"r", "request_id":"q", "timeout_seconds":1.0})).unwrap();
+        let (operation, args, payload) = command.arguments().unwrap();
+        assert_eq!(operation, "cancel");
+        assert!(!args.iter().any(|value| value == "--request-id"));
+        assert_eq!(payload, Some(json!({"request_id": "q"})));
+        let report = json!({"outcome":"cancelled"});
+        let wire = json!({"operation":"cancel","status":"succeeded","changed":null,"result":report,"error":null});
         assert_eq!(
             decode_sdk_command_response(operation, 0, wire.to_string().as_bytes()).unwrap()["value"],
             report

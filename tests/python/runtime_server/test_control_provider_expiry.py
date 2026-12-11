@@ -11,6 +11,11 @@ from nemo_fabric.runtime_server.protocol import ProtocolError
 
 OPERATION = "steer"
 
+@pytest.fixture(autouse=True, params=["steer", "cancel"])
+def control_operation_fixture(request, monkeypatch):
+    monkeypatch.setitem(globals(), "OPERATION", request.param)
+
+
 
 def test_provider_expiry_includes_guest_input_read(monkeypatch):
     clock = [100.0]

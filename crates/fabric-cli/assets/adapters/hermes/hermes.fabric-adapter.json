@@ -419,6 +419,9 @@
       "properties": {
         "provider": {
           "type": "string"
+        },
+        "effects": {
+          "const": "unknown"
         }
       },
       "additionalProperties": false
@@ -519,6 +522,7 @@
       ]
     },
     "session_resume": true,
-    "steering": true
+    "steering": true,
+    "cancellation": true
   }
 }

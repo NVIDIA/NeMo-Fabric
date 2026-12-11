@@ -556,10 +556,21 @@ where
     let is_control = matches!(
         &operation,
         ProviderOperation::RuntimeCommand {
-            command: TaskCommand::Steer { .. },
+            command: TaskCommand::Steer { .. } | TaskCommand::Cancel { .. },
             ..
         }
     );
+    let control_stage = if matches!(
+        &operation,
+        ProviderOperation::RuntimeCommand {
+            command: TaskCommand::Cancel { .. },
+            ..
+        }
+    ) {
+        "cancel"
+    } else {
+        "steer"
+    };
     let response_limit = if is_check {
         operation.response_limit_bytes().min(16 * 1024)
     } else {
@@ -631,7 +642,12 @@ where
         })
         .map_err(FabricError::SerializeJson)?;
         let seconds = remaining()?.as_secs_f64();
-        if is_check || request["command"]["operation"] == "steer" {
+        if is_check
+            || matches!(
+                request["command"]["operation"].as_str(),
+                Some("steer" | "cancel")
+            )
+        {
             request["command"]["timeout_seconds"] = Value::from(seconds);
         }
         request["timeout_seconds"] = Value::from(seconds.ceil().clamp(1.0, 320.0) as u64);
@@ -732,7 +748,7 @@ where
     let result = if is_control && write_attempted && result.is_err() {
         serde_json::from_value(serde_json::json!({
             "status": "rejected", "error": {
-                "code": "control_unconfirmed", "stage": "steer", "effects": "unknown"
+                "code": "control_unconfirmed", "stage": control_stage, "effects": "unknown"
             }
         }))
         .map_err(|_| {
@@ -766,6 +782,9 @@ where
     };
     if let TaskCommand::Check {
         timeout_seconds, ..
+    }
+    | TaskCommand::Cancel {
+        timeout_seconds, ..
     } = task_command
     {
         let budget = *timeout_seconds;
@@ -779,6 +798,9 @@ where
     }
     if let TaskCommand::Steer {
         timeout_seconds, ..
+    }
+    | TaskCommand::Cancel {
+        timeout_seconds, ..
     } = task_command
     {
         return request_check_provider_process(command, operation, *timeout_seconds);
@@ -790,7 +812,9 @@ where
         TaskCommand::Check { .. } | TaskCommand::Status { .. } | TaskCommand::Result { .. } => {
             unreachable!("reads use a separate provider process")
         }
-        TaskCommand::Steer { .. } => unreachable!("controls use a separate provider process"),
+        TaskCommand::Steer { .. } | TaskCommand::Cancel { .. } => {
+            unreachable!("controls use a separate provider process")
+        }
         TaskCommand::Start { .. } => (request_id.clone(), true, false),
         TaskCommand::Invoke { runtime_id, .. } => (runtime_id.clone(), false, false),
         TaskCommand::Stop { runtime_id, .. } => (runtime_id.clone(), false, true),
@@ -1873,6 +1897,169 @@ print(json.dumps({'protocol_version': request['protocol_version'], 'request_id':
     }
 
     #[test]
+    fn cancel_provider_receives_remaining_nested_budget() {
+        let (directory, command) = provider_script(
+            r#"
+import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({'protocol_version': request['protocol_version'], 'request_id': request['request_id'], 'status': 'succeeded', 'output': request['command']['timeout_seconds']}), flush=True)
+"#,
+        );
+        let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"budget", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+        let task = TaskCommand::Cancel {
+            agent: "a".into(),
+            runtime_id: "r".into(),
+            request_id: "q".into(),
+            timeout_seconds: 1.5,
+        };
+        let remaining = request_check_provider_process::<Value>(
+            command,
+            ProviderOperation::RuntimeCommand {
+                environment: &environment,
+                command: &task,
+                timeout_seconds: Some(2),
+                response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                deadline_millis: None,
+            },
+            1.5,
+        )
+        .unwrap()
+        .as_f64()
+        .unwrap();
+        fs::remove_dir_all(directory).unwrap();
+        assert!(
+            0.0 < remaining && remaining < 1.5,
+            "provider received {remaining}"
+        );
+    }
+
+    #[test]
+    fn cancel_rabbit_control_reply_loss_is_uncertain_after_dispatch() {
+        for reply in ["timeout", "closed", "invalid", "mismatch", "failed"] {
+            let body = format!(
+                r#"
+import json, sys, time
+from pathlib import Path
+request = json.loads(sys.stdin.readline())
+Path(__file__).with_name('received').touch()
+mode = {reply:?}
+if mode == 'timeout': time.sleep(30)
+elif mode == 'closed': pass
+elif mode == 'invalid': print('PRIVATE native response', flush=True)
+elif mode == 'mismatch': print(json.dumps({{'protocol_version': request['protocol_version'], 'request_id': 'wrong', 'status': 'succeeded', 'output': {{}}}}), flush=True)
+else: print(json.dumps({{'protocol_version': request['protocol_version'], 'request_id': request['request_id'], 'status': 'failed', 'error': {{'code': 'gateway_timeout', 'message': 'PRIVATE'}}}}), flush=True)
+"#
+            );
+            let (directory, command) = provider_script(&body);
+            let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"reply-loss", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+            let task = TaskCommand::Cancel {
+                agent: "a".into(),
+                runtime_id: "r".into(),
+                request_id: "q".into(),
+                timeout_seconds: 5.0,
+            };
+            let result = request_check_provider_process::<crate::task_command::TaskCommandResponse>(
+                command,
+                ProviderOperation::RuntimeCommand {
+                    environment: &environment,
+                    command: &task,
+                    timeout_seconds: Some(5),
+                    response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                    deadline_millis: None,
+                },
+                5.0,
+            );
+            let dispatched = directory.join("received").exists();
+            fs::remove_dir_all(directory).unwrap();
+            assert!(dispatched, "provider did not read the {reply} request");
+            let crate::task_command::TaskCommandResponse::Rejected { error } =
+                result.expect("lost reply is a report")
+            else {
+                panic!("expected uncertain report")
+            };
+            assert_eq!(error.code, "control_unconfirmed");
+            assert_eq!(error.effects, "unknown");
+            assert!(!format!("{error:?}").contains("PRIVATE"));
+        }
+    }
+
+    #[test]
+    fn cancel_rabbit_control_failure_before_dispatch_stays_an_error() {
+        let (directory, command) = provider_script("import sys\nsys.stdin.readline()");
+        let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"pre-dispatch", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+        let task = TaskCommand::Cancel {
+            agent: "a".into(),
+            runtime_id: "r".into(),
+            request_id: "x".repeat(MAX_PROVIDER_REQUEST_BYTES + 1),
+            timeout_seconds: 1.0,
+        };
+        let result = request_check_provider_process::<crate::task_command::TaskCommandResponse>(
+            command,
+            ProviderOperation::RuntimeCommand {
+                environment: &environment,
+                command: &task,
+                timeout_seconds: Some(1),
+                response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                deadline_millis: None,
+            },
+            1.0,
+        );
+        fs::remove_dir_all(directory).unwrap();
+        assert!(
+            matches!(result, Err(FabricError::EnvironmentProviderOperation {code,..}) if code == "request_too_large")
+        );
+    }
+
+    #[test]
+    fn cancel_provider_inherits_original_control_expiry() {
+        let (directory, command) = provider_script(
+            r#"
+import json, os, sys, time
+request = json.loads(sys.stdin.readline())
+time.sleep(0.05)
+print(json.dumps({'protocol_version':request['protocol_version'],'request_id':request['request_id'],'status':'succeeded','output':os.environ.get('FABRIC_CONTROL_EXPIRES_AT_UNIX_MS')}), flush=True)
+"#,
+        );
+        let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"expiry", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+        let task = TaskCommand::Cancel {
+            agent: "a".into(),
+            runtime_id: "r".into(),
+            request_id: "q".into(),
+            timeout_seconds: 10.0,
+        };
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        let value = request_check_provider_process::<Value>(
+            command,
+            ProviderOperation::RuntimeCommand {
+                environment: &environment,
+                command: &task,
+                timeout_seconds: Some(10),
+                response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                deadline_millis: Some((before + 5_000) as u64),
+            },
+            10.0,
+        )
+        .unwrap();
+        fs::remove_dir_all(directory).unwrap();
+        let expiry: u128 = value
+            .as_str()
+            .expect("provider must inherit host expiry")
+            .parse()
+            .unwrap();
+        assert!(
+            expiry
+                > SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis()
+                && expiry <= before + 5_000
+        );
+    }
+
+    #[test]
     fn steer_provider_receives_remaining_nested_budget() {
         let (directory, command) = provider_script(
             r#"
@@ -1908,6 +2095,59 @@ print(json.dumps({'protocol_version': request['protocol_version'], 'request_id':
             0.0 < remaining && remaining < 1.5,
             "provider received {remaining}"
         );
+    }
+
+    #[test]
+    fn cancel_provider_wait_respects_original_expiry() {
+        for expired in [true, false] {
+            let (directory, command) = provider_script(
+                r#"
+import json, pathlib, sys, time
+request = json.loads(sys.stdin.readline())
+pathlib.Path(__file__).with_name('received').touch()
+time.sleep(2)
+print(json.dumps({'protocol_version':request['protocol_version'], 'request_id':request['request_id'], 'status':'succeeded', 'output':{'status':'succeeded'}}), flush=True)
+"#,
+            );
+            let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"deadline", "provider":"openshell", "control_location":"in_env_control", "ownership":"caller_owned"})).unwrap();
+            let task = TaskCommand::Cancel {
+                agent: "a".into(),
+                runtime_id: "r".into(),
+                request_id: "q".into(),
+                timeout_seconds: 5.0,
+            };
+            let expiry = if expired {
+                1
+            } else {
+                (std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis()
+                    + 500) as u64
+            };
+            let started = Instant::now();
+            let result = request_check_provider_process::<crate::task_command::TaskCommandResponse>(
+                command,
+                ProviderOperation::RuntimeCommand {
+                    environment: &environment,
+                    command: &task,
+                    timeout_seconds: Some(5),
+                    response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                    deadline_millis: Some(expiry),
+                },
+                5.0,
+            );
+            assert!(started.elapsed() < Duration::from_secs(2));
+            if expired {
+                assert!(result.is_err());
+                assert!(!directory.join("received").exists());
+            } else {
+                assert!(
+                    matches!(result.unwrap(), crate::task_command::TaskCommandResponse::Rejected { error } if error.code == "control_unconfirmed")
+                );
+            }
+            fs::remove_dir_all(directory).unwrap();
+        }
     }
 
     #[test]
@@ -2200,6 +2440,44 @@ else:
                 }
             }
         }
+    }
+
+    #[test]
+    fn cancel_provider_reader_enforces_configured_response_limit() {
+        let (directory, command) = provider_script(
+            r#"
+import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({'protocol_version': request['protocol_version'], 'request_id': request['request_id'], 'status':'succeeded', 'output':{'padding':'x' * 512}}), flush=True)
+"#,
+        );
+        let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({
+            "environment_id":"control-limit", "provider":"openshell",
+            "control_location":"in_env_control", "ownership":"caller_owned"
+        }))
+        .unwrap();
+        let task = TaskCommand::Cancel {
+            agent: "agent".into(),
+            runtime_id: "runtime".into(),
+            request_id: "request".into(),
+            timeout_seconds: 3.0,
+        };
+        let result = request_check_provider_process::<Value>(
+            command,
+            ProviderOperation::RuntimeCommand {
+                environment: &environment,
+                command: &task,
+                timeout_seconds: Some(3),
+                response_limit_bytes: 256,
+                deadline_millis: None,
+            },
+            3.0,
+        );
+        fs::remove_dir_all(directory).unwrap();
+        let rejected = result.expect("typed uncertain control outcome");
+        assert_eq!(rejected["status"], "rejected");
+        assert_eq!(rejected["error"]["code"], "control_unconfirmed");
+        assert!(rejected.get("padding").is_none());
     }
 
     #[test]

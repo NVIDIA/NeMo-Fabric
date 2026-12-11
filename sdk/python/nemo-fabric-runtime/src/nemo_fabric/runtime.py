@@ -30,6 +30,7 @@ from nemo_fabric.errors import (
     ResourceObservationUnsupportedError,
     _runtime_error,
 )
+from nemo_fabric.cancel import CancelReport, CancelRequest
 from nemo_fabric.models import RunRequest
 from nemo_fabric.openai_streaming import OpenAIInvokeStream
 from nemo_fabric.steer import SteerReport, SteerRequest
@@ -301,6 +302,18 @@ class Runtime:
                         self._absorb(RunResult.from_mapping(native_result))
                     except Exception:
                         pass
+                if (
+                    native_result is not None
+                    and self._plan.capabilities.cancellation
+                    and (
+                        self._current_stream is None
+                        or self._current_stream._task is not asyncio.current_task()
+                    )
+                    and openai_stream_transport is None
+                ):
+                    # The owner has retained the completed result; cancelling a waiter
+                    # does not release a runtime that supports turn control.
+                    raise
                 stopped = False
 
                 def stop_after_cancel() -> Any:
@@ -918,6 +931,102 @@ class Runtime:
                 code="steer_failed",
             ) from None
 
+    async def cancel(
+        self, *, request_id: str, timeout_seconds: float = 3.0
+    ) -> CancelReport:
+        """Control one invocation while preserving the runtime and session.
+
+        The request ID identifies the original invoke. One deadline covers routing
+        and acknowledgement. A lost reply leaves the control outcome uncertain.
+        """
+        return await self._cancel(
+            request_id=request_id, timeout_seconds=timeout_seconds
+        )
+
+    async def _cancel(
+        self,
+        *,
+        request_id: str,
+        timeout_seconds: float,
+        deadline_monotonic: float | None = None,
+    ) -> CancelReport:
+        started = time.monotonic()
+
+        try:
+            request = CancelRequest(
+                request_id=request_id, timeout_seconds=timeout_seconds
+            )
+        except ValueError:
+            raise FabricConfigError("The cancel request is invalid.") from None
+        native = self._client._require_native_module("cancel")
+        try:
+            deadline = started + request.timeout_seconds
+            if deadline_monotonic is not None:
+                deadline = min(deadline, deadline_monotonic)
+
+            def dispatch() -> str:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return json.dumps(
+                        dict(
+                            agent_name=self._runtime.agent_name,
+                            runtime_id=self.runtime_id,
+                            request_id=request_id,
+                            invocation_id=None,
+                            outcome="unknown",
+                            session_readiness="unknown",
+                            tool_effects="unknown",
+                            reason_code="control_timeout",
+                        )
+                    )
+                bounded = request.model_copy(update={"timeout_seconds": remaining})
+                plan_json = json.dumps(self._plan.to_mapping())
+                runtime_json = json.dumps(self._runtime.to_mapping())
+                request_json = bounded.model_dump_json()
+                # Read wall time first so a pause cannot extend the expiry.
+                deadline_millis = max(
+                    0, int((time.time() + deadline - time.monotonic()) * 1000)
+                )
+                return native.cancel_runtime(
+                    plan_json, runtime_json, request_json, deadline_millis
+                )
+
+            raw = (
+                dispatch()
+                if deadline <= time.monotonic()
+                else await _call_control(
+                    dispatch, deadline=deadline, thread_name_prefix="fabric-cancel"
+                )
+            )
+            if raw is None:
+                return CancelReport(
+                    agent_name=self._runtime.agent_name,
+                    runtime_id=self.runtime_id,
+                    request_id=request_id,
+                    invocation_id=None,
+                    outcome="unknown",
+                    reason_code="control_unconfirmed",
+                    session_readiness="unknown",
+                    tool_effects="unknown",
+                )
+            report = CancelReport.from_mapping(json.loads(raw))
+            if (report.agent_name, report.runtime_id, report.request_id) != (
+                self._runtime.agent_name,
+                self.runtime_id,
+                request_id,
+            ):
+                raise ValueError("mismatched target")
+            return report
+        except FabricError:
+            raise
+        except Exception:
+            raise FabricRuntimeError(
+                "The cancel operation did not return a valid report.",
+                stage="cancel",
+                code="cancel_failed",
+            ) from None
+
+
     async def stop(self) -> None:
         """Stop the runtime, interrupting an active buffered invocation if needed.
 
@@ -1213,10 +1322,23 @@ async def _run_native_lifecycle(
                             "metadata": stop_error.details,
                         }
                 stop_events = []
-            if result is not None and isinstance(stop_events, list) and stop_events:
-                result.setdefault("events", []).extend(stop_events)
-                result_changed = True
             limits = plan.get("config", {}).get("runtime", {}).get("response_limits")
+            if result is not None and isinstance(stop_events, list) and stop_events:
+                if (result.get("error") or {}).get("code") == "response_limit_exceeded":
+                    finalized = json.loads(
+                        native.finalize_run_result(
+                            json.dumps(result),
+                            limits.get("max_response_bytes", 4 * 1024 * 1024)
+                            if limits is not None
+                            else None,
+                            json.dumps(stop_events),
+                        )
+                    )
+                    result.clear()
+                    result.update(finalized)
+                else:
+                    result.setdefault("events", []).extend(stop_events)
+                result_changed = True
             if result is not None and result_changed and limits is not None:
                 finalized = json.loads(
                     native.finalize_run_result(
