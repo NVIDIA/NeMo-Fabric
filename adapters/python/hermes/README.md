@@ -272,3 +272,7 @@ model, skills, MCP, tools, telemetry, and runtime behavior through complete
 typed `FabricConfig` values and ordinary Python composition. The adapter
 descriptor describes adapter capabilities; it is not an agent configuration.
 Add descriptor fields only when NeMo Fabric core or the SDK actually uses them.
+
+## Steer or Cancel an Active Turn
+
+Use [`Runtime.steer()`](../../../docs/sdk/python.mdx#steer-an-active-turn) to send a correction or [`Runtime.cancel()`](../../../docs/sdk/python.mdx#cancel-an-active-turn) to interrupt an active invocation. Pass the original request ID to select the invocation.

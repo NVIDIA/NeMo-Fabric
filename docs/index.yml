@@ -219,6 +219,10 @@ navigation:
       path: ./reference/api/python-library-reference/nemo_fabric.capabilities.md
     - page: Runtime Health
       path: ./reference/api/python-library-reference/nemo_fabric.check.md
+    - page: Cancel an Active Turn
+      path: ./reference/api/python-library-reference/nemo_fabric.cancel.md
+    - page: Steer an Active Turn
+      path: ./reference/api/python-library-reference/nemo_fabric.steer.md
     - page: Runtime
       path: ./reference/api/python-library-reference/nemo_fabric.runtime.md
     - page: Service
