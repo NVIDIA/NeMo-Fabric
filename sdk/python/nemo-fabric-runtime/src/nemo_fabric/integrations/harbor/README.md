@@ -10,13 +10,21 @@ adapters in Harbor tasks. Harbor options select the model, harness, skills, MCP
 servers, tool policy, and telemetry; `FabricAgent` translates them into one
 typed `FabricConfig` for the task run.
 
-Install `nemo-fabric[harbor]` to use this import-path bridge with Harbor 0.28.x. Use `fabric_model_base_url` or `fabric_model_config` to set an inference endpoint. The bridge rejects Harbor's generic `base_url` and `reasoning_effort` options and requests to disable web search with `disable_web_search=true`. The `harbor[fabric]` extra selects Harbor's own NeMo Fabric integration and has separate compatibility requirements.
-
-Harbor's `skills_dir` is a task-side collection containing `<skill_name>/SKILL.md` directories. The task runner expands its immediate entries into individual NeMo Fabric skills in name order and keeps the configured skills mode: when `config.skills.directories` is set, it appends one `SkillDirectory(skill=...)` entry per task skill; otherwise it appends to `config.skills.paths`. Explicit entries are preserved and paths that resolve to an existing skill entry or path aren't added twice. An empty collection adds no skills. Missing collections and entries without a regular `SKILL.md` file fail before harness execution; skill contents are still validated by the selected adapter. Collection paths are resolved inside the task environment, relative to `fabric_config_base_dir` when not absolute, never through the host filesystem. Use matching NeMo Fabric versions on the host and in the task environment for this transport contract.
-
 Refer to the [Harbor example](../../../../../../../examples/harbor/README.md)
 for runnable SWE-Bench commands, configuration variations, reward checks, and
 Relay artifacts.
+
+## Install
+
+Install `nemo-fabric[harbor]` to use this bridge. The extra requires Harbor
+0.28.x (`harbor>=0.28,<0.29`); the bridge does not support other Harbor
+releases. The `harbor[fabric]` extra installs Harbor's own NeMo Fabric
+integration, which is separate from this bridge and has its own compatibility
+requirements.
+
+## Task Skills
+
+Harbor's `skills_dir` is a task-side collection containing `<skill_name>/SKILL.md` directories. The task runner expands its immediate entries into individual NeMo Fabric skills in name order and keeps the configured skills mode: when `config.skills.directories` is set, it appends one `SkillDirectory(skill=...)` entry per task skill; otherwise it appends to `config.skills.paths`. Explicit entries are preserved and paths that resolve to an existing skill entry or path aren't added twice. An empty collection adds no skills. Missing collections and entries without a regular `SKILL.md` file fail before harness execution; skill contents are still validated by the selected adapter. Collection paths are resolved inside the task environment, relative to `fabric_config_base_dir` when not absolute, never through the host filesystem. Use matching NeMo Fabric versions on the host and in the task environment for this transport contract.
 
 ## Complete Model Configuration
 
@@ -115,11 +123,11 @@ task runner writes a `trajectory` verdict into `telemetry-validation.json`.
 After a completed run, the host fetches that verdict and the canonical file,
 checks the hash and Harbor's `Trajectory` model, and raises
 `FabricTrajectoryError` with a `trajectory_*` code when the trajectory is not
-usable. In a single-step trial Harbor then skips the verifier, so the attempt
-is unscored. Harbor's multi-step trials still run each step's verifier after an
-agent error, so there the error and verdict are recorded but scoring is not
-prevented. The
-completed invocation's accounting is kept, invocation failures take
+usable. Harbor 0.28 has no error policy for `FabricTrajectoryError`, so it
+applies its default for unknown errors in both single-step and multi-step
+trials: the verifier still runs, its reward counts, and Harbor retries the
+trial when the job allows retries. The trial records the exception, so filter
+on it to exclude these trials from scores. The completed invocation's accounting is kept, invocation failures take
 precedence, and the verdict is recorded as `metadata.fabric.trajectory_evidence`.
 The recorded SHA-256 covers the task-side `trajectory.json` before Harbor's
 final credential scrub. Harbor may change the archived file's bytes when it
@@ -260,3 +268,13 @@ needed by their tasks.
 Harbor initializes one explicit host report with its application/integration, SDK, compiled core and executing interpreter observations. `FabricConfig.provenance.reports` carries that snapshot in the existing runner payload. The guest collects its own inventory; it never inspects the Harbor host. Receiving an old or malformed guest report preserves the invocation outcome and adds an explicit coverage gap while retaining the caller report.
 
 `fabric_provenance` uses the SDK's `ProvenanceConfig` shape and defaults on. Disable new provenance work in both the host and guest with `--ak 'fabric_provenance={"enabled":false}'`. The switch must be supplied before the Harbor agent initializes. Existing stats, telemetry, results and artifact handling continue to use their current controls. See the [software evidence examples](../../../../../../../examples/provenance/README.md) for reproducible local transport tests and their live-dependency limits.
+
+## Limitations
+
+- The bridge supports Harbor 0.28.x only.
+- Set the inference endpoint with `fabric_model_base_url` or
+  `fabric_model_config`. The bridge rejects Harbor's generic `base_url` and
+  `reasoning_effort` options.
+- The bridge rejects `disable_web_search=true`.
+- A required trajectory records an unusable trajectory but does not prevent
+  scoring on Harbor 0.28. See [Required Trajectory](#required-trajectory).
