@@ -17,7 +17,7 @@ def test_provider_expiry_includes_guest_input_read(monkeypatch):
     os.environ["FABRIC_CONTROL_EXPIRES_AT_UNIX_MS"] = "103000"
     monkeypatch.setattr(time, "time", lambda: clock[0])
 
-    def read_input(_):
+    def read_input(_, *, limit):
         clock[0] = 104.0
         return dict(
             request_id="q", **({"message": "Tuesday"} if OPERATION == "steer" else {})
@@ -113,3 +113,46 @@ def test_clock_read_pause_cannot_extend_provider_expiry(monkeypatch):
     request = cli.parse_command(args)
     assert request["deadline_monotonic"] == 11.5
     assert request["deadline_monotonic"] < time.monotonic()
+
+
+@pytest.mark.parametrize("timeout", ["inf", "nan", "301"])
+def test_provider_expiry_does_not_validate_an_invalid_timeout(monkeypatch, timeout):
+    os.environ["FABRIC_CONTROL_EXPIRES_AT_UNIX_MS"] = "102000"
+    monkeypatch.setattr(time, "time", lambda: 100.0)
+    args = [
+        OPERATION,
+        "--agent",
+        "a",
+        "--runtime-id",
+        "r",
+        "--request-id",
+        "q",
+        "--timeout-seconds",
+        timeout,
+    ]
+    if OPERATION == "steer":
+        args += ["--message", "Tuesday"]
+    with pytest.raises(ProtocolError):
+        cli.parse_command(args)
+
+
+def test_control_rejects_conflicting_flags_before_reading_stdin(monkeypatch):
+    def read_input(*args, **kwargs):
+        pytest.fail("conflicting flags must fail before stdin is read")
+
+    monkeypatch.setattr(cli, "read_input", read_input)
+    args = [
+        OPERATION,
+        "--agent",
+        "a",
+        "--runtime-id",
+        "r",
+        "--request-id",
+        "q",
+        "--request",
+        "-",
+    ]
+    if OPERATION == "steer":
+        args += ["--message", "Tuesday"]
+    with pytest.raises(ProtocolError):
+        cli.parse_command(args)

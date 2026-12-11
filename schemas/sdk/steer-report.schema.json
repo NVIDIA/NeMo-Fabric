@@ -5,7 +5,7 @@
       "oneOf": [
         {
           "const": "accepted",
-          "description": "Hermes accepted the correction; a turn may finish before consuming it.",
+          "description": "Hermes accepted the correction.\nThe turn can finish before consuming the correction.",
           "type": "string"
         },
         {

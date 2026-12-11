@@ -22,6 +22,7 @@ from nemo_fabric.runtime_server.protocol import (
     OPERATIONS,
     READ_SECONDS,
     REQUEST_LIMIT,
+    request_transport_limit,
     SOCKET_PATH,
     ProtocolError,
     response_transport_limit,
@@ -29,12 +30,13 @@ from nemo_fabric.runtime_server.protocol import (
     decode_object,
     encode_request,
     encode_response,
+    validate_request,
     envelope,
 )
 from nemo_fabric.runtime_server.state import RuntimeServer
 
 
-def read_input(path: str) -> Any:
+def read_input(path: str, *, limit: int = REQUEST_LIMIT) -> Any:
     try:
         if path == "-":
             if sys.stdin is None or sys.stdin.isatty():
@@ -42,20 +44,18 @@ def read_input(path: str) -> Any:
             try:
                 descriptor = sys.stdin.fileno()
             except io.UnsupportedOperation:
-                encoded = sys.stdin.buffer.read(REQUEST_LIMIT + 1)
+                encoded = sys.stdin.buffer.read(limit + 1)
             else:
                 encoded = bytearray()
                 deadline = time.monotonic() + READ_SECONDS
-                while len(encoded) <= REQUEST_LIMIT:
+                while len(encoded) <= limit:
                     remaining = deadline - time.monotonic()
                     if (
                         remaining <= 0
                         or not select.select([descriptor], [], [], remaining)[0]
                     ):
                         raise ValueError("stdin deadline expired")
-                    chunk = os.read(
-                        descriptor, min(65536, REQUEST_LIMIT + 1 - len(encoded))
-                    )
+                    chunk = os.read(descriptor, min(65536, limit + 1 - len(encoded)))
                     if not chunk:
                         break
                     encoded.extend(chunk)
@@ -65,8 +65,8 @@ def read_input(path: str) -> Any:
             with os.fdopen(descriptor, "rb") as stream:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     raise ValueError("expected regular input file")
-                encoded = stream.read(REQUEST_LIMIT + 1)
-        if len(encoded) > REQUEST_LIMIT:
+                encoded = stream.read(limit + 1)
+        if len(encoded) > limit:
             raise ValueError("input exceeds limit")
         return decode_json(encoded)
     except (OSError, ValueError, RecursionError) as error:
@@ -164,7 +164,9 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
         if flag in flags:
             request[flag[2:].replace("-", "_")] = flags[flag]
     if operation == "steer" and "--request" in flags:
-        payload = read_input(flags["--request"])
+        payload = read_input(
+            flags["--request"], limit=request_transport_limit(operation)
+        )
         expected = {"message"} if "--request-id" in flags else {"message", "request_id"}
         if not isinstance(payload, dict) or set(payload) != expected:
             raise ProtocolError()
@@ -187,6 +189,7 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
         flag = next(iter(payload_flags))
         request[flag[2:]] = read_input(flags[flag])
     if operation == "steer" and "FABRIC_CONTROL_EXPIRES_AT_UNIX_MS" in os.environ:
+        validate_request(request)
         try:
             expiry = int(os.environ["FABRIC_CONTROL_EXPIRES_AT_UNIX_MS"])
             if not 0 < expiry <= 2**64 - 1:

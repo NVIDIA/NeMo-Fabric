@@ -76,6 +76,9 @@ class _HealthServer:
                 await self.server.wait_closed()
 
 
+_MAX_CONTROL_REQUESTS = 32
+
+
 async def serve_health(
     runtime_id: str,
     directory: str | Path,
@@ -91,6 +94,7 @@ async def serve_health(
     token = secrets.token_hex(32)
     state = _HealthServer(Path(directory) / "health.endpoint.json")
     control_nonces: dict[str, int] = {}
+    active_controls = 0
 
     def proof(direction: str, nonce: str, payload: str) -> str:
         return hmac.new(
@@ -100,6 +104,7 @@ async def serve_health(
     async def handle(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
+        nonlocal active_controls
         task = asyncio.current_task()
         state.tasks.add(task)
         try:
@@ -182,8 +187,15 @@ async def serve_health(
                         if deadline is not None
                         else timeout
                     )
-                    async with asyncio.timeout(control_timeout):
-                        result = await control(decoded)
+                    if active_controls >= _MAX_CONTROL_REQUESTS:
+                        result = {"outcome": "rejected", "reason_code": "control_busy"}
+                    else:
+                        active_controls += 1
+                        try:
+                            async with asyncio.timeout(control_timeout):
+                                result = await control(decoded)
+                        finally:
+                            active_controls -= 1
                     payload = json.dumps(result, separators=(",", ":"), allow_nan=False)
                     writer.write(
                         json.dumps(
@@ -196,9 +208,7 @@ async def serve_health(
                     )
                     await writer.drain()
                     return
-                request = AdapterCheckRequest.from_mapping(
-                    json.loads(payload, object_pairs_hook=_unique)
-                )
+                request = AdapterCheckRequest.from_mapping(decoded)
             except Exception:
                 return
             if request.runtime_id != runtime_id:

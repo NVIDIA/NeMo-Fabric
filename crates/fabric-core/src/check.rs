@@ -1170,6 +1170,24 @@ fn probe_target(
     }
 }
 
+fn refresh_adapter_timeout(
+    payload: &mut serde_json::Value,
+    remaining: Duration,
+) -> std::io::Result<()> {
+    let timeout = payload["timeout_seconds"]
+        .as_f64()
+        .unwrap_or(0.0)
+        .min(remaining.as_secs_f64());
+    if timeout <= 0.0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "adapter deadline",
+        ));
+    }
+    payload["timeout_seconds"] = serde_json::json!(timeout);
+    Ok(())
+}
+
 /// Signed, deadline-bounded exchange with a running adapter, independent of invoke.
 pub(crate) fn adapter_request(
     runtime_id: &str,
@@ -1260,6 +1278,7 @@ pub(crate) fn adapter_request(
             ));
         }
     }
+    refresh_adapter_timeout(&mut payload, remaining())?;
     let payload = serde_json::to_string(&payload)?;
     let proof = hex(&health_mac(&endpoint.token, "request", &nonce, &payload)
         .finalize()
@@ -1348,6 +1367,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn health_payload_uses_budget_after_connection_setup() {
+        let mut payload =
+            serde_json::json!({"runtime_id":"r", "level":"live", "timeout_seconds":1.0});
+        refresh_adapter_timeout(&mut payload, Duration::from_millis(700)).unwrap();
+        assert_eq!(payload["timeout_seconds"], 0.7);
+        assert!(payload.get("deadline_millis").is_none());
+        assert!(refresh_adapter_timeout(&mut payload, Duration::ZERO).is_err());
+    }
+
+    #[test]
     fn health_request_does_not_require_control_wire_deadline() {
         let runtime = runtime();
         let error = adapter_request(
@@ -1363,17 +1392,24 @@ mod tests {
     fn adapter_request_rejects_oversized_frame_before_writing() {
         let runtime = runtime();
         let listener = endpoint(&runtime);
-        let payload = serde_json::json!({"message": "x".repeat(128 * 1024)});
+        let payload = serde_json::json!({"timeout_seconds":1.0, "message": "x".repeat(128 * 1024)});
         let error =
             adapter_request(&runtime.runtime_id, &payload, Duration::from_secs(2)).unwrap_err();
         assert_eq!(error.to_string(), "oversized adapter request");
-        let (mut socket, _) = listener.accept().unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(1)))
-            .unwrap();
-        let mut bytes = Vec::new();
-        socket.read_to_end(&mut bytes).unwrap();
-        assert!(bytes.is_empty());
+        listener.set_nonblocking(true).unwrap();
+        match listener.accept() {
+            Ok((mut socket, _)) => {
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                socket.read_to_end(&mut bytes).unwrap();
+                assert!(bytes.is_empty());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => panic!("accept failed: {error}"),
+        }
         cleanup(&runtime);
     }
 

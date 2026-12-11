@@ -388,9 +388,23 @@ fn check_publication(
         .create_new(true)
         .open(&source)
         .map_err(|_| failure(runtime_id, "result_storage_failed"))?;
-    let result = file
-        .write_all(b"fabric invocation storage probe\n")
-        .and_then(|()| file.sync_all());
+    let request = RunRequest::text("storage probe");
+    let record = Reservation {
+        agent_name: "storage-probe".into(),
+        runtime_id: runtime_id.into(),
+        request_id: request.request_id.clone(),
+        invocation_id: super::new_id("invocation"),
+        fingerprint: format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(&request).map_err(crate::FabricError::SerializeJson)?
+            )
+        ),
+        streaming: Some(false),
+        max_result_bytes: None,
+    };
+    let bytes = serde_json::to_vec(&record).map_err(crate::FabricError::SerializeJson)?;
+    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
     drop(file);
     let result = result.and_then(|()| link(&source, &destination));
     // Remove only our own probe files. A failed link cannot own the destination.
@@ -691,7 +705,10 @@ mod storage_tests {
         let root = std::env::temp_dir().join(super::super::new_id("storage-test"));
         fs::create_dir(&root).unwrap();
         check_publication(&root, "r", |source, destination| {
-            assert!(!fs::read(source)?.is_empty());
+            let record: Reservation = serde_json::from_slice(&fs::read(source)?).unwrap();
+            assert_eq!(record.runtime_id, "r");
+            assert_eq!(record.fingerprint.len(), 64);
+            assert!(record.streaming.is_some());
             fs::rename(source, destination)
         })
         .unwrap();

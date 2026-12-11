@@ -74,8 +74,9 @@ class ContextObservation:
                     "[Context from the interrupted assistant response]\n"
                 ):
                     continue
-                matches = content == message or message in content.split(
-                    "\n\n[Additional user correction]\n"
+                separator = "\n\n[Additional user correction]\n"
+                matches = (separator + message + separator) in (
+                    separator + content + separator
                 )
             if matches:
                 self.applied = True

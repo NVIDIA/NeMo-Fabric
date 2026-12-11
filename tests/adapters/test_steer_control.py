@@ -53,8 +53,8 @@ async def test_steer_targets_active_invocation_and_preserves_result(
     runtime.steer = AsyncMock(side_effect=signal)
     state = lifecycle._HostState(runtime=runtime, runtime_id="r")
     task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
-    await wait_for_turn_start(started, task)
     try:
+        await wait_for_turn_start(started, task)
         bad = await lifecycle._control_invocation(
             state,
             "steer",
@@ -104,6 +104,7 @@ async def test_steer_targets_active_invocation_and_preserves_result(
         "wrong_runtime",
         "extra_field",
         "invalid_deadline",
+        "invalid_timeout",
         "replay",
         "max_unicode",
         "max_escaped",
@@ -138,6 +139,8 @@ async def test_steer_channel_validates_authenticated_requests(tmp_path, case):
         elif case == "extra_field":
             payload["unexpected"] = "private"
         elif case == "invalid_deadline":
+            payload["deadline_millis"] = int(time.time() * 1000) - 1
+        elif case == "invalid_timeout":
             payload["timeout_seconds"] = True
         elif case in ("max_unicode", "max_escaped"):
             char = "😀" if case == "max_unicode" else "\x01"
@@ -213,6 +216,7 @@ async def test_steer_control_reports_only_observed_application(
         lifecycle._handle_invoke(state, runtime, turn_payload)
     )
     await wait_for_turn_start(started, invocation)
+    control = None
     try:
         control = asyncio.create_task(
             lifecycle._control_invocation(
@@ -227,7 +231,7 @@ async def test_steer_control_reports_only_observed_application(
             )
         )
         await asyncio.wait_for(confirming.wait(), 1)
-        report = await control
+        report = await asyncio.wait_for(control, 5)
         assert report == {
             "outcome": "applied" if confirmation == "applied" else "accepted",
             "reason_code": None,
@@ -235,6 +239,9 @@ async def test_steer_control_reports_only_observed_application(
         runtime.steer_applied.assert_awaited_once()
         assert not invocation.done()
     finally:
+        if control is not None:
+            control.cancel()
+            await asyncio.gather(control, return_exceptions=True)
         release.set()
         await invocation
 
@@ -353,21 +360,27 @@ async def test_control_recognizes_last_completed_target_during_next_invoke(
             ),
         )
         assert report["reason_code"] == "target_completed"
+        release.set()
+        await task
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.parametrize("expiry", ["missing", "far_future", "capacity"])
-async def test_control_replay_cache_keeps_live_nonces(tmp_path, expiry):
+async def test_control_replay_cache_keeps_live_nonces(tmp_path, expiry, monkeypatch):
     import hashlib, hmac, json, time
     from nemo_fabric_adapters.common import health
 
+    from types import SimpleNamespace
+
+    now = time.time()
+    monkeypatch.setattr(health, "time", SimpleNamespace(time=lambda: now))
     control = AsyncMock(return_value={"outcome": "accepted", "reason_code": None})
     server = await health.serve_health("r", tmp_path, AsyncMock(), control=control)
     try:
         endpoint = json.loads((tmp_path / "health.endpoint.json").read_text())
-        deadline = int((time.time() + (301 if expiry == "far_future" else 60)) * 1000)
+        deadline = int((now + (301 if expiry == "far_future" else 60)) * 1000)
 
         async def send(index):
             nonce = format(index, "064x")
@@ -413,3 +426,46 @@ async def test_control_replay_cache_keeps_live_nonces(tmp_path, expiry):
             control.assert_not_awaited()
     finally:
         await server.close()
+
+
+async def test_control_callback_timeout_keeps_delivery_uncertain(
+    turn_payload, wait_for_turn_start
+):
+    started, release, entered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    runtime = MagicMock(spec=["invoke", "steer"])
+
+    async def invoke(request, context):
+        started.set()
+        await release.wait()
+        return AgentRunResult(status=AgentRunStatus.SUCCEEDED, output={})
+
+    async def callback(*args):
+        entered.set()
+        await asyncio.Event().wait()
+
+    runtime.invoke = AsyncMock(side_effect=invoke)
+    runtime.steer = AsyncMock(side_effect=callback)
+    state = lifecycle._HostState(runtime=runtime, runtime_id="r")
+    task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
+    try:
+        await wait_for_turn_start(started, task)
+        report = await asyncio.wait_for(
+            lifecycle._control_invocation(
+                state,
+                "steer",
+                dict(
+                    runtime_id="r",
+                    invocation_id="i",
+                    timeout_seconds=0.3,
+                    message="Tuesday",
+                ),
+            ),
+            2,
+        )
+        assert entered.is_set()
+        assert report["outcome"] == "unknown"
+        assert report["reason_code"] == "control_unconfirmed"
+        assert not task.done()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)

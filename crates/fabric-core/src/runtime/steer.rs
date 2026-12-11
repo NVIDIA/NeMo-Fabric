@@ -17,7 +17,7 @@ pub struct SteerRequest {
     #[schemars(
         length(min = 1),
         regex(
-            pattern = r"^[^\u0000]*[^\u0000\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\u0000]*$"
+            pattern = r"^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*[^\u0000\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\u0000]*$"
         )
     )]
     pub request_id: String,
@@ -25,7 +25,7 @@ pub struct SteerRequest {
     #[serde(default = "default_timeout")]
     #[schemars(extend("exclusiveMinimum"=0.0, "maximum"=300.0))]
     pub timeout_seconds: f64,
-    /// Correction delivered to the active turn; never logged by this control path.
+    /// Correction delivered to the active turn.
     #[schemars(
         length(min = 1, max = 2048),
         regex(
@@ -42,7 +42,8 @@ fn default_timeout() -> f64 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SteerOutcome {
-    /// Hermes accepted the correction; a turn may finish before consuming it.
+    /// Hermes accepted the correction.
+    /// The turn can finish before consuming the correction.
     Accepted,
     /// The correction was observed in the active turn context.
     Applied,
@@ -55,7 +56,8 @@ pub enum SteerOutcome {
 }
 
 /// Evidence for the selected invocation, independent of its original RunResult.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[schemars(transform = report_schema)]
 #[serde(deny_unknown_fields)]
 pub struct SteerReport {
     /// Exact owning agent name.
@@ -75,6 +77,73 @@ pub struct SteerReport {
     /// Bounded diagnostic identifier without native error text.
     #[schemars(regex(pattern = r"^[a-z][a-z0-9_]{0,63}$"))]
     pub reason_code: Option<String>,
+}
+
+fn report_schema(schema: &mut schemars::Schema) {
+    let required = schema
+        .get_mut("required")
+        .and_then(Value::as_array_mut)
+        .expect("required report fields");
+    required.push(json!("invocation_id"));
+    required.push(json!("reason_code"));
+    schema.insert("allOf".into(), serde_json::json!([{"if":{"properties":{"outcome":{"enum":["accepted", "applied"]}}},"then":{"properties":{"invocation_id":{"type":"string","minLength":1}}}}]));
+}
+
+impl<'de> Deserialize<'de> for SteerReport {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        use serde::de::Error;
+        let value = Value::deserialize(deserializer)?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| D::Error::custom("invalid steering report"))?;
+        let keys = [
+            "agent_name",
+            "runtime_id",
+            "request_id",
+            "invocation_id",
+            "outcome",
+            "reason_code",
+        ];
+        if object.len() != keys.len() || keys.iter().any(|key| !object.contains_key(*key)) {
+            return Err(D::Error::custom("invalid steering report fields"));
+        }
+        let required = |key| {
+            object[key]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| D::Error::custom("empty steering report identifier"))
+        };
+        let invocation_id = match &object["invocation_id"] {
+            Value::Null => None,
+            Value::String(text) if !text.is_empty() => Some(text.clone()),
+            _ => return Err(D::Error::custom("invalid steering invocation identifier")),
+        };
+        let reason_code = match &object["reason_code"] {
+            Value::Null => None,
+            Value::String(text) if valid_reason_code(text) => Some(text.clone()),
+            _ => return Err(D::Error::custom("invalid steering reason code")),
+        };
+        let outcome: SteerOutcome =
+            serde_json::from_value(object["outcome"].clone()).map_err(D::Error::custom)?;
+        if matches!(outcome, SteerOutcome::Accepted | SteerOutcome::Applied)
+            && invocation_id.is_none()
+        {
+            return Err(D::Error::custom(
+                "steering outcome requires an invocation identifier",
+            ));
+        }
+        Ok(Self {
+            agent_name: required("agent_name")?,
+            runtime_id: required("runtime_id")?,
+            request_id: required("request_id")?,
+            invocation_id,
+            outcome,
+            reason_code,
+        })
+    }
 }
 
 /// Steer one selected invocation while preserving its runtime and native session.
@@ -325,6 +394,40 @@ fn valid_reason_code(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_report_schema_matches_registered_contract() {
+        let direct = serde_json::to_value(schemars::schema_for!(SteerReport)).unwrap();
+        let registered =
+            crate::schema::generate_schema(crate::schema::SchemaName::SteerReport).unwrap();
+        assert_eq!(direct, registered);
+    }
+
+    #[test]
+    fn public_reports_reject_invalid_wire_shapes() {
+        let valid = json!({"agent_name":"a","runtime_id":"r","request_id":"q","invocation_id":null,"outcome":"rejected","reason_code":null});
+        assert!(serde_json::from_value::<SteerReport>(valid.clone()).is_ok());
+        for key in ["invocation_id", "reason_code"] {
+            let mut invalid = valid.clone();
+            invalid.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<SteerReport>(invalid).is_err());
+        }
+        for (key, value) in [
+            ("outcome", json!("accepted")),
+            ("agent_name", json!("")),
+            ("runtime_id", json!("")),
+            ("request_id", json!("")),
+            ("invocation_id", json!("")),
+            ("reason_code", json!("private text")),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[key] = value;
+            assert!(
+                serde_json::from_value::<SteerReport>(invalid).is_err(),
+                "invalid {key}"
+            );
+        }
+    }
 
     #[test]
     fn provider_timeout_returns_a_typed_control_report() {

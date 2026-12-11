@@ -17,7 +17,7 @@ def wait_for_turn_start_fixture():
             )
             if task in done:
                 await task
-            if signal not in done:
+            if signal not in done and not started.is_set():
                 raise TimeoutError("test invocation did not start")
         except BaseException:
             task.cancel()

@@ -4340,6 +4340,7 @@ async def test_steer_context_from_later_invocation_cannot_confirm(
 
 async def test_old_steer_observer_cannot_use_a_completed_new_turn(
     started_hermes_runtime,
+    steer_scan_checkpoint,
 ):
     from dataclasses import replace
 
@@ -4349,21 +4350,28 @@ async def test_old_steer_observer_cannot_use_a_completed_new_turn(
     runtime._agent._session_messages = []
     runtime._agent.redirect = MagicMock(return_value=True)
     assert await runtime.steer(original, "Tuesday")
-    newer = replace(original, invocation_id="new-turn")
-    runtime._control_invocation_id = newer.invocation_id
-    runtime._steer_observations.clear()
-    assert await runtime.steer(newer, "Tuesday")
-    runtime._agent._session_messages.append(
-        {
-            "role": "user",
-            "content": "Tuesday",
-            "message_uid": "new-turn-guidance",
-            "api_content": "[Context from the interrupted assistant response]\nTuesday",
-        }
-    )
-    runtime._control_invocation_id = None
-    assert not await runtime.steer_applied(original, "Tuesday")
-    assert await runtime.steer_applied(newer, "Tuesday")
+    wait_for_scan = steer_scan_checkpoint(runtime._steer_observations["Tuesday"])
+    confirmation = asyncio.create_task(runtime.steer_applied(original, "Tuesday"))
+    try:
+        await wait_for_scan()
+        newer = replace(original, invocation_id="new-turn")
+        runtime._control_invocation_id = newer.invocation_id
+        runtime._steer_observations.clear()
+        assert await runtime.steer(newer, "Tuesday")
+        runtime._agent._session_messages.append(
+            {
+                "role": "user",
+                "content": "Tuesday",
+                "message_uid": "new-turn-guidance",
+                "api_content": "[Context from the interrupted assistant response]\nTuesday",
+            }
+        )
+        runtime._control_invocation_id = None
+        assert not await asyncio.wait_for(confirmation, 2)
+        assert await runtime.steer_applied(newer, "Tuesday")
+    finally:
+        confirmation.cancel()
+        await asyncio.gather(confirmation, return_exceptions=True)
 
 
 async def test_sequential_identical_steers_require_distinct_context_rows(
@@ -4427,23 +4435,57 @@ async def test_multiline_steering_cannot_match_two_other_submissions(
 async def test_steer_expiring_during_context_capture_is_not_dispatched(
     started_hermes_runtime, monkeypatch
 ):
-    import time
+    from types import SimpleNamespace
     from dataclasses import replace
 
     runtime, _ = started_hermes_runtime
+    clock = [10.0]
+    monkeypatch.setattr(
+        adapter,
+        "time",
+        SimpleNamespace(time=lambda: 1000.0, monotonic=lambda: clock[0]),
+    )
     context = replace(
         _runtime_context(runtime_id=runtime._runtime_id),
-        deadline_millis=int(time.time() * 1000) + 40,
+        deadline_millis=1001000,
     )
     runtime._control_invocation_id = context.invocation_id
     runtime._agent._session_messages = []
     runtime._agent.redirect = MagicMock(return_value=True)
     original = adapter.ContextObservation.capture
 
+    captures = []
+
     def capture(messages):
-        time.sleep(0.08)
+        captures.append(True)
+        clock[0] = 12.0
         return original(messages)
 
     monkeypatch.setattr(adapter.ContextObservation, "capture", capture)
     assert not await runtime.steer(context, "Tuesday")
+    assert captures == [True]
     runtime._agent.redirect.assert_not_called()
+
+
+async def test_unused_steering_snapshot_expires_without_confirmation(
+    started_hermes_runtime,
+):
+    import time
+    from dataclasses import replace
+
+    runtime, _ = started_hermes_runtime
+    context = replace(
+        _runtime_context(runtime_id=runtime._runtime_id),
+        deadline_millis=int(time.time() * 1000) + 1000,
+    )
+    runtime._control_invocation_id = context.invocation_id
+    runtime._agent._session_messages = [
+        {"role": "user", "message_uid": str(i), "content": "history"}
+        for i in range(1000)
+    ]
+    runtime._agent.redirect = MagicMock(return_value=True)
+    assert await runtime.steer(context, "Tuesday")
+    observation = runtime._steer_observations["Tuesday"]
+    async with asyncio.timeout(3):
+        while observation.previous_uids is not None:
+            await asyncio.sleep(0.01)

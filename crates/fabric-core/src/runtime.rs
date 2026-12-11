@@ -188,7 +188,7 @@ const DEFAULT_PYTHON: &str = "python3";
 const DEFAULT_PYTHON: &str = "python.exe";
 #[cfg(test)]
 static TEST_STOPPED_AGENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static LOCAL_HOSTS: LazyLock<Mutex<BTreeMap<String, Arc<Mutex<LocalAdapterHost>>>>> =
+static LOCAL_HOSTS: LazyLock<Mutex<BTreeMap<String, Arc<LocalHost>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 // Host record directories by runtime or service ID, for hosts whose records
 // live under a configured artifact root instead of default local storage.
@@ -1032,6 +1032,66 @@ struct RelayRuntimeConfig {
     env: BTreeMap<String, String>,
 }
 
+#[derive(Default)]
+struct LocalHostActivity {
+    exchange_active: bool,
+    exchange_lost_host: bool,
+    stop_requested: bool,
+}
+
+struct LocalHost {
+    adapter: Mutex<LocalAdapterHost>,
+    activity: Mutex<LocalHostActivity>,
+    reservation_generation: AtomicU64,
+}
+
+impl LocalHost {
+    fn new(adapter: LocalAdapterHost) -> Self {
+        Self {
+            adapter: Mutex::new(adapter),
+            activity: Mutex::new(LocalHostActivity::default()),
+            reservation_generation: AtomicU64::new(0),
+        }
+    }
+    fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, LocalAdapterHost>> {
+        self.adapter.lock()
+    }
+    fn try_lock(&self) -> std::sync::TryLockResult<std::sync::MutexGuard<'_, LocalAdapterHost>> {
+        self.adapter.try_lock()
+    }
+    fn begin_exchange(
+        &self,
+        operation: AdapterLifecycleOperation,
+        runtime_id: &str,
+    ) -> Result<LocalHostExchange<'_>> {
+        let mut activity = self
+            .activity
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if activity.stop_requested {
+            return Err(lifecycle_error(
+                operation,
+                runtime_id,
+                "host_stopping",
+                "The runtime is stopping.",
+                "",
+            ));
+        }
+        activity.exchange_active = true;
+        Ok(LocalHostExchange(&self.activity))
+    }
+}
+
+struct LocalHostExchange<'a>(&'a Mutex<LocalHostActivity>);
+impl Drop for LocalHostExchange<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .exchange_active = false;
+    }
+}
+
 struct LocalAdapterHost {
     stop_timeout: Duration,
     cleanup_pending: bool,
@@ -1045,6 +1105,7 @@ struct LocalAdapterHost {
     adapter_execution: Option<crate::ExecutionEvidence>,
     child: Child,
     invocation_unavailable: bool,
+    transport_failed: bool,
     cleanup_discovery_pending: bool,
     pending_stop: Vec<LocalHostProcess>,
     #[cfg(windows)]
@@ -2328,6 +2389,10 @@ impl RuntimeAdapter for LocalHostAdapter {
                     .remove(&runtime.runtime_id),
             )]);
         };
+        host.activity
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .stop_requested = true;
         let deadline = Instant::now() + LOCAL_HOST_STOP_TIMEOUT;
         let mut interrupted = None;
         let mut guard = loop {
@@ -2335,8 +2400,20 @@ impl RuntimeAdapter for LocalHostAdapter {
                 Ok(guard) => break guard,
                 Err(std::sync::TryLockError::Poisoned(error)) => break error.into_inner(),
                 Err(std::sync::TryLockError::WouldBlock) => {
-                    if interrupted.is_none() {
-                        interrupted = Some(interrupt_local_host(runtime)?);
+                    {
+                        // Serialize interruption with exchange admission and completion.
+                        let activity = host
+                            .activity
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        if interrupted.is_none()
+                            && (activity.exchange_active || activity.exchange_lost_host)
+                        {
+                            interrupted = Some(interrupt_local_host(
+                                runtime,
+                                activity.exchange_active && !activity.exchange_lost_host,
+                            )?);
+                        }
                     }
                     if Instant::now() >= deadline {
                         return Err(cleanup_unconfirmed(runtime));
@@ -2351,11 +2428,11 @@ impl RuntimeAdapter for LocalHostAdapter {
             .unwrap_or_else(|error| error.into_inner())
             .insert(runtime.runtime_id.clone(), guard.cleanup_scope.clone());
         if guard.cleanup_discovery_pending {
-            interrupted = Some(interrupt_local_host(runtime)?);
+            interrupted = Some(interrupt_local_host(runtime, false)?);
         }
         #[cfg(unix)]
         if frozen_tree_is_pending(&runtime.runtime_id) {
-            interrupted = Some(interrupt_local_host(runtime)?);
+            interrupted = Some(interrupt_local_host(runtime, false)?);
         }
         if let Some(processes) = interrupted {
             guard.pending_stop.extend(processes);
@@ -2410,11 +2487,7 @@ impl RuntimeAdapter for LocalHostAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&runtime.runtime_id);
-        let host_crashed = !was_interrupted
-            && matches!(
-                &result,
-                Err(FabricError::AdapterLifecycleOperation { code, .. }) if code == "host_crashed"
-            );
+        let host_crashed = !was_interrupted && guard.transport_failed;
         if !host_crashed && !was_interrupted {
             result?;
         }
@@ -2601,7 +2674,7 @@ fn collect_frozen_host_with(
     Ok(tree.processes.clone())
 }
 
-fn interrupt_local_host(runtime: &RuntimeHandle) -> Result<Vec<LocalHostProcess>> {
+fn interrupt_local_host(runtime: &RuntimeHandle, requested: bool) -> Result<Vec<LocalHostProcess>> {
     #[cfg(unix)]
     {
         let process = local_host_processes()
@@ -2613,7 +2686,7 @@ fn interrupt_local_host(runtime: &RuntimeHandle) -> Result<Vec<LocalHostProcess>
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(runtime.runtime_id.clone(), descendants.clone());
-        if !owned_process_has_exited(&process) {
+        if requested && !owned_process_has_exited(&process) {
             INTERRUPTED_RUNTIMES
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -2631,7 +2704,7 @@ fn interrupt_local_host(runtime: &RuntimeHandle) -> Result<Vec<LocalHostProcess>
             .get(&runtime.runtime_id)
             .cloned()
             .ok_or_else(|| cleanup_unconfirmed(runtime))?;
-        if control.has_exited() == Some(false) {
+        if requested && control.has_exited() == Some(false) {
             INTERRUPTED_RUNTIMES
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -2793,7 +2866,7 @@ fn start_local_runtime(
         runtime.runtime_id.clone(),
         LocalHostProcess::new(host.child.id(), started_at),
     );
-    local_hosts().insert(runtime.runtime_id.clone(), Arc::new(Mutex::new(host)));
+    local_hosts().insert(runtime.runtime_id.clone(), Arc::new(LocalHost::new(host)));
     Ok(runtime)
 }
 
@@ -3121,18 +3194,33 @@ fn run_local_host_invocation_with_timeout(
                 "",
             )
         })?;
-    let host_guard = match lock_invocation_or_existing(&host, || {
-        results::existing_request(
-            &root,
-            runtime,
-            &request,
-            matches!(&invocation_kind, LocalHostInvocation::OpenAiStream(_)),
-            max_result_bytes,
-        )
-    })? {
-        std::ops::ControlFlow::Break(result) => return Ok(result),
-        std::ops::ControlFlow::Continue(guard) => guard,
-    };
+    let host_guard =
+        match lock_invocation_or_existing(&host.adapter, &host.reservation_generation, || {
+            results::existing_request(
+                &root,
+                runtime,
+                &request,
+                matches!(&invocation_kind, LocalHostInvocation::OpenAiStream(_)),
+                max_result_bytes,
+            )
+        })? {
+            std::ops::ControlFlow::Break(result) => return Ok(result),
+            std::ops::ControlFlow::Continue(guard) => guard,
+        };
+    if host
+        .activity
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .stop_requested
+    {
+        return Err(lifecycle_error(
+            invocation_kind.operation(),
+            &runtime.runtime_id,
+            "host_stopping",
+            "The runtime is stopping.",
+            "",
+        ));
+    }
     // reserve rechecks the request after acquiring the single-writer lock.
     let mut reservation = match results::reserve(
         &root,
@@ -3145,6 +3233,7 @@ fn run_local_host_invocation_with_timeout(
         results::RequestReservation::Cached(result) => return Ok(*result),
         results::RequestReservation::Pending(pending) => pending,
     };
+    host.reservation_generation.fetch_add(1, Ordering::Release);
     let outcome = execute_local_host_invocation(
         plan,
         runtime,
@@ -3224,10 +3313,12 @@ fn run_local_host_invocation_with_timeout(
 }
 
 // A racing duplicate can discover a newly published reservation while the owner runs.
-fn lock_invocation_or_existing<T, R>(
-    host: &Mutex<T>,
+fn lock_invocation_or_existing<'a, T, R>(
+    host: &'a Mutex<T>,
+    publication: &AtomicU64,
     mut lookup: impl FnMut() -> Result<Option<R>>,
-) -> Result<std::ops::ControlFlow<R, std::sync::MutexGuard<'_, T>>> {
+) -> Result<std::ops::ControlFlow<R, std::sync::MutexGuard<'a, T>>> {
+    let mut observed_generation = None;
     loop {
         match host.try_lock() {
             Ok(guard) => return Ok(std::ops::ControlFlow::Continue(guard)),
@@ -3235,8 +3326,13 @@ fn lock_invocation_or_existing<T, R>(
                 return Ok(std::ops::ControlFlow::Continue(error.into_inner()));
             }
             Err(std::sync::TryLockError::WouldBlock) => {
-                if let Some(result) = lookup()? {
-                    return Ok(std::ops::ControlFlow::Break(result));
+                let generation = publication.load(Ordering::Acquire);
+                if observed_generation != Some(generation) {
+                    // Record before lookup so publication during the read is observed next time.
+                    observed_generation = Some(generation);
+                    if let Some(result) = lookup()? {
+                        return Ok(std::ops::ControlFlow::Break(result));
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -3253,7 +3349,7 @@ fn execute_local_host_invocation(
     invoke_timeout: Option<Duration>,
     invocation: InvocationHandle,
     reservation: &mut results::PendingReservation,
-    host: &Arc<Mutex<LocalAdapterHost>>,
+    host: &Arc<LocalHost>,
     mut host_guard: std::sync::MutexGuard<'_, LocalAdapterHost>,
 ) -> Result<RunResult> {
     let operation = invocation_kind.operation();
@@ -3358,13 +3454,27 @@ fn execute_local_host_invocation(
         if let Some(sampling) = &sampling {
             sampling.start(invocation_started);
         }
+        let mut active_exchange = None;
         let exchange = exchange_lifecycle_message_with_dispatch(
             &mut host_guard,
             &runtime.runtime_id,
             &lifecycle_request,
             invoke_timeout,
-            || reservation.mark_dispatched(),
+            || {
+                active_exchange = Some(host.begin_exchange(operation, &runtime.runtime_id)?);
+                reservation.mark_dispatched();
+                Ok(())
+            },
         );
+        if reservation.dispatched() && host_guard.transport_failed {
+            // Keep lost exchanges visible while result processing owns the host lock.
+            host.activity
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .exchange_lost_host = true;
+            host_guard.invocation_unavailable = true;
+        }
+        drop(active_exchange);
         // Close the memory-only sampling window before reading the clock. No
         // OS collection or sample-file I/O runs under this registration lock.
         if let Some(sampling) = &sampling {
@@ -3692,7 +3802,7 @@ fn execute_local_host_invocation(
 
 fn invalidate_timed_out_local_host(
     runtime_id: &str,
-    expected_host: &Arc<Mutex<LocalAdapterHost>>,
+    expected_host: &Arc<LocalHost>,
     host: &mut LocalAdapterHost,
 ) {
     invalidate_timed_out_local_host_with(runtime_id, expected_host, host, terminate_local_host);
@@ -3700,7 +3810,7 @@ fn invalidate_timed_out_local_host(
 
 fn invalidate_timed_out_local_host_with(
     runtime_id: &str,
-    expected_host: &Arc<Mutex<LocalAdapterHost>>,
+    expected_host: &Arc<LocalHost>,
     host: &mut LocalAdapterHost,
     terminate: impl FnOnce(&mut LocalAdapterHost) -> std::io::Result<()>,
 ) {
@@ -3894,7 +4004,7 @@ static INTERRUPTED_RUNTIMES: LazyLock<Mutex<BTreeSet<String>>> =
 static STOPPING_PROCESSES: LazyLock<Mutex<BTreeMap<String, Vec<LocalHostProcess>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
-fn local_hosts() -> std::sync::MutexGuard<'static, BTreeMap<String, Arc<Mutex<LocalAdapterHost>>>> {
+fn local_hosts() -> std::sync::MutexGuard<'static, BTreeMap<String, Arc<LocalHost>>> {
     LOCAL_HOSTS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -4257,6 +4367,7 @@ fn spawn_local_host(
         adapter_execution: None,
         child,
         invocation_unavailable: false,
+        transport_failed: false,
         cleanup_discovery_pending: false,
         pending_stop: Vec::new(),
         #[cfg(windows)]
@@ -4360,7 +4471,7 @@ fn exchange_lifecycle_message(
     request: &AdapterLifecycleRequest,
     timeout: impl Into<Option<Duration>>,
 ) -> Result<Value> {
-    exchange_lifecycle_message_with_dispatch(host, runtime_id, request, timeout, || {})
+    exchange_lifecycle_message_with_dispatch(host, runtime_id, request, timeout, || Ok(()))
 }
 
 fn exchange_lifecycle_message_with_dispatch(
@@ -4368,7 +4479,7 @@ fn exchange_lifecycle_message_with_dispatch(
     runtime_id: &str,
     request: &AdapterLifecycleRequest,
     timeout: impl Into<Option<Duration>>,
-    before_dispatch: impl FnOnce(),
+    before_dispatch: impl FnOnce() -> Result<()>,
 ) -> Result<Value> {
     let timeout = timeout.into();
     let operation = request.operation();
@@ -4381,6 +4492,7 @@ fn exchange_lifecycle_message_with_dispatch(
             local_host_diagnostics(host),
         )
     })? {
+        host.transport_failed = true;
         return Err(lifecycle_error(
             operation,
             runtime_id,
@@ -4396,7 +4508,7 @@ fn exchange_lifecycle_message_with_dispatch(
     message.push('\n');
     // A write can fail after partial delivery, so retain the reservation from
     // the first possible dispatch rather than treating a write error as safe.
-    before_dispatch();
+    before_dispatch()?;
     if let Err(source) = host
         .stdin
         .write_all(message.as_bytes())
@@ -4408,6 +4520,9 @@ fn exchange_lifecycle_message_with_dispatch(
             (ErrorKind::BrokenPipe, _) | (_, Ok(Some(_))) => "host_crashed",
             _ => "host_io",
         };
+        if code == "host_crashed" {
+            host.transport_failed = true;
+        }
         return Err(lifecycle_error(
             operation,
             runtime_id,
@@ -4452,6 +4567,7 @@ fn exchange_lifecycle_message_with_dispatch(
             });
         }
         Err(RecvTimeoutError::Disconnected) => {
+            host.transport_failed = true;
             return Err(lifecycle_error(
                 operation,
                 runtime_id,
@@ -4465,6 +4581,7 @@ fn exchange_lifecycle_message_with_dispatch(
         }
     }
     .map_err(|message| {
+        host.transport_failed = true;
         lifecycle_error(
             operation,
             runtime_id,
@@ -4636,7 +4753,7 @@ fn retain_failed_start_with(
     #[cfg(windows)]
     windows_host_controls().insert(runtime.runtime_id.clone(), host.control.clone());
     local_host_processes().insert(runtime.runtime_id.clone(), process);
-    local_hosts().insert(runtime.runtime_id.clone(), Arc::new(Mutex::new(host)));
+    local_hosts().insert(runtime.runtime_id.clone(), Arc::new(LocalHost::new(host)));
     FabricError::RuntimeCleanupPending(Box::new(crate::RuntimeCleanupPending::new(
         runtime.clone(),
         None,
@@ -6552,6 +6669,212 @@ else:
     }
 
     #[test]
+    fn adapter_crash_named_rejection_keeps_transport_usable() {
+        let (root, plan) = local_host_plan("invoke_failure");
+        let script = root.join("fake_host.py");
+        fs::write(
+            &script,
+            fs::read_to_string(&script)
+                .unwrap()
+                .replace("fake_invoke", "host_crashed"),
+        )
+        .unwrap();
+        let runtime = start_runtime(&plan).unwrap();
+        let first = invoke_runtime(&plan, &runtime, RunRequest::text("first"));
+        let second = invoke_runtime(&plan, &runtime, RunRequest::text("second"));
+        let host = local_hosts().get(&runtime.runtime_id).unwrap().clone();
+        let alive = host.lock().unwrap().child.try_wait().unwrap().is_none();
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(
+            matches!(first, Err(FabricError::AdapterLifecycleOperation {code,..}) if code == "host_crashed")
+        );
+        assert!(
+            matches!(second, Err(FabricError::AdapterLifecycleOperation {code,..}) if code == "host_crashed")
+        );
+        assert!(alive);
+    }
+
+    #[test]
+    fn adapter_crash_named_stop_rejection_is_preserved() {
+        let (root, plan) = local_host_plan("stop_failure");
+        let script = root.join("fake_host.py");
+        fs::write(
+            &script,
+            fs::read_to_string(&script)
+                .unwrap()
+                .replace("fake_stop", "host_crashed"),
+        )
+        .unwrap();
+        let runtime = start_runtime(&plan).unwrap();
+        let stopped = stop_runtime(&plan, &runtime);
+        fs::remove_dir_all(root).unwrap();
+        assert!(
+            matches!(stopped, Err(FabricError::AdapterLifecycleOperation {code,..}) if code == "host_crashed")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn crashed_exchange_keeps_unlisted_child_cleanup_unconfirmed() {
+        let (root, plan) = local_host_plan("child_after_start");
+        let script = root.join("fake_host.py");
+        let source = fs::read_to_string(&script).unwrap().replace(
+            "if MODE == \"invoke_crash\":",
+            "if MODE in {\"invoke_crash\", \"child_after_start\"}:",
+        );
+        fs::write(&script, source).unwrap();
+        let runtime = start_runtime(&plan).unwrap();
+        let child: u32 = fs::read_to_string(root.join("child.pid"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let outcome = invoke_runtime(&plan, &runtime, RunRequest::text("crash"));
+        let host = local_hosts().get(&runtime.runtime_id).unwrap().clone();
+        let guard = host.lock().unwrap();
+        let recorded = {
+            let activity = host.activity.lock().unwrap();
+            activity.exchange_lost_host && !activity.exchange_active
+        };
+        let stopping_plan = plan.clone();
+        let stopping_runtime = runtime.clone();
+        let stopping = thread::spawn(move || stop_runtime(&stopping_plan, &stopping_runtime));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !{ frozen_process_trees().get(&runtime.runtime_id).cloned() }
+            .is_some_and(|tree| tree.lock().unwrap().lost_parent)
+        {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        drop(guard);
+        let first = stopping.join().unwrap();
+        let retried = stop_runtime(&plan, &runtime);
+        let retained = local_hosts().contains_key(&runtime.runtime_id);
+        let alive = Command::new("kill")
+            .args(["-0", &child.to_string()])
+            .status()
+            .unwrap()
+            .success();
+        // The fixture owns this child; production cannot infer this ownership.
+        let _ = Command::new("kill")
+            .args(["-KILL", &child.to_string()])
+            .status();
+        frozen_process_trees().remove(&runtime.runtime_id);
+        if let Some(host) = local_hosts().get(&runtime.runtime_id) {
+            host.lock().unwrap().cleanup_discovery_pending = false;
+        }
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(outcome.is_err());
+        assert!(recorded);
+        assert!(
+            matches!(first, Err(FabricError::AdapterLifecycleOperation {code,..}) if code == "cleanup_unconfirmed")
+        );
+        assert!(
+            matches!(retried, Err(FabricError::AdapterLifecycleOperation {code,..}) if code == "cleanup_unconfirmed")
+        );
+        assert!(retained && alive);
+    }
+
+    #[test]
+    fn queued_invocation_reads_storage_only_after_publication_changes() {
+        let lock = Arc::new(Mutex::new(()));
+        let guard = lock.lock().unwrap();
+        let worker_lock = lock.clone();
+        let calls = Arc::new(AtomicU64::new(0));
+        let worker_calls = calls.clone();
+        let (observed_tx, observed_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            matches!(
+                lock_invocation_or_existing(&worker_lock, &AtomicU64::new(0), || {
+                    worker_calls.fetch_add(1, Ordering::SeqCst);
+                    observed_tx.send(()).unwrap();
+                    Ok(None::<usize>)
+                }),
+                Ok(std::ops::ControlFlow::Continue(_))
+            )
+        });
+        observed_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        let reads = calls.load(Ordering::SeqCst);
+        drop(guard);
+        assert!(worker.join().unwrap());
+        assert_eq!(reads, 1, "unchanged storage must not be polled");
+    }
+
+    #[test]
+    fn publication_during_lookup_is_not_missed() {
+        let lock = Arc::new(Mutex::new(()));
+        let guard = lock.lock().unwrap();
+        let worker_lock = lock.clone();
+        let generation = Arc::new(AtomicU64::new(0));
+        let worker_generation = generation.clone();
+        let (first_tx, first_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut reads = 0;
+            let result = lock_invocation_or_existing(&worker_lock, &worker_generation, || {
+                reads += 1;
+                if reads == 1 {
+                    first_tx.send(()).unwrap();
+                    release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                    Ok(None)
+                } else {
+                    Ok(Some(42))
+                }
+            });
+            done_tx
+                .send(matches!(result, Ok(std::ops::ControlFlow::Break(42))))
+                .unwrap();
+        });
+        first_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        generation.fetch_add(1, Ordering::Release);
+        release_tx.send(()).unwrap();
+        let returned = done_rx.recv_timeout(Duration::from_secs(2));
+        drop(guard);
+        worker.join().unwrap();
+        assert!(returned.unwrap());
+    }
+
+    #[test]
+    fn stop_waits_for_reservation_work_without_interrupting_the_idle_host() {
+        let (root, plan) = local_host_plan("success");
+        let runtime = start_runtime(&plan).unwrap();
+        let host = local_hosts().get(&runtime.runtime_id).unwrap().clone();
+        let mut guard = host.lock().unwrap();
+        let stop_plan = plan.clone();
+        let stop_runtime_handle = runtime.clone();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let stopping = thread::spawn(move || {
+            entered_tx.send(()).unwrap();
+            stop_runtime(&stop_plan, &stop_runtime_handle)
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !host.activity.lock().unwrap().stop_requested {
+            assert!(
+                Instant::now() < deadline,
+                "stop must enter while reservation work owns the lock"
+            );
+            thread::yield_now();
+        }
+        thread::sleep(Duration::from_millis(100));
+        assert!(
+            matches!(host.begin_exchange(AdapterLifecycleOperation::Invoke, &runtime.runtime_id), Err(FabricError::AdapterLifecycleOperation {code, ..}) if code == "host_stopping")
+        );
+        let alive = guard.child.try_wait().unwrap().is_none();
+        drop(guard);
+        let result = stopping.join().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(
+            alive,
+            "reservation work must not force-stop an idle adapter"
+        );
+        assert!(result.unwrap()[0].metadata["code"].is_null());
+    }
+
+    #[test]
     fn steer_requires_the_descriptor_to_opt_in() {
         let (root, mut plan) = local_host_plan("success");
         plan.capabilities.steering = true;
@@ -6592,7 +6915,7 @@ else:
         let (publish_tx, publish_rx) = mpsc::channel();
         let (result_tx, result_rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let result = lock_invocation_or_existing(&worker_lock, || {
+            let result = lock_invocation_or_existing(&worker_lock, &AtomicU64::new(0), || {
                 checked_tx.send(()).unwrap();
                 publish_rx.recv_timeout(Duration::from_secs(2)).unwrap();
                 Ok(Some(42))
@@ -6704,11 +7027,15 @@ else:
         let (root, plan) = local_host_plan("success");
         let runtime = start_runtime(&plan).unwrap();
         let host = local_hosts().get(&runtime.runtime_id).unwrap().clone();
+        let exchange = host
+            .begin_exchange(AdapterLifecycleOperation::Invoke, &runtime.runtime_id)
+            .unwrap();
         let mut guard = host.lock().unwrap();
         guard.child.kill().unwrap();
         guard.child.wait().unwrap();
         let first = stop_runtime(&plan, &runtime);
         drop(guard);
+        drop(exchange);
         let retried = stop_runtime(&plan, &runtime);
         let retained = local_hosts().contains_key(&runtime.runtime_id);
         // This fixture has no descendants; remove only its injected uncertainty
@@ -6737,7 +7064,12 @@ else:
             } else {
                 let runtime = start_runtime(&plan).unwrap();
                 let host = local_hosts().remove(&runtime.runtime_id).unwrap();
-                let host = Arc::try_unwrap(host).ok().unwrap().into_inner().unwrap();
+                let host = Arc::try_unwrap(host)
+                    .ok()
+                    .unwrap()
+                    .adapter
+                    .into_inner()
+                    .unwrap();
                 (runtime, host)
             };
             let child_pid: u32 = fs::read_to_string(root.join("child.pid"))
@@ -7195,9 +7527,13 @@ else:
         });
         windows_host_controls().insert(runtime.runtime_id.clone(), process_only.clone());
         let host = local_hosts().get(&runtime.runtime_id).unwrap().clone();
+        let exchange = host
+            .begin_exchange(AdapterLifecycleOperation::Invoke, &runtime.runtime_id)
+            .unwrap();
         let guard = host.lock().unwrap();
         let stopped = stop_runtime(&plan, &runtime);
         drop(guard);
+        drop(exchange);
         let retained = windows_host_controls().contains_key(&runtime.runtime_id);
         let still_running = process_only.has_exited();
         windows_host_controls().insert(runtime.runtime_id.clone(), control);
@@ -7291,7 +7627,7 @@ else:
         };
         let host = local_hosts().get(&runtime.runtime_id).unwrap().clone();
         let guard = host.lock().unwrap();
-        let interrupted = interrupt_local_host(&runtime);
+        let interrupted = interrupt_local_host(&runtime, true);
         drop(guard);
         let stopped = stop_runtime(&plan, &runtime);
         interrupted.expect("interrupt without taking the busy host lock");
@@ -8185,28 +8521,33 @@ else:
                 }
             }
         });
-        for index in 0..16 {
-            let mut request = RunRequest::text("hello");
-            request.request_id = format!("{}-{index}", "q".repeat(1024 * 1024));
-            let handle = InvocationHandle {
-                invocation_id: new_id("invocation"),
-                runtime_id: runtime.runtime_id.clone(),
-                request_id: request.request_id.clone(),
-            };
-            let pending =
-                results::reserve(&artifacts, &runtime, &request, &handle, false, None).unwrap();
-            if index == 0 {
-                observed_rx
-                    .recv_timeout(Duration::from_secs(5))
-                    .expect("reader must parse a live reservation");
+        let outcome = std::panic::catch_unwind(|| {
+            for index in 0..16 {
+                let mut request = RunRequest::text("hello");
+                request.request_id = format!("{}-{index}", "q".repeat(1024 * 1024));
+                let handle = InvocationHandle {
+                    invocation_id: new_id("invocation"),
+                    runtime_id: runtime.runtime_id.clone(),
+                    request_id: request.request_id.clone(),
+                };
+                let pending =
+                    results::reserve(&artifacts, &runtime, &request, &handle, false, None).unwrap();
+                if index == 0 {
+                    observed_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("reader must parse a live reservation");
+                }
+                drop(pending);
             }
-            drop(pending);
-        }
+        });
         running.store(false, std::sync::atomic::Ordering::SeqCst);
         let read = reader.join();
         stop_runtime(&plan, &runtime).unwrap();
         fs::remove_dir_all(root).unwrap();
         read.unwrap();
+        if let Err(error) = outcome {
+            std::panic::resume_unwind(error);
+        }
     }
 
     #[test]
@@ -11301,6 +11642,13 @@ else:
     #[test]
     fn local_host_crash_is_terminal_for_runtime() {
         let (root, plan) = local_host_plan("crash_after_start");
+        // Keep the process alive after closing stdin until Fabric interrupts it.
+        let script = root.join("fake_host.py");
+        let source = fs::read_to_string(&script).unwrap().replace(
+            "            time.sleep(1)\n            sys.exit(17)",
+            "            while True: time.sleep(1)",
+        );
+        fs::write(script, source).unwrap();
         let runtime = start_runtime(&plan).expect("start local host");
         let host = local_hosts()
             .get(&runtime.runtime_id)
@@ -11337,10 +11685,12 @@ else:
             first.to_string().contains("failed to send invoke"),
             "{first}"
         );
-        assert!(second.to_string().contains("host_crashed"), "{second}");
+        assert!(second.to_string().contains("host_unavailable"), "{second}");
 
         let stopped = stop_runtime(&plan, &runtime).expect("crashed host cleanup");
         assert_eq!(stopped[0].metadata["host_crashed"], true);
+        assert!(stopped[0].metadata["code"].is_null());
+        assert!(host.lock().unwrap().child.try_wait().unwrap().is_some());
         stop_runtime(&plan, &runtime).expect("cleanup remains idempotent");
 
         let _ = fs::remove_dir_all(root);

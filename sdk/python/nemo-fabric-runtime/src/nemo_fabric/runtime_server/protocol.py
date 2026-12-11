@@ -14,6 +14,14 @@ from nemo_fabric.runtime_server.health import validate_check_response
 
 INTERFACE_VERSION = 2
 REQUEST_LIMIT = 512 * 1024
+# An admitted ID plus 2,048 escaped guidance characters and control framing.
+CONTROL_REQUEST_LIMIT = REQUEST_LIMIT + 16 * 1024
+
+
+def request_transport_limit(operation: str | None) -> int:
+    return CONTROL_REQUEST_LIMIT if operation == "steer" else REQUEST_LIMIT
+
+
 RESPONSE_LIMIT = 4 * 1024 * 1024
 
 
@@ -298,7 +306,7 @@ def encode_request(request: dict[str, Any]) -> bytes:
         encoded = _encode(request)
     except (ValueError, TypeError, RecursionError) as error:
         raise ProtocolError() from error
-    if len(encoded) > REQUEST_LIMIT:
+    if len(encoded) > request_transport_limit(request.get("operation")):
         raise ProtocolError("request_too_large")
     return encoded
 
@@ -387,6 +395,8 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
             ):
                 raise invalid
             return
+        if operation == "steer" and response["result"] is not None:
+            raise invalid
         if operation != "check":
             return
     result = response["result"]
@@ -396,6 +406,8 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
         elif operation == "steer":
             from nemo_fabric.steer import SteerReport
 
+            if response["changed"] is not None:
+                raise invalid
             response["result"] = SteerReport.from_mapping(result).to_mapping()
         elif operation == "status":
             report = RuntimeStatusReport.from_mapping(result)

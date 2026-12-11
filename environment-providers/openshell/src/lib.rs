@@ -401,7 +401,15 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
                 "SDK command payload could not be encoded",
             )
         })?;
-    if stdin.as_ref().is_some_and(|value| value.len() > 512 * 1024) {
+    let request_limit = if operation == "steer" {
+        512 * 1024 + 16 * 1024
+    } else {
+        512 * 1024
+    };
+    if stdin
+        .as_ref()
+        .is_some_and(|value| value.len() > request_limit)
+    {
         return Err(ProviderError::contract(
             "request_too_large",
             "SDK command payload exceeds its limit",
@@ -735,6 +743,7 @@ fn valid_diagnostic_code(code: &str) -> bool {
             | "stop_failed"
             | "invoke_failed"
             | "steer_failed"
+            | "control_timeout"
             | "timeout"
             | "host_stopping"
             | "runtime_unavailable"
@@ -2840,6 +2849,16 @@ mod tests {
     use miniz_oxide::deflate::compress_to_vec_zlib;
 
     #[test]
+    fn control_timeout_keeps_guest_effect_evidence() {
+        for effects in ["none", "unknown"] {
+            let encoded = serde_json::to_vec(&json!({"operation":"steer","status":"failed","changed":null,"result":null,"error":{"code":"control_timeout","stage":"steer","effects":effects,"message":"private"}})).unwrap();
+            let result = decode_sdk_command_response("steer", 1, &encoded).unwrap();
+            assert_eq!(result["error"]["code"], "control_timeout");
+            assert_eq!(result["error"]["effects"], effects);
+        }
+    }
+
+    #[test]
     fn session_selection_reaches_the_guest_without_command_line_values() {
         let selector = json!({"schema_version": "fabric.session_ref/v1alpha1", "adapter_id": "nvidia.fabric.hermes", "session_id": "private-native-id"});
         let config = json!({"metadata": {"name": "researcher"}});
@@ -4024,7 +4043,11 @@ mod tests {
             .expect("guest must receive provider expiry")
             .parse()
             .unwrap();
-        assert!(expiry >= started + 2900 && expiry <= started + 3100);
+        let finished = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        assert!(expiry >= started + 3000 && expiry <= finished + 3000);
     }
 
     #[tokio::test]

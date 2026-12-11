@@ -28,9 +28,10 @@ def test_context_observation_requires_a_new_correction(old_correction, combined)
     messages.append(
         {**old_correction, "content": content, "message_uid": "new-guidance"}
     )
-    assert observation.observe(messages, "Tuesday")
+    selected = "Wednesday" if combined else "Tuesday"
+    assert observation.observe(messages, selected)
     # Confirmation survives compression after the matching message was observed.
-    assert observation.observe([], "Tuesday")
+    assert observation.observe([], selected)
 
 
 @pytest.mark.parametrize("role", ["assistant", "tool", "user"])
@@ -98,3 +99,13 @@ def test_native_compaction_rows_do_not_disable_confirmation(old_correction, meta
         [{"role": "user", "content": "compaction", **metadata}]
     )
     assert observation.observe([old_correction], "Tuesday")
+
+
+def test_literal_batch_separator_matches_complete_correction(old_correction):
+    message = "Use JSON\n\n[Additional user correction]\nKeep the keys"
+    observation = ContextObservation.capture([])
+    row = {
+        **old_correction,
+        "content": message + "\n\n[Additional user correction]\nSort by date",
+    }
+    assert observation.observe([row], message)

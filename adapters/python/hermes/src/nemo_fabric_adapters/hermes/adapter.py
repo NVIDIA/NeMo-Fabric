@@ -1004,6 +1004,8 @@ class HermesRuntime:
         )
         abandoned = threading.Event()
 
+        loop = asyncio.get_running_loop()
+
         def dispatch() -> bool:
             with self._turn_control_lock:
                 if (
@@ -1035,6 +1037,16 @@ class HermesRuntime:
                     if not previous.applied and overlaps:
                         previous.ambiguous = True
                         observation.ambiguous = True
+                # Release context identities even when the lifecycle reply has no
+                # time left to start an application observer.
+                loop.call_soon_threadsafe(
+                    loop.call_later,
+                    max(0.0, deadline - time.monotonic()),
+                    setattr,
+                    observation,
+                    "previous_uids",
+                    None,
+                )
                 self._steer_observations[cleaned] = observation
                 self._steer_observation_invocation_id = context.invocation_id
                 return True

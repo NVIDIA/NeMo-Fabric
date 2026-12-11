@@ -608,7 +608,9 @@ async def _handle_start(
         state.execution = None if report is None else report.to_mapping()
         check = getattr(candidate, "check", None)
         directory = os.environ.get("FABRIC_HOME")
-        if directory is not None and callable(check):
+        if directory is not None and (
+            callable(check) or callable(getattr(candidate, "steer", None))
+        ):
 
             async def observe(level: str) -> dict[str, Any]:
                 generation = state.generation
@@ -619,7 +621,11 @@ async def _handle_start(
                         **health_transport.unobserved_health("endpoint_unavailable"),
                         "outcome": "failed",
                     }
-                result = await check(level)
+                result = (
+                    await check(level)
+                    if callable(check)
+                    else health_transport.unobserved_health("unsupported_level")
+                )
                 if (
                     state.generation != generation
                     or state.stopping
@@ -726,7 +732,8 @@ async def _control_invocation(state, operation, request):
         # Reserve time for the signed reply after observing native context.
         reply_margin = max(0.05, 4 * getattr(loop, "_clock_resolution", 0.0))
         deadline = loop.time() + max(0.0, expires / 1000 - time.time() - reply_margin)
-        accepted = await callback(context, request["message"])
+        async with asyncio.timeout_at(deadline):
+            accepted = await callback(context, request["message"])
         if not accepted:
             return result
         confirm = getattr(state.runtime, "steer_applied", None)

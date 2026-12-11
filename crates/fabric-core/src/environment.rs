@@ -422,7 +422,11 @@ where
     }
     let process = slot.as_mut().expect("provider process initialized");
     if process
-        .write_request(&encoded, Duration::from_secs(10), response_limit)
+        .write_request(
+            &encoded,
+            Some(Instant::now() + Duration::from_secs(10)),
+            response_limit,
+        )
         .is_err()
     {
         process.shutdown();
@@ -556,6 +560,11 @@ where
             ..
         }
     );
+    let response_limit = if is_check {
+        operation.response_limit_bytes().min(16 * 1024)
+    } else {
+        operation.response_limit_bytes()
+    };
     let deadline_millis = match &operation {
         ProviderOperation::RuntimeCommand {
             deadline_millis, ..
@@ -575,7 +584,8 @@ where
             })
             .unwrap_or(Duration::MAX)
     };
-    let budget = budget.min(until_expiry());
+    let sampled_at = Instant::now();
+    let budget = budget_from_expiry(started, budget, sampled_at, until_expiry());
     let remaining = || {
         let remaining = budget.saturating_sub(started.elapsed()).min(until_expiry());
         if remaining.is_zero() {
@@ -590,11 +600,27 @@ where
     };
     remaining()?;
     let request_id = new_id("health-provider-request");
+    let control_expiry = if is_control {
+        let expiry = std::time::SystemTime::now()
+            .checked_add(budget.saturating_sub(started.elapsed()))
+            .and_then(|expiry| expiry.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|expiry| u64::try_from(expiry.as_millis()).ok())
+            .ok_or_else(|| {
+                provider_failure(
+                    "runtime_command",
+                    "invalid_runtime_command",
+                    "invalid control expiry".into(),
+                )
+            })?;
+        Some(deadline_millis.map_or(expiry, |original| original.min(expiry)))
+    } else {
+        None
+    };
     let mut process = ProviderProcess::spawn_with_deadline(
         command,
         "runtime_command",
         Some((started, budget)),
-        deadline_millis,
+        control_expiry,
     )?;
     let mut write_attempted = false;
     let result = (|| {
@@ -618,11 +644,11 @@ where
             );
         }
         encoded.push(b'\n');
-        let write_budget = remaining()?;
+        remaining()?;
         // A failed write can be partial; once attempted, delivery is uncertain.
         write_attempted = true;
         process
-            .write_request(&encoded, write_budget, MAX_PROVIDER_RESPONSE_BYTES)
+            .write_request(&encoded, started.checked_add(budget), response_limit)
             .map_err(|_| {
                 provider_failure(
                     "runtime_command",
@@ -648,15 +674,7 @@ where
             }
         };
         remaining()?;
-        if output.is_empty()
-            || output.len()
-                > if is_check {
-                    16 * 1024
-                } else {
-                    MAX_PROVIDER_RESPONSE_BYTES
-                }
-            || output.last() != Some(&b'\n')
-        {
+        if output.is_empty() || output.len() > response_limit || output.last() != Some(&b'\n') {
             return provider_error(
                 "runtime_command",
                 "provider_protocol_error",
@@ -810,7 +828,11 @@ where
                 ));
             }
             process_guard
-                .write_request(&encoded, Duration::from_secs(10), response_limit)
+                .write_request(
+                    &encoded,
+                    Some(Instant::now() + Duration::from_secs(10)),
+                    response_limit,
+                )
                 .map_err(|_| {
                     provider_failure(
                         operation_name,
@@ -1083,6 +1105,19 @@ fn reap_health_provider(mut child: Child, started: Instant, budget: Duration) {
     }
 }
 
+fn budget_from_expiry(
+    started: Instant,
+    relative: Duration,
+    sampled_at: Instant,
+    until_expiry: Duration,
+) -> Duration {
+    relative.min(
+        sampled_at
+            .saturating_duration_since(started)
+            .saturating_add(until_expiry),
+    )
+}
+
 struct ProviderProcess {
     command: OsString,
     child: Child,
@@ -1108,21 +1143,7 @@ impl ProviderProcess {
     ) -> Result<Self> {
         let mut process = Command::new(&command);
         process.env_remove("FABRIC_CONTROL_EXPIRES_AT_UNIX_MS");
-        if let Some((started, budget)) = deadline {
-            let expiry = std::time::SystemTime::now()
-                .checked_add(budget.saturating_sub(started.elapsed()))
-                .and_then(|expiry| expiry.duration_since(std::time::UNIX_EPOCH).ok())
-                .ok_or_else(|| {
-                    provider_failure(
-                        operation,
-                        "invalid_runtime_command",
-                        "invalid control expiry".into(),
-                    )
-                })?;
-            // Unix time preserves expiry across provider and sandbox startup.
-            let expiry = deadline_millis.map_or(expiry.as_millis(), |original| {
-                expiry.as_millis().min(u128::from(original))
-            });
+        if let Some(expiry) = deadline_millis {
             process.env("FABRIC_CONTROL_EXPIRES_AT_UNIX_MS", expiry.to_string());
         }
         let mut child = process
@@ -1245,7 +1266,7 @@ impl ProviderProcess {
     fn write_request(
         &mut self,
         encoded: &[u8],
-        timeout: Duration,
+        deadline: Option<Instant>,
         response_limit: usize,
     ) -> std::io::Result<()> {
         self.response_limits
@@ -1260,10 +1281,9 @@ impl ProviderProcess {
         {
             return Err(std::io::Error::last_os_error());
         }
-        let deadline = Instant::now() + timeout;
         let mut remaining = encoded;
         while !remaining.is_empty() {
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Err(std::io::ErrorKind::TimedOut.into());
             }
             match self.stdin.write(remaining) {
@@ -1283,7 +1303,7 @@ impl ProviderProcess {
     fn write_request(
         &mut self,
         _encoded: &[u8],
-        _timeout: Duration,
+        _deadline: Option<Instant>,
         _response_limit: usize,
     ) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
@@ -1504,6 +1524,46 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn saturated_remote_health_budget_keeps_control_expiry_out_of_child() {
+        let (directory, command) = provider_script("import json,os,sys
+r=json.loads(sys.stdin.readline())
+print(json.dumps({'protocol_version':r['protocol_version'],'request_id':r['request_id'],'status':'succeeded','output':{'expiry_present':'FABRIC_CONTROL_EXPIRES_AT_UNIX_MS' in os.environ}}),flush=True)");
+        let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({"environment_id":"health-large","provider":"openshell","control_location":"in_env_control","ownership":"caller_owned"})).unwrap();
+        let task = TaskCommand::Check {
+            timeout_seconds: 2e19,
+            agent: None,
+            runtime_id: None,
+            level: None,
+        };
+        let result = request_check_provider_process::<Value>(
+            command,
+            ProviderOperation::RuntimeCommand {
+                environment: &environment,
+                command: &task,
+                timeout_seconds: Some(320),
+                response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
+                deadline_millis: None,
+            },
+            2e19,
+        );
+        fs::remove_dir_all(directory).unwrap();
+        assert_eq!(result.unwrap()["expiry_present"], false);
+    }
+
+    #[test]
+    fn expiry_budget_counts_setup_once() {
+        let started = Instant::now();
+        let budget = budget_from_expiry(
+            started,
+            Duration::from_secs(1),
+            started + Duration::from_millis(200),
+            Duration::from_millis(300),
+        );
+        assert_eq!(budget, Duration::from_millis(500));
+    }
 
     #[test]
     fn prepare_response_timeout_covers_cleanup_after_readiness() {
@@ -1754,7 +1814,14 @@ print(json.dumps({'protocol_version':request['protocol_version'],'request_id':re
             .expect("provider must inherit host expiry")
             .parse()
             .unwrap();
-        assert!(expiry >= before + 4_999 && expiry <= before + 5_000);
+        assert!(
+            expiry
+                > SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis()
+                && expiry <= before + 5_000
+        );
     }
 
     #[test]
@@ -1794,7 +1861,14 @@ print(json.dumps({'protocol_version': request['protocol_version'], 'request_id':
         fs::remove_dir_all(directory).unwrap();
         let result = result.unwrap();
         let received: u64 = result["expiry"].as_str().unwrap().parse().unwrap();
-        assert!(received <= expiry && expiry - received <= 1);
+        assert!(
+            received
+                > SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as u64
+                && received <= expiry
+        );
         assert_eq!(result["private_field"], false);
     }
 
@@ -1891,6 +1965,56 @@ print(json.dumps({'protocol_version':request['protocol_version'], 'request_id':r
     }
 
     #[test]
+    fn expired_provider_write_sends_no_bytes() {
+        for expired in [true, false] {
+            let (directory, command) = provider_script(
+                "import pathlib,sys
+p=pathlib.Path(__file__).parent
+(p/'ready').touch()
+(p/'received').write_bytes(sys.stdin.buffer.read())",
+            );
+            let mut process = ProviderProcess::spawn(command, "prepare").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !directory.join("ready").exists() {
+                assert!(Instant::now() < deadline, "provider must begin reading");
+                thread::yield_now();
+            }
+            let outcome = process.write_request(
+                b"request\n",
+                Some(if expired {
+                    Instant::now() - Duration::from_millis(1)
+                } else {
+                    deadline
+                }),
+                MAX_PROVIDER_RESPONSE_BYTES,
+            );
+            // Replace stdin with a fresh pipe, closing the tested child's original pipe.
+            let mut replacement = Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            drop(std::mem::replace(
+                &mut process.stdin,
+                replacement.stdin.take().unwrap(),
+            ));
+            process.child.wait().unwrap();
+            let received = fs::read(directory.join("received")).unwrap();
+            process.shutdown();
+            replacement.kill().unwrap();
+            replacement.wait().unwrap();
+            fs::remove_dir_all(directory).unwrap();
+            if expired {
+                assert_eq!(outcome.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+                assert!(received.is_empty());
+            } else {
+                outcome.unwrap();
+                assert_eq!(received, b"request\n");
+            }
+        }
+    }
+
+    #[test]
     fn request_write_is_bounded_when_the_provider_does_not_read() {
         let (directory, command) = provider_script("import time\ntime.sleep(30)");
         let mut process = ProviderProcess::spawn(command, "prepare").expect("start provider");
@@ -1898,7 +2022,7 @@ print(json.dumps({'protocol_version':request['protocol_version'], 'request_id':r
         let error = process
             .write_request(
                 &vec![b'x'; 1024 * 1024],
-                Duration::from_millis(30),
+                Some(Instant::now() + Duration::from_millis(30)),
                 MAX_PROVIDER_RESPONSE_BYTES,
             )
             .expect_err("blocked pipe write must expire");
@@ -2076,6 +2200,45 @@ else:
                 }
             }
         }
+    }
+
+    #[test]
+    fn control_provider_reader_enforces_configured_response_limit() {
+        let (directory, command) = provider_script(
+            r#"
+import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({'protocol_version': request['protocol_version'], 'request_id': request['request_id'], 'status':'succeeded', 'output':{'padding':'x' * 512}}), flush=True)
+"#,
+        );
+        let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({
+            "environment_id":"control-limit", "provider":"openshell",
+            "control_location":"in_env_control", "ownership":"caller_owned"
+        }))
+        .unwrap();
+        let task = TaskCommand::Steer {
+            agent: "agent".into(),
+            runtime_id: "runtime".into(),
+            request_id: "request".into(),
+            timeout_seconds: 3.0,
+            message: "Tuesday".into(),
+        };
+        let result = request_check_provider_process::<Value>(
+            command,
+            ProviderOperation::RuntimeCommand {
+                environment: &environment,
+                command: &task,
+                timeout_seconds: Some(3),
+                response_limit_bytes: 256,
+                deadline_millis: None,
+            },
+            3.0,
+        );
+        fs::remove_dir_all(directory).unwrap();
+        let rejected = result.expect("typed uncertain control outcome");
+        assert_eq!(rejected["status"], "rejected");
+        assert_eq!(rejected["error"]["code"], "control_unconfirmed");
+        assert!(rejected.get("padding").is_none());
     }
 
     #[test]

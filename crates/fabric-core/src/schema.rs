@@ -246,16 +246,7 @@ impl SchemaName {
 pub fn generate_schema(schema: SchemaName) -> Result<Value> {
     match schema {
         SchemaName::SteerRequest => to_value(schema_for!(crate::SteerRequest)),
-        SchemaName::SteerReport => {
-            let mut schema = to_value(schema_for!(crate::SteerReport))?;
-            let required = schema["required"]
-                .as_array_mut()
-                .expect("required report fields");
-            required.push(serde_json::json!("invocation_id"));
-            required.push(serde_json::json!("reason_code"));
-            schema["allOf"] = serde_json::json!([{"if":{"properties":{"outcome":{"enum":["accepted", "applied"]}}},"then":{"properties":{"invocation_id":{"type":"string","minLength":1}}}}]);
-            Ok(schema)
-        }
+        SchemaName::SteerReport => to_value(schema_for!(crate::SteerReport)),
         SchemaName::SessionRef => to_value(schema_for!(crate::SessionRef)),
         SchemaName::ExecutionEvidence => {
             to_value(schema_for!(crate::provenance::ExecutionEvidence))

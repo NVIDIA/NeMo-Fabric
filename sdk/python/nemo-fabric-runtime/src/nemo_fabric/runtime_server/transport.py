@@ -23,7 +23,8 @@ from nemo_fabric.runtime_server.protocol import (
     CALL_SECONDS,
     LIFECYCLE_OPERATIONS,
     READ_SECONDS,
-    REQUEST_LIMIT,
+    CONTROL_REQUEST_LIMIT,
+    request_transport_limit,
     RESPONSE_LIMIT,
     SHUTDOWN_SECONDS,
     SOCKET_PATH,
@@ -75,12 +76,17 @@ def _sandbox_lifecycle_id() -> str | None:
     return None
 
 
-async def read_message(reader: asyncio.StreamReader, limit: int) -> dict[str, Any]:
+async def read_message(
+    reader: asyncio.StreamReader, limit: int, *, request: bool = False
+) -> dict[str, Any]:
     try:
         encoded = await reader.readline()
         if len(encoded) > limit or not encoded.endswith(b"\n"):
             raise ValueError("incomplete or oversized message")
-        return decode_object(encoded)
+        decoded = decode_object(encoded)
+        if request and len(encoded) > request_transport_limit(decoded.get("operation")):
+            raise ValueError("oversized request")
+        return decoded
     except (ValueError, RecursionError) as error:
         raise ProtocolError("invalid_response", "transport") from error
 
@@ -101,6 +107,7 @@ async def client(
         )
     sent = False
     writer = None
+    control_timed_out = False
     try:
         encoded = encode_request(request)
         if operation == "invoke":
@@ -244,6 +251,7 @@ async def client(
                 error=ProtocolError("probe_timeout", "check"),
             )
         if operation == "steer" and isinstance(error, TimeoutError):
+            control_timed_out = True
             error = ProtocolError("control_timeout", "steer")
         if not isinstance(error, ProtocolError):
             error = ProtocolError(
@@ -271,7 +279,18 @@ async def client(
     finally:
         if writer is not None:
             writer.close()
-            if operation != "check":
+            if operation == "steer":
+                remaining = max(0.0, deadline - time.monotonic())
+                if control_timed_out or remaining <= 0:
+                    writer.transport.abort()
+                else:
+                    try:
+                        await asyncio.wait_for(
+                            writer.wait_closed(), min(1.0, remaining)
+                        )
+                    except (OSError, TimeoutError):
+                        writer.transport.abort()
+            elif operation != "check":
                 try:
                     await asyncio.wait_for(writer.wait_closed(), 1)
                 except (OSError, TimeoutError):
@@ -328,7 +347,9 @@ async def serve(
                 return
             try:
                 async with asyncio.timeout(READ_SECONDS):
-                    request = await read_message(reader, REQUEST_LIMIT)
+                    request = await read_message(
+                        reader, CONTROL_REQUEST_LIMIT, request=True
+                    )
                 response = await host.handle(request)
                 response_limit = host.response_limit_bytes(request)
             except (ValueError, TimeoutError):
@@ -381,7 +402,7 @@ async def serve(
         previous_umask = os.umask(0o177)
         try:
             server = await asyncio.start_unix_server(
-                handle, path=socket_path, limit=REQUEST_LIMIT
+                handle, path=socket_path, limit=CONTROL_REQUEST_LIMIT
             )
         finally:
             os.umask(previous_umask)
