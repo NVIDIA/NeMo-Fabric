@@ -213,19 +213,22 @@ def _license_name_from_file_heading(text: str) -> str | None:
     return None
 
 
-def _lockfile_registry_packages() -> list[dict[str, Any]]:
-    """Return each locked registry distribution, including different versions."""
+def _normalize_package_name(name: str) -> str:
+    """Normalize names per Python package matching rules so lockfile/install rows can be joined reliably."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _lockfile_registry_packages() -> dict[str, dict[str, Any]]:
+    """Return {normalized_name: package_entry} for all third-party registry packages in uv.lock."""
     import tomllib
 
     with open(ROOT / "uv.lock", "rb") as f:
         lock: dict[str, Any] = tomllib.load(f)
-    return [
-        pkg
+    return {
+        _normalize_package_name(str(pkg["name"])): pkg
         for pkg in cast(list[dict[str, Any]], lock.get("package", []))
-        if pkg.get("name")
-        and pkg.get("version")
-        and cast(dict[str, Any], pkg.get("source", {})).get("registry")
-    ]
+        if pkg.get("name") and pkg.get("version") and cast(dict[str, Any], pkg.get("source", {})).get("registry")
+    }
 
 
 def _render_python_package(
@@ -644,33 +647,23 @@ def _license_path_depth(path: str) -> int:
     return normalized.count("/") if normalized else 0
 
 
-def _choose_declared_license(candidates: list[tuple[int, str, str, str]]) -> list[tuple[str, str]]:
-    """Choose the canonical declared License-File match and the files it names.
+def _choose_declared_license(candidates: list[tuple[int, str, str, str]]) -> tuple[str, str] | None:
+    """Choose one canonical declared License-File match.
 
     Candidates are ``(declared_index, relative_path, display_path, text)``.
     Only ``LICENSE``-style basenames participate so metadata does not pull in
-    vendored subtree notices when a package-level license exists. A dual-licensed
-    package's ``LICENSE`` can defer to sibling files (``LICENSE.APACHE``,
-    ``LICENSE.BSD``); declared siblings that the chosen text names are included.
+    vendored subtree notices when a package-level license exists.
     """
     license_named = [
         candidate for candidate in candidates if "license" in Path(candidate[1].replace("\\", "/")).name.lower()
     ]
     if not license_named:
-        return []
-    chosen = min(
+        return None
+    _, _, display_path, text = min(
         license_named,
         key=lambda candidate: (_license_path_depth(candidate[1]), candidate[0], candidate[1].lower()),
     )
-    chosen_parent = Path(chosen[1].replace("\\", "/")).parent
-    referenced = [
-        candidate
-        for candidate in sorted(license_named, key=lambda candidate: candidate[0])
-        if candidate is not chosen
-        and Path(candidate[1].replace("\\", "/")).parent == chosen_parent
-        and re.search(rf"(?<![\w.]){re.escape(Path(candidate[1]).name)}(?![\w])", chosen[3])
-    ]
-    return [(display_path, text) for _, _, display_path, text in (chosen, *referenced)]
+    return display_path, text
 
 
 def _choose_heuristic_license(candidates: list[tuple[str, str, str]]) -> tuple[str, str] | None:
@@ -705,7 +698,8 @@ def _declared_wheel_license_texts(
                     (declared_index, rel, _pypi_license_path_display(candidate), text),
                 )
                 break
-    return _choose_declared_license(declared_candidates)
+    selected_declared = _choose_declared_license(declared_candidates)
+    return [selected_declared] if selected_declared else []
 
 
 def _heuristic_wheel_license_texts(zf: zipfile.ZipFile, dist_info_dir: str) -> list[tuple[str, str]]:
@@ -727,27 +721,6 @@ def _heuristic_wheel_license_texts(zf: zipfile.ZipFile, dist_info_dir: str) -> l
     return [selected_heuristic] if selected_heuristic else []
 
 
-def _package_wheel_license_texts(zf: zipfile.ZipFile) -> list[tuple[str, str]]:
-    """Return license files a wheel bundles in its top-level packages.
-
-    Some wheels (pywin32 311) ship each component's license beside its package,
-    such as ``win32/license.txt``, with none under ``.dist-info``. Only files at
-    the archive root or one package level deep are read, so vendored subtrees
-    deeper in a package are not attributed.
-    """
-    texts: list[tuple[str, str]] = []
-    for name in sorted(zf.namelist()):
-        parts = name.split("/")
-        if len(parts) > 2 or parts[0].endswith((".dist-info", ".data")):
-            continue
-        if not parts[-1].lower().startswith(("license", "licence", "copying")):
-            continue
-        text = _extract_zip_text(zf, name)
-        if text and _is_useful_license_text(text):
-            texts.append((name, text))
-    return texts
-
-
 def _wheel_metadata_from_bytes(data: bytes, *, package_name: str) -> tuple[str, list[tuple[str, str]]]:
     """Extract a license label and bundled license texts from one wheel artifact."""
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
@@ -762,8 +735,6 @@ def _wheel_metadata_from_bytes(data: bytes, *, package_name: str) -> tuple[str, 
         if not license_texts:
             # Older wheels often omit License-File entries but still bundle a LICENSE-like file.
             license_texts = _heuristic_wheel_license_texts(zf, dist_info_dir)
-        if not license_texts:
-            license_texts = _package_wheel_license_texts(zf)
         return license_name, license_texts
 
 
@@ -779,7 +750,8 @@ def _declared_sdist_license_texts(
             declared_candidates.append(
                 (declared_index, rel, _relative_archive_path_display(candidate), text),
             )
-    return _choose_declared_license(declared_candidates)
+    selected_declared = _choose_declared_license(declared_candidates)
+    return [selected_declared] if selected_declared else []
 
 
 def _heuristic_sdist_license_texts(tf: tarfile.TarFile, root_dir: str) -> list[tuple[str, str]]:
@@ -886,26 +858,34 @@ def _lockfile_only_python_package(pkg: dict[str, Any]) -> RenderedPythonPackage:
     )
 
 
-def _lockfile_python_packages() -> list[RenderedPythonPackage]:
-    """Render third-party Python distributions directly from uv.lock."""
-    return [
-        _lockfile_only_python_package(pkg)
-        for pkg in _lockfile_registry_packages()
-        if pkg["name"] != "nemo-fabric"
-    ]
+def _lockfile_python_packages(
+    lockfile_pkgs: dict[str, dict[str, Any]], *, own_name: str, seen: set[str] | None = None
+) -> list[RenderedPythonPackage]:
+    """Render third-party Python packages directly from uv.lock."""
+    seen = seen or set()
+    packages: list[RenderedPythonPackage] = []
+    for normalized, pkg in lockfile_pkgs.items():
+        if normalized == own_name or normalized in seen:
+            continue
+        packages.append(_lockfile_only_python_package(pkg))
+    return packages
 
 
 def _python_attribution_packages() -> list[RenderedPythonPackage]:
     """Return Python attribution packages directly from uv.lock artifacts."""
-    packages = _lockfile_python_packages()
+    lockfile_pkgs = _lockfile_registry_packages()
+    own_name = "nemo-fabric"
+    packages = _lockfile_python_packages(lockfile_pkgs, own_name=own_name)
     packages.sort(key=lambda r: (str(r["name"]).lower(), str(r["version"])))
     return packages
 
 
 def _python_license_inventory() -> list[LicenseInventoryEntry]:
     """Return minimal Python dependency license rows directly from uv.lock artifacts."""
+    lockfile_pkgs = _lockfile_registry_packages()
+    own_name = "nemo-fabric"
     return [
-        _rendered_python_package_inventory(pkg) for pkg in _lockfile_python_packages()
+        _rendered_python_package_inventory(pkg) for pkg in _lockfile_python_packages(lockfile_pkgs, own_name=own_name)
     ]
 
 
