@@ -189,3 +189,5 @@ def test_generated_hooks_deliver_to_live_gateway(tmp_path, relay_cli, agent):
         if record.get("kind") == "scope" and status(record) == "closed_by_agent_end"
     ]
     assert closed_by_session_end, "SessionEnd did not close the open turn"
+    # Without SessionEnd, gateway shutdown closes the open turn instead.
+    assert not [record for record in records if status(record) == "gateway_shutdown"]
