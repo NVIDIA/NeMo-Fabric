@@ -410,6 +410,95 @@ async def test_runtime_start_fails_for_a_plugin_both_enabled_and_turned_off(
     assert "enabled: false" in error.value.message
 
 
+@pytest.mark.usefixtures("mock_hermes_agent")
+@pytest.mark.parametrize("keep_state", [False, True])
+@pytest.mark.parametrize(
+    ("enabled", "disabled"),
+    [
+        ("security-guidance", "security-guidance"),
+        ("browser/firecrawl", "browser-firecrawl"),
+    ],
+)
+async def test_runtime_treats_retained_disabled_plugin_as_inactive(
+    tmp_path, keep_state, enabled, disabled
+):
+    runtime = adapter.HermesRuntime()
+    payload = _payload(tmp_path, {})
+    if not keep_state:
+        payload["runtime_context"].pop("state_dir")
+    context = RuntimeContext.from_mapping(payload["runtime_context"])
+    home = adapter._hermes_home(context, tmp_path)
+    home.mkdir(parents=True)
+    (home / hermes_plugins.SETTINGS_RECORD).write_text("{}")
+    (home / "config.yaml").write_text(
+        f"plugins: {{enabled: [{enabled}], disabled: [{disabled}]}}\n"
+    )
+    try:
+        await runtime.start(payload)
+        assert runtime._started
+        rows = [
+            row
+            for row in runtime._observed_plugins()
+            if row["name"] in {enabled, disabled}
+        ]
+        assert any(row["name"] == disabled for row in rows)
+        assert not any(row["enabled"] for row in rows)
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize(
+    ("retained_field", "retained_name", "authored_name"),
+    [
+        ("enabled", "security-guidance", "security-guidance"),
+        ("disabled", "security-guidance", "security-guidance"),
+        ("disabled", "browser-firecrawl", "browser/firecrawl"),
+        (None, "security-guidance", "security-guidance"),
+    ],
+)
+def test_removing_fabric_override_restores_only_agent_owned_choices(
+    tmp_path, retained_field, retained_name, authored_name
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / hermes_plugins.SETTINGS_RECORD).write_text("{}")
+    if retained_field is not None:
+        (home / "config.yaml").write_text(
+            f"plugins: {{{retained_field}: [{retained_name}]}}\n"
+        )
+
+    for _ in range(2):
+        _, active = configuration.write_hermes_config(
+            _config({"plugins_enabled": [authored_name]}), home, workspace=str(tmp_path)
+        )
+        assert active["plugins"]["enabled"] == [authored_name]
+        assert not active["plugins"].get("disabled")
+
+    _, restored = configuration.write_hermes_config(
+        _config({}), home, workspace=str(tmp_path)
+    )
+    expected = {retained_field: [retained_name]} if retained_field else {}
+    assert restored.get("plugins", {}) == expected
+
+
+def test_native_uninstall_clears_shadowed_agent_selection(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / hermes_plugins.SETTINGS_RECORD).write_text("{}")
+    native_config = home / "config.yaml"
+    native_config.write_text("plugins: {enabled: [security-guidance]}\n")
+    configuration.write_hermes_config(
+        _config({"plugins_enabled": ["security-guidance"]}),
+        home,
+        workspace=str(tmp_path),
+    )
+    native_config.write_text("plugins: {}\n")
+    _, restored = configuration.write_hermes_config(
+        _config({}), home, workspace=str(tmp_path)
+    )
+    assert "security-guidance" not in restored.get("plugins", {}).get("enabled", [])
+
+
 # --- External plugins -----------------------------------------------------
 
 

@@ -281,7 +281,9 @@ def bootstrap() -> None:
             os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = lazy_installs
 
 
-def inspect_state(home: Path) -> dict[str, Any]:
+def inspect_state(
+    home: Path, *, loaded_selections: dict[str, set[str]] | None = None
+) -> dict[str, Any]:
     """Read native declarations and registry observations; never load or repair."""
     from hermes_cli.plugins import collect_directory_manifests, get_plugin_manager
     from hermes_cli import plugins_loader
@@ -296,16 +298,19 @@ def inspect_state(home: Path) -> dict[str, Any]:
     from hermes_cli.plugins_discovery import resolve_manifest_winners
 
     section = plugins.read_native_section(home)
-    enabled = [
-        name
-        for name in section.get("enabled", [])
-        if name not in section.get("disabled", [])
-    ]
+    winners = resolve_manifest_winners(collect_directory_manifests())
+    enabled = plugins.effective_enabled(section, winners)
+    disabled = set(section.get("disabled", []))
+    selected = disabled.union(enabled)
+    disabled.update(
+        key
+        for key, names in (loaded_selections or {}).items()
+        if names.isdisjoint(selected)
+    )
     manager = get_plugin_manager()
     listed = manager.list_plugins()
-    disabled = section.get("disabled", [])
     observed = plugins.observed_plugins(enabled, listed, disabled=disabled)
-    manifests = list(resolve_manifest_winners(collect_directory_manifests()).values())
+    manifests = list(winners.values())
     restart = any(
         row["loaded"] and not row["enabled"] and row["name"] != plugins.SUPPORT_PLUGIN
         for row in observed
@@ -373,31 +378,33 @@ class PluginMonitor:
         self._verified: tuple[Any, ...] | None = None
         self.latest: dict[str, Any] | None = None
         self._loaded_sources: dict[Path, str] = {}
+        self._loaded_selections: dict[str, set[str]] = {}
 
     def capture_loaded_sources(self) -> None:
         if not self.enabled:
             return
         from hermes_cli.plugins import get_plugin_manager
+        from hermes_cli.plugins_discovery import gate_manifest
 
         manager = get_plugin_manager()
-        selected = plugins.read_native_section(self.home)
-        enabled = set(selected.get("enabled", [])) - {
-            plugins.SUPPORT_PLUGIN,
-            *selected.get("disabled", []),
-        }
+        enabled = set(plugins.effective_enabled(plugins.read_native_section(self.home)))
+        enabled.discard(plugins.SUPPORT_PLUGIN)
         loaded = getattr(manager, "_plugins", {})
         self._loaded_sources = {}
+        self._loaded_selections = {}
         if not enabled or not isinstance(loaded, dict):
             return
         rows = manager.list_plugins()
         for key, plugin in loaded.items():
             manifest = plugin.manifest
-            if (
-                enabled.intersection({key, manifest.name})
-                and manifest.source in {"user", "project"}
-                and manifest.path
-                and any(row["loaded"] for row in plugins.observed_plugins([key], rows))
+            names = plugins._manifest_selection_names(key, manifest)
+            if not (names & enabled) or not any(
+                row["loaded"] for row in plugins.observed_plugins([key], rows)
             ):
+                continue
+            if gate_manifest(manifest, set(), {key}).action == "load":
+                self._loaded_selections[key] = names
+            if manifest.source in {"user", "project"} and manifest.path:
                 root = Path(manifest.path)
                 self._loaded_sources[root] = _source_digest(root)
         self._verified = None
@@ -490,7 +497,7 @@ class PluginMonitor:
         before = self._signature()
         if before == self._verified:
             return self.latest
-        result = inspect_state(self.home)
+        result = inspect_state(self.home, loaded_selections=self._loaded_selections)
         if any(
             _source_digest(root) != digest
             for root, digest in self._loaded_sources.items()

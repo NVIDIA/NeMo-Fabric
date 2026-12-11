@@ -1848,6 +1848,41 @@ def started_hermes_runtime_fixture(
     return runtime, mock_turn
 
 
+async def test_plugin_persistence_diagnostic_preserves_individual_status(
+    started_hermes_runtime, tmp_path, monkeypatch
+):
+    from hermes_cli import plugins as hermes_plugins
+
+    runtime, turn = started_hermes_runtime
+    runtime._hermes_home = tmp_path
+    (tmp_path / "config.yaml").write_text(
+        "plugins: {enabled: [fabric-runtime-support, example-broken]}\n"
+    )
+    manager = MagicMock()
+    manager.list_plugins.return_value = [
+        {"key": "fabric-runtime-support", "enabled": True},
+        {"key": "example-broken", "enabled": True, "error": "raw native diagnostic"},
+    ]
+    monkeypatch.setattr(hermes_plugins, "get_plugin_manager", lambda: manager)
+    runtime._plugin_validation_error = adapter.lifecycle.LifecycleError(
+        "hermes_plugin_persistence_required", "Retained state is required"
+    )
+    turn.return_value = ({"response": "still running", "completed": True}, "")
+    result = await runtime.invoke(
+        AgentRunRequest(input="continue"),
+        _runtime_context(runtime_id=runtime._runtime_id),
+    )
+
+    rows = {row["name"]: row for row in result.output["plugins"]}
+    assert rows["example-broken"]["error"]["code"] == "hermes_plugin_load_failed"
+    assert "error" not in rows["fabric-runtime-support"]
+    assert result.output["plugin_error"] == {
+        "code": "hermes_plugin_persistence_required",
+        "message": "Retained state is required",
+    }
+    assert "raw native diagnostic" not in str(result.output)
+
+
 @pytest.mark.parametrize(
     ("result_update", "expected_failed", "expected_error"),
     [
@@ -4106,6 +4141,39 @@ async def test_retained_runtime_requires_recovery_after_an_uncertain_turn(
     assert not native.recovery_required
 
 
+async def test_busy_invoke_takes_precedence_over_plugin_restart(
+    retained_hermes_runtime, monkeypatch
+):
+    runtime, turn, _ = retained_hermes_runtime
+    auth_started, release_auth = asyncio.Event(), asyncio.Event()
+    turn.return_value = ({"response": "first", "completed": True}, "")
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+
+    async def authenticate():
+        auth_started.set()
+        await release_auth.wait()
+
+    restart = MagicMock(return_value=None)
+    monkeypatch.setattr(runtime, "_authenticate_mcp_servers", authenticate)
+    monkeypatch.setattr(runtime, "_plugin_restart", restart)
+    invoke = asyncio.create_task(
+        runtime.invoke(AgentRunRequest(input="first"), context)
+    )
+    try:
+        await asyncio.wait_for(auth_started.wait(), 1)
+        restart.return_value = runtime._plugin_pause_result(
+            {"fingerprint": "0" * 64}, before_invocation=True
+        )
+        with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+            await runtime.invoke(AgentRunRequest(input="second"), context)
+        assert caught.value.code == "hermes_invocation_in_progress"
+        restart.assert_called_once()
+    finally:
+        release_auth.set()
+        await invoke
+    turn.assert_called_once()
+
+
 async def test_cancelled_turn_requires_recovery_only_after_worker_finishes(
     retained_hermes_runtime,
 ):
@@ -4507,12 +4575,10 @@ async def test_cancelled_preparation_finishes_before_start_cleanup(
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
     runtime = adapter.HermesRuntime()
     original_stop = runtime.stop
-    stopped = False
+    cleanup_order = []
 
     async def stop():
-        nonlocal stopped
-        assert finished.is_set(), "cleanup overlapped plugin preparation"
-        stopped = True
+        cleanup_order.append(finished.is_set())
         await original_stop()
 
     def prepare(*args, **kwargs):
@@ -4543,11 +4609,11 @@ async def test_cancelled_preparation_finishes_before_start_cleanup(
                 await asyncio.sleep(0.01)
         task.cancel()
         await asyncio.sleep(0.05)
-        assert not stopped
+        assert not cleanup_order
     finally:
         release.set()
         if not task.done() and not task.cancelling():
             task.cancel()
         results = await asyncio.gather(task, return_exceptions=True)
     assert isinstance(results[0], asyncio.CancelledError)
-    assert stopped
+    assert cleanup_order == [True], "cleanup overlapped plugin preparation"

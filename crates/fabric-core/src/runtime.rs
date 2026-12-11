@@ -1017,7 +1017,7 @@ trait RuntimeAdapter {
         plan: &RunPlan,
         runtime: &RuntimeHandle,
         request: RunRequest,
-        timeout_seconds: Option<f64>,
+        deadline: Option<Instant>,
     ) -> Result<RunResult>;
     fn invoke_openai_stream(
         &self,
@@ -1115,7 +1115,9 @@ struct LocalAdapterHost {
     pending_stop: Vec<LocalHostProcess>,
     #[cfg(windows)]
     control: Arc<WindowsHostControl>,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
+    #[cfg(not(unix))]
+    pending_stdin_write: Option<thread::JoinHandle<()>>,
     responses: Receiver<std::result::Result<String, String>>,
     command: String,
     runtime_dir: PathBuf,
@@ -1791,19 +1793,41 @@ pub fn invoke_runtime_with_timeout(
     request: RunRequest,
     timeout_seconds: Option<f64>,
 ) -> Result<RunResult> {
+    invoke_runtime_with_timeout_from(plan, runtime, request, timeout_seconds, Instant::now())
+}
+
+#[doc(hidden)]
+pub fn invoke_runtime_with_timeout_from(
+    plan: &RunPlan,
+    runtime: &RuntimeHandle,
+    request: RunRequest,
+    timeout_seconds: Option<f64>,
+    started_at: Instant,
+) -> Result<RunResult> {
+    let deadline = if timeout_seconds.is_some() {
+        Some(
+            bounded_invoke_timeout(plan, timeout_seconds)?
+                .and_then(|budget| started_at.checked_add(budget))
+                .ok_or_else(|| FabricError::InvalidConfig {
+                    field: "timeout_seconds".into(),
+                    reason: "must be a positive, finite, representable timeout".into(),
+                })?,
+        )
+    } else {
+        None
+    };
     validate_adapter_compatibility(plan)?;
     validate_runtime_handle(plan, runtime)?;
     if uses_local_host(plan) {
         if runtime.environment.provider == "openshell" {
-            let mut result =
-                OpenShellRuntimeAdapter.invoke(plan, runtime, request, timeout_seconds)?;
+            let mut result = OpenShellRuntimeAdapter.invoke(plan, runtime, request, deadline)?;
             response_limits::enforce_response(
                 &mut result,
                 plan.config.runtime.response_limits.unwrap_or_default(),
             )?;
             return Ok(result);
         }
-        let mut result = LocalHostAdapter.invoke(plan, runtime, request, timeout_seconds)?;
+        let mut result = LocalHostAdapter.invoke(plan, runtime, request, deadline)?;
         if let Some(limits) = plan.config.runtime.response_limits {
             response_limits::enforce_response(&mut result, limits)?;
         }
@@ -2369,18 +2393,11 @@ impl RuntimeAdapter for LocalHostAdapter {
         plan: &RunPlan,
         runtime: &RuntimeHandle,
         request: RunRequest,
-        timeout_seconds: Option<f64>,
+        deadline: Option<Instant>,
     ) -> Result<RunResult> {
-        if timeout_seconds.is_none() {
+        let Some(deadline) = deadline else {
             return run_local_host_adapter(plan, runtime, request);
-        }
-        let budget = bounded_invoke_timeout(plan, timeout_seconds)?;
-        let deadline = budget
-            .and_then(|budget| Instant::now().checked_add(budget))
-            .ok_or_else(|| FabricError::InvalidConfig {
-                field: "timeout_seconds".into(),
-                reason: "must be a positive, finite, representable timeout".into(),
-            })?;
+        };
         run_local_host_invocation_with_timeout(
             plan,
             runtime,
@@ -4486,7 +4503,9 @@ fn spawn_local_host(
         pending_stop: Vec::new(),
         #[cfg(windows)]
         control,
-        stdin,
+        stdin: Some(stdin),
+        #[cfg(not(unix))]
+        pending_stdin_write: None,
         responses,
         command: command_display,
         runtime_dir,
@@ -4594,6 +4613,76 @@ fn exchange_lifecycle_message(
     )
 }
 
+fn write_lifecycle_message(
+    host: &mut LocalAdapterHost,
+    message: String,
+    timing: LocalInvokeTiming,
+) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let stdin = host.stdin.as_mut().ok_or(ErrorKind::BrokenPipe)?;
+        let deadline = match timing {
+            LocalInvokeTiming::Deadline(deadline) => Some(deadline),
+            LocalInvokeTiming::AfterLock(_) => None,
+        };
+        crate::environment::write_pipe_with_deadline(stdin, message.as_bytes(), deadline)
+    }
+    #[cfg(not(unix))]
+    {
+        if let LocalInvokeTiming::Deadline(deadline) = timing {
+            write_lifecycle_message_with_worker(host, message, deadline)
+        } else {
+            let stdin = host.stdin.as_mut().ok_or(ErrorKind::BrokenPipe)?;
+            stdin
+                .write_all(message.as_bytes())
+                .and_then(|()| stdin.flush())
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn write_lifecycle_message_with_worker(
+    host: &mut LocalAdapterHost,
+    message: String,
+    deadline: Instant,
+) -> std::io::Result<()> {
+    // Own the pipe in the writer so the caller can still time out if the
+    // adapter stops reading. A timed-out writer stays with the host for cleanup.
+    let mut stdin = host.stdin.take().ok_or(ErrorKind::BrokenPipe)?;
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let writer = thread::Builder::new()
+        .name("fabric-lifecycle-writer".to_string())
+        .spawn(move || {
+            let result = if Instant::now() < deadline {
+                stdin
+                    .write_all(message.as_bytes())
+                    .and_then(|()| stdin.flush())
+            } else {
+                Err(ErrorKind::TimedOut.into())
+            };
+            let _ = sender.send((stdin, result));
+        })
+        .inspect_err(|_| host.transport_failed = true)?;
+    match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok((stdin, result)) => {
+            host.stdin = Some(stdin);
+            result
+        }
+        Err(RecvTimeoutError::Timeout) => {
+            host.transport_failed = true;
+            host.pending_stdin_write = Some(writer);
+            // Stop the owned reader now so it cannot drain a delayed request
+            // during the usual grace period. Confirm teardown before releasing it.
+            #[cfg(windows)]
+            if host.control.interrupt().is_err() {
+                let _ = host.child.kill();
+            }
+            Err(ErrorKind::TimedOut.into())
+        }
+        Err(RecvTimeoutError::Disconnected) => Err(ErrorKind::BrokenPipe.into()),
+    }
+}
+
 fn exchange_lifecycle_message_with_dispatch(
     host: &mut LocalAdapterHost,
     runtime_id: &str,
@@ -4629,44 +4718,46 @@ fn exchange_lifecycle_message_with_dispatch(
     // A write can fail after partial delivery, so retain the reservation from
     // the first possible dispatch rather than treating a write error as safe.
     before_dispatch()?;
-    if let Err(source) = host
-        .stdin
-        .write_all(message.as_bytes())
-        .and_then(|()| host.stdin.flush())
-    {
-        let code = match (source.kind(), host.child.try_wait()) {
-            // A closed lifecycle pipe is terminal even when the child exit
-            // status is not observable yet.
-            (ErrorKind::BrokenPipe, _) | (_, Ok(Some(_))) => "host_crashed",
-            _ => "host_io",
-        };
-        if code == "host_crashed" {
-            host.transport_failed = true;
+    let received = match write_lifecycle_message(host, message, timing) {
+        Ok(()) => {
+            let receive_timeout = match timing {
+                LocalInvokeTiming::Deadline(deadline) => {
+                    Some(deadline.saturating_duration_since(Instant::now()))
+                }
+                LocalInvokeTiming::AfterLock(_) => timeout,
+            };
+            match receive_timeout {
+                Some(timeout) => host.responses.recv_timeout(timeout),
+                None => host
+                    .responses
+                    .recv()
+                    .map_err(|_| RecvTimeoutError::Disconnected),
+            }
         }
-        return Err(lifecycle_error(
-            operation,
-            runtime_id,
-            code,
-            format!(
-                "failed to send {} to persistent local adapter host: {source}",
-                operation.as_str()
-            ),
-            local_host_diagnostics(host),
-        ));
-    }
-
-    let receive_timeout = match timing {
-        LocalInvokeTiming::Deadline(deadline) => {
-            Some(deadline.saturating_duration_since(Instant::now()))
+        Err(source) if source.kind() == ErrorKind::TimedOut && timeout.is_some() => {
+            Err(RecvTimeoutError::Timeout)
         }
-        LocalInvokeTiming::AfterLock(_) => timeout,
-    };
-    let received = match receive_timeout {
-        Some(timeout) => host.responses.recv_timeout(timeout),
-        None => host
-            .responses
-            .recv()
-            .map_err(|_| RecvTimeoutError::Disconnected),
+        Err(source) => {
+            let code = match (source.kind(), host.child.try_wait()) {
+                // A closed lifecycle pipe is terminal even when the child exit
+                // status is not observable yet.
+                (ErrorKind::BrokenPipe, _) | (_, Ok(Some(_))) => "host_crashed",
+                _ => "host_io",
+            };
+            if code == "host_crashed" {
+                host.transport_failed = true;
+            }
+            return Err(lifecycle_error(
+                operation,
+                runtime_id,
+                code,
+                format!(
+                    "failed to send {} to persistent local adapter host: {source}",
+                    operation.as_str()
+                ),
+                local_host_diagnostics(host),
+            ));
+        }
     };
     let line = match received {
         Ok(line) => line,
@@ -4959,6 +5050,21 @@ fn terminate_local_host(host: &mut LocalAdapterHost) -> std::io::Result<()> {
             thread::sleep(Duration::from_millis(10));
         }
         host.descendants.clear();
+    }
+    #[cfg(not(unix))]
+    if let Some(writer) = host.pending_stdin_write.as_ref() {
+        let deadline = Instant::now() + LOCAL_HOST_EXIT_GRACE;
+        while !writer.is_finished() {
+            if Instant::now() >= deadline {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _ = host
+            .pending_stdin_write
+            .take()
+            .expect("finished writer")
+            .join();
     }
     Ok(())
 }
@@ -6473,6 +6579,8 @@ for line in sys.stdin:
                 MODE == "durable_unconfirmed_resume" and not message["payload"]["runtime_context"].get("session_ref")
             )
             response("start", output={"session_id": "native-session"} if confirms_session else None)
+        if MODE == "block_stdin_after_start":
+            time.sleep(1.25)
         if MODE == "crash_after_start":
             os.close(0)
             print("host crashed intentionally", file=sys.stderr, flush=True)
@@ -6480,6 +6588,9 @@ for line in sys.stdin:
             sys.exit(17)
     elif operation in {"invoke", "invoke_openai_stream"}:
         invocations += 1
+        if MODE == "block_stdin_after_start":
+            with open(os.environ["FABRIC_FAKE_HOST_STOP_MARKER"] + ".late-invocation", "w"):
+                pass
         if MODE == "invoke_stderr":
             print(f"diagnostic-{invocations}", file=sys.stderr, flush=True)
         if MODE == "invoke_crash":
@@ -10834,6 +10945,23 @@ else:
     }
 
     #[test]
+    fn bounded_local_invocation_times_out_during_dispatch() {
+        let (root, plan) = local_host_plan("block_stdin_after_start");
+        let runtime = start_runtime(&plan).expect("start local host");
+        let request = RunRequest::text("x".repeat(2 * 1024 * 1024));
+        let error = invoke_runtime_with_timeout(&plan, &runtime, request, Some(0.25))
+            .expect_err("blocked stdin must time out");
+        assert!(matches!(
+            error,
+            FabricError::AdapterLifecycleOperation { code, .. } if code == "host_timeout"
+        ));
+        assert!(!local_hosts().contains_key(&runtime.runtime_id));
+        assert!(!root.join("stop-started.late-invocation").exists());
+        let _ = stop_runtime(&plan, &runtime);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn local_host_invoke_timeout_evicts_and_terminates_host() {
         let (root, plan) = local_host_plan("invoke_timeout");
         let runtime = start_runtime(&plan).expect("start local host");
@@ -11162,6 +11290,25 @@ else:
             ));
         });
 
+        let result = invoke_runtime(&plan, &runtime, request).expect("retry on live host");
+        assert_eq!(result.status, RunStatus::Succeeded);
+        stop_runtime(&plan, &runtime).expect("stop local host");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn invocation_budget_includes_work_before_native_admission() {
+        let (root, plan) = local_host_plan("ok");
+        let runtime = start_runtime(&plan).expect("start local host");
+        let request = RunRequest::text("must not dispatch after the inherited deadline");
+        let overdue = Instant::now() - Duration::from_secs(1);
+        let expired =
+            invoke_runtime_with_timeout_from(&plan, &runtime, request.clone(), Some(0.05), overdue);
+        assert!(matches!(
+            expired,
+            Err(FabricError::AdapterLifecycleOperation { code, .. })
+                if code == "invocation_deadline_elapsed"
+        ));
         let result = invoke_runtime(&plan, &runtime, request).expect("retry on live host");
         assert_eq!(result.status, RunStatus::Succeeded);
         stop_runtime(&plan, &runtime).expect("stop local host");

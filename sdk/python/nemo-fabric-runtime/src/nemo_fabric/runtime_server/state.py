@@ -54,6 +54,14 @@ START_REJECTIONS = frozenset(
 )
 
 
+def _expired_invoke(deadline: int) -> ProtocolError:
+    return ProtocolError(
+        "invocation_deadline_elapsed",
+        "invoke",
+        details={"owner": "fabric_runtime", "deadline_millis": deadline},
+    )
+
+
 @dataclass
 class OwnedRuntime:
     runtime: Runtime | None
@@ -299,7 +307,19 @@ class RuntimeServer:
                     changed, effects, stage = None, "unknown", "stop"
                     await self._stop(owned)
                     return envelope(operation, result, changed=True)
-            async with owned.lock:
+            deadline = request.get("deadline_millis")
+            remaining = None
+            if deadline is not None:
+                remaining = (deadline - time.time_ns() // 1_000_000) / 1000
+                if remaining <= 0:
+                    raise _expired_invoke(deadline)
+            try:
+                async with asyncio.timeout(remaining):
+                    await owned.lock.acquire()
+            except TimeoutError:
+                assert deadline is not None
+                raise _expired_invoke(deadline) from None
+            try:
                 if self.shutting_down:
                     raise ProtocolError("host_stopping")
                 stage = "invoke"
@@ -317,24 +337,24 @@ class RuntimeServer:
                 else:
                     RunRequest(input=request["input"])
                     invoke_arguments = {"input": request["input"]}
-                deadline = request.get("deadline_millis")
                 if deadline is None:
                     changed, effects, stage = None, "unknown", "invoke"
                     invoked = await owned.runtime.invoke(**invoke_arguments)
                 else:
-                    remaining = (deadline - time.time_ns() // 1_000_000) / 1000
-                    if remaining <= 0:
-                        raise ProtocolError("timeout", "invoke")
+                    payload = _run_request_payload(
+                        input=invoke_arguments.get("input"),
+                        request=invoke_arguments.get("request"),
+                    )
+                    if deadline <= time.time_ns() // 1_000_000:
+                        raise _expired_invoke(deadline)
                     changed, effects, stage = None, "unknown", "invoke"
                     invoked = await owned.runtime._invoke_payload(
-                        _run_request_payload(
-                            input=invoke_arguments.get("input"),
-                            request=invoke_arguments.get("request"),
-                        ),
-                        timeout_seconds=remaining,
+                        payload, deadline_millis=deadline
                     )
                 result = invoked.to_mapping()
                 return envelope(operation, result, changed=None)
+            finally:
+                owned.lock.release()
         except Exception as error:
             if isinstance(error, FabricStateError) and error.code in (
                 "wrong_agent",
@@ -360,7 +380,11 @@ class RuntimeServer:
                     and error.code == "invocation_deadline_elapsed"
                 ):
                     changed, effects = False, "none"
-                    error = ProtocolError(error.code, stage)
+                    error = (
+                        _expired_invoke(deadline)
+                        if deadline is not None
+                        else ProtocolError(error.code, stage)
+                    )
                 elif (
                     stage == "invoke"
                     and isinstance(error, FabricRuntimeError)

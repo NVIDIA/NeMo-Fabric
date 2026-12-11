@@ -340,10 +340,21 @@ async def test_snapshot_captures_one_generation_under_the_registry_lock(monkeypa
     monkeypatch.setattr(type(runtime._plan), "to_mapping", capture(original_plan))
     monkeypatch.setattr(type(runtime.handle), "to_mapping", capture(original_handle))
 
+    class ReplaceOnUnlock:
+        def __enter__(self):
+            lock.acquire()
+
+        def __exit__(self, *_):
+            lock.release()
+            if runtime.runtime_id == expected_handle["runtime_id"]:
+                monkeypatch.setattr(runtime._client, "_runtime_records_lock", lock)
+                runtime._adopt_plugin_runtime(next_plan, next_handle)
+
+    monkeypatch.setattr(runtime._client, "_runtime_records_lock", ReplaceOnUnlock())
+
     def snapshot(plan, handle):
         with ThreadPoolExecutor(max_workers=1) as executor:
             assert executor.submit(can_acquire).result(timeout=2)
-        runtime._adopt_plugin_runtime(next_plan, next_handle)
         assert json.loads(plan) == expected_plan
         assert json.loads(handle) == expected_handle
         return json.dumps(_SNAPSHOT)

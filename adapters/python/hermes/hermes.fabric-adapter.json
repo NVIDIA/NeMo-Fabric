@@ -241,7 +241,7 @@
         "exclusiveMinimum": 0,
         "maximum": 75,
         "default": 60,
-        "description": "Startup time for all enabled interfaces to pass their health checks, including SDK and MCP setup. This interval excludes managed plugin package preparation."
+        "description": "Health-check deadline when native interfaces are enabled. Includes SDK and MCP setup. Managed plugin package preparation has a separate allowance."
       },
       "sdk": {
         "type": "object",

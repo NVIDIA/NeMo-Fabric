@@ -139,7 +139,9 @@ class ProtocolError(ValueError):
         self.stage = stage
         self.unsupported = unsupported
         self.details = (
-            timeout_details(details) if code == "timeout" and stage == "invoke" else {}
+            timeout_details(details)
+            if code in ("timeout", "invocation_deadline_elapsed") and stage == "invoke"
+            else {}
         )
         message = MESSAGES[code]
         if isinstance(cause, str) and CAUSE.fullmatch(cause):
@@ -379,7 +381,8 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
             raise invalid
         details = (
             timeout_details(error.get("details"))
-            if error["code"] == "timeout" and error["stage"] == "invoke"
+            if error["code"] in ("timeout", "invocation_deadline_elapsed")
+            and error["stage"] == "invoke"
             else {}
         )
         if details:

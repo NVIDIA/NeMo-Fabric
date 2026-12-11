@@ -164,6 +164,43 @@ def _runtime_wrapper(
     )
 
 
+@pytest.mark.parametrize("first_is_streamed", [False, True])
+async def test_hermes_request_replay_across_replacement_and_relay_streaming(
+    native_client, mock_native, first_is_streamed
+):
+    reference = {
+        "schema_version": "fabric.session_ref/v1alpha1",
+        "adapter_id": "nvidia.fabric.hermes",
+        "session_id": "native-1",
+    }
+    plan = _plan()
+    plan["config"]["runtime"] = {"keep_state": True, "artifacts": "/artifacts"}
+    plan["capabilities"]["session_resume"] = True
+    plan["adapter_descriptor"]["descriptor"]["adapter_id"] = "nvidia.fabric.hermes"
+    handle = {
+        **_runtime(),
+        "adapter_id": "nvidia.fabric.hermes",
+        "session_ref": reference,
+    }
+    runtime = Runtime(client=native_client, plan=plan, runtime=handle)
+    payload = RunRequest(request_id="stable-request", input="One task").to_mapping()
+    original = await runtime._invoke_payload(
+        payload, allow_plugin_resume=not first_is_streamed
+    )
+    runtime._adopt_plugin_runtime(plan, {**handle, "runtime_id": "runtime-2"})
+    mock_native.invocation_result.return_value = json.dumps(original.to_mapping())
+
+    replay = await runtime._invoke_payload(
+        payload, allow_plugin_resume=first_is_streamed
+    )
+
+    assert replay.to_mapping() == original.to_mapping()
+    mock_native.invoke_runtime.assert_called_once()
+    mock_native.invocation_result.assert_called_once_with(
+        "/artifacts", "demo", "runtime-1", "stable-request"
+    )
+
+
 @pytest.mark.parametrize(
     "outcome", ["resumed", "start_failed", "start_rejected", "stream_finished"]
 )
@@ -2257,13 +2294,15 @@ async def test_status_snapshots_are_captured_under_the_registry_lock(
     native_client, mock_native, monkeypatch
 ):
     runtime = await native_client.start_runtime(_config())
+    original_id = runtime.runtime_id
+    lock = native_client._runtime_records_lock
     entries = dict(native_client._runtimes)
     registry = MagicMock(wraps=entries)
 
     def can_acquire():
-        acquired = native_client._runtime_records_lock.acquire(blocking=False)
+        acquired = lock.acquire(blocking=False)
         if acquired:
-            native_client._runtime_records_lock.release()
+            lock.release()
         return acquired
 
     def get(identifier):
@@ -2273,12 +2312,24 @@ async def test_status_snapshots_are_captured_under_the_registry_lock(
             )
         return entries.get(identifier)
 
+    class ReplaceOnUnlock:
+        def __enter__(self):
+            lock.acquire()
+
+        def __exit__(self, *_):
+            lock.release()
+            if runtime.runtime_id == original_id:
+                monkeypatch.setattr(native_client, "_runtime_records_lock", lock)
+                runtime._adopt_plugin_runtime(_plan(), _runtime("replacement"))
+
     registry.get.side_effect = get
     monkeypatch.setattr(native_client, "_runtimes", registry)
+    monkeypatch.setattr(native_client, "_runtime_records_lock", ReplaceOnUnlock())
     report = await native_client.runtime_status(
-        runtime_id=runtime.runtime_id, agent_name="demo"
+        runtime_id=original_id, agent_name="demo"
     )
-    assert report.runtime_id == report.handle.runtime_id == runtime.runtime_id
+    assert report.runtime_id == report.handle.runtime_id == original_id
+    assert runtime.runtime_id == "replacement"
 
 
 def test_replacements_evict_only_stopped_records_and_preserve_pending_slots(

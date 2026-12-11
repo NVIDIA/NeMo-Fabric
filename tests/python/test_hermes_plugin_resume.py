@@ -81,6 +81,36 @@ def plugin_lifecycle_fixture():
     return native, plan, runtime, request, pause
 
 
+def test_last_dispatch_slot_does_not_stop_the_current_runtime(
+    plugin_lifecycle, monkeypatch
+):
+    from nemo_fabric import _plugin_resume
+
+    native, plan, runtime, request, pause = plugin_lifecycle
+    monkeypatch.setattr(_plugin_resume, "MAX_PLUGIN_INVOCATIONS", 1, raising=False)
+    adopt = MagicMock()
+    attempted, history = set(), {}
+    parameters = dict(
+        on_replacement=adopt, attempted=attempted, logical_requests=history
+    )
+    result = _plugin_resume.invoke_with_resume(
+        native, plan, runtime, request, **parameters
+    )
+    assert result["runtime_id"] == runtime["runtime_id"]
+    native.invoke_runtime.side_effect = None
+    native.invoke_runtime.return_value = json.dumps(pause)
+    native.invocation_result.return_value = json.dumps(pause)
+    monkeypatch.setattr(_plugin_resume, "MAX_PLUGIN_INVOCATIONS", 32)
+    retry = _plugin_resume.invoke_with_resume(
+        native, plan, runtime, request, **parameters
+    )
+    assert retry == result
+    assert result["error"]["code"] == "hermes_plugin_restart_loop"
+    native.stop_runtime.assert_not_called()
+    native.start_runtime_in.assert_not_called()
+    adopt.assert_not_called()
+
+
 def test_plugin_pause_uses_cold_resume_without_replaying_original_work(
     plugin_lifecycle,
 ):
@@ -209,6 +239,73 @@ def test_replacement_shares_the_original_invocation_deadline(
         )
 
 
+def test_deadline_before_any_turn_dispatch_keeps_the_replacement_usable(
+    plugin_lifecycle, monkeypatch
+):
+    from nemo_fabric import FabricRuntimeError
+    from nemo_fabric import _plugin_resume
+
+    native, plan, runtime, request, pause = plugin_lifecycle
+    pause["output"]["plugin_restart"]["before_invocation"] = True
+    native.invoke_runtime.side_effect = [json.dumps(pause)]
+    replacement = json.loads(native.start_runtime.return_value)
+    replacement["recovery_warnings"] = []
+    plan["config"]["runtime"]["timeout_seconds"] = 2
+    clock = [0.0]
+    monkeypatch.setattr(_plugin_resume, "monotonic", lambda: clock[0])
+
+    def start(*_args):
+        clock[0] = 3.0
+        return json.dumps(replacement)
+
+    native.start_runtime_in.side_effect = start
+    adopt = MagicMock()
+    with pytest.raises(FabricRuntimeError) as caught:
+        _plugin_resume.invoke_with_resume(
+            native, plan, runtime, request, on_replacement=adopt
+        )
+
+    assert caught.value.code == "invocation_deadline_elapsed"
+    adopt.assert_called_once()
+    native.invoke_runtime.assert_called_once()
+
+
+def test_continuation_deadline_includes_wait_for_dispatch_lock(
+    plugin_lifecycle, monkeypatch
+):
+    from nemo_fabric import FabricRuntimeError
+    from nemo_fabric import _plugin_resume
+
+    native, plan, runtime, request, pause = plugin_lifecycle
+    plan["config"]["runtime"]["timeout_seconds"] = 1
+    clock = [0.0]
+    monkeypatch.setattr(_plugin_resume, "monotonic", lambda: clock[0])
+    lock = MagicMock()
+
+    def acquire():
+        clock[0] = 2.0
+
+    lock.__enter__.side_effect = acquire
+    logical_requests = {}
+    with pytest.raises(FabricRuntimeError) as caught:
+        _plugin_resume.invoke_with_resume(
+            native,
+            plan,
+            runtime,
+            request,
+            on_replacement=MagicMock(),
+            dispatch_lock=lock,
+            logical_requests=logical_requests,
+        )
+
+    assert caught.value.code == "timeout"
+    native.invoke_runtime.assert_called_once()
+    assert (
+        logical_requests[("native-session", request["request_id"])]["runtime_id"]
+        == (pause["runtime_id"])
+    )
+
+
 @pytest.mark.parametrize(
     "configuration",
     [
@@ -238,7 +335,7 @@ def test_startup_configuration_rewrite_does_not_allow_another_restart(
     monkeypatch.setattr(
         plugin_environment,
         "inspect_state",
-        lambda home: {"plugins": [], "restart_required": True},
+        lambda home, **_: {"plugins": [], "restart_required": True},
     )
 
     def fingerprint():
@@ -755,9 +852,17 @@ def test_restart_loop_error_survives_lookup_after_a_later_replacement(plugin_lif
 
     native, plan, runtime, request, pause = plugin_lifecycle
     second = {**runtime, "runtime_id": "runtime-2"}
-    repeated = {**pause, "runtime_id": "runtime-2"}
+    repeated = {**pause, "runtime_id": "runtime-2", "invocation_id": "invocation-2"}
     history, attempted = {}, set()
-    native.invoke_runtime.side_effect = [json.dumps(pause), json.dumps(repeated)]
+
+    def invoke(_plan_json, runtime_json, request_json):
+        if json.loads(runtime_json)["runtime_id"] == "runtime-1":
+            return json.dumps(pause)
+        repeated["request_id"] = json.loads(request_json)["request_id"]
+        assert repeated["request_id"] != request["request_id"]
+        return json.dumps(repeated)
+
+    native.invoke_runtime.side_effect = invoke
     expected = invoke_with_resume(
         native,
         plan,
@@ -767,7 +872,13 @@ def test_restart_loop_error_survives_lookup_after_a_later_replacement(plugin_lif
         logical_requests=history,
         attempted=attempted,
     )
-    native.invocation_result.return_value = json.dumps(repeated)
+
+    def lookup(_root, _agent, runtime_id, request_id):
+        assert runtime_id == repeated["runtime_id"]
+        assert request_id == repeated["request_id"]
+        return json.dumps(repeated)
+
+    native.invocation_result.side_effect = lookup
     actual = invoke_with_resume(
         native,
         plan,
@@ -778,6 +889,7 @@ def test_restart_loop_error_survives_lookup_after_a_later_replacement(plugin_lif
         attempted=attempted,
     )
     assert actual == expected
+    native.invocation_result.assert_called_once()
     assert native.invoke_runtime.call_count == 2
 
 
@@ -983,21 +1095,25 @@ def test_budget_rejection_preserves_the_verified_restart_control(plugin_lifecycl
 def test_historical_lookup_failures_are_safe_result_rejections(
     plugin_lifecycle, provider
 ):
-    import hashlib
     from nemo_fabric._plugin_resume import invoke_with_resume
     from nemo_fabric import FabricRuntimeError
 
     native, plan, runtime, request, pause = plugin_lifecycle
     runtime["environment"]["provider"] = provider
-    key = (runtime["session_ref"]["session_id"], request["request_id"])
-    history = {
-        key: {
-            "fingerprint": hashlib.sha256(
-                json.dumps(request, sort_keys=True).encode()
-            ).hexdigest(),
-            "runtime_id": "older-runtime",
-        }
-    }
+    history = {}
+    native.invoke_runtime.side_effect = None
+    native.invoke_runtime.return_value = json.dumps(
+        {**pause, "status": "succeeded", "error": None, "output": {}}
+    )
+    invoke_with_resume(
+        native,
+        plan,
+        runtime,
+        request,
+        on_replacement=MagicMock(),
+        logical_requests=history,
+    )
+    runtime = {**runtime, "runtime_id": "runtime-2"}
     failure = FabricRuntimeError(
         "private storage detail", stage="result", code="result_storage_failed"
     )
@@ -1015,7 +1131,13 @@ def test_historical_lookup_failures_are_safe_result_rejections(
     assert caught.value.code == "result_unavailable"
     assert caught.value.stage == "result"
     assert "private storage detail" not in str(caught.value)
-    native.invoke_runtime.assert_not_called()
+    if provider == "local":
+        native.invocation_result.assert_called_once()
+        native.invocation_result_environment.assert_not_called()
+    else:
+        native.invocation_result_environment.assert_called_once()
+        native.invocation_result.assert_not_called()
+    native.invoke_runtime.assert_called_once()
 
 
 async def test_one_shot_old_pause_retains_its_shutdown_events(plugin_lifecycle):

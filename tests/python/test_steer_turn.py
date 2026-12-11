@@ -60,7 +60,9 @@ async def test_steer_sdk_bypasses_invoke_and_preserves_target():
 
 
 @pytest.mark.parametrize("replace_during", ["serialization", "reply", "unconfirmed"])
-async def test_steer_keeps_target_when_hermes_replaces_runtime(monkeypatch, replace_during):
+async def test_steer_keeps_target_when_hermes_replaces_runtime(
+    monkeypatch, replace_during
+):
     from nemo_fabric import runtime as runtime_module
 
     native = MagicMock()
@@ -116,8 +118,12 @@ async def test_steer_keeps_target_when_hermes_replaces_runtime(monkeypatch, repl
         assert report.outcome == "accepted"
 
 
-@pytest.mark.parametrize("owner", ["runtime-1", "runtime-2"])
-async def test_steer_routes_original_request_to_current_hermes_continuation(owner):
+@pytest.mark.parametrize("owner", ["runtime-1", "runtime-2", None])
+async def test_steer_routes_original_request_to_current_hermes_continuation(
+    owner, monkeypatch
+):
+    from nemo_fabric import runtime as runtime_module
+
     native = MagicMock()
     runtime = _runtime_wrapper(native)
     handle = _runtime("runtime-2")
@@ -129,11 +135,18 @@ async def test_steer_routes_original_request_to_current_hermes_continuation(owne
     }
     runtime._adopt_plugin_runtime(_plan(), handle)
     private_request_id = "continuation-id"
-    runtime._plugin_logical_requests[("session-1", "q")] = {
-        "runtime_id": owner,
-        "request_id": private_request_id,
-    }
-    expected = private_request_id if owner == runtime.runtime_id else "q"
+    assert runtime.runtime_id == "runtime-2"
+
+    async def dispatch_after_publication(dispatch, **_):
+        if owner is not None:
+            runtime._plugin_logical_requests[("session-1", "q")] = {
+                "runtime_id": owner,
+                "request_id": private_request_id,
+            }
+        return dispatch()
+
+    monkeypatch.setattr(runtime_module, "_call_control", dispatch_after_publication)
+    expected = private_request_id if owner == "runtime-2" else "q"
 
     def steer(_plan_json, handle_json, request_json, _deadline):
         assert json.loads(handle_json)["runtime_id"] == "runtime-2"

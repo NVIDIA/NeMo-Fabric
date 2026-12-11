@@ -421,7 +421,8 @@ def test_resolver_child_output_does_not_reach_adapter_diagnostics(
 def test_tool_refusal_survives_native_rediscovery(plugin_config, plugin_context):
     plugin_context.state_dir = None
     manager = MagicMock()
-    manager.invoke_hook.return_value = []
+    manager._hooks = {"pre_tool_call": [{"action": "warn"}]}
+    manager.invoke_hook.side_effect = lambda name, **_: manager._hooks.get(name, [])
     original_hook = manager.invoke_hook
     restore = plugins.install_tool_guard(
         manager,
@@ -613,6 +614,11 @@ def test_support_preparation_can_retry_after_a_support_file_write_fails(
     with pytest.raises(LifecycleError):
         plugin_environment.prepare(home, relay_enabled=False)
     plugin_environment.prepare(home, relay_enabled=False)
+    support = home / "plugins" / plugins.SUPPORT_PLUGIN / "plugin.yaml"
+    assert f"name: {plugins.SUPPORT_PLUGIN}" in support.read_text()
+    assert plugins.SUPPORT_PLUGIN in plugins.effective_enabled(
+        plugins.read_native_section(home)
+    )
     api.sync_venv.assert_not_called()
 
 
@@ -760,6 +766,42 @@ def test_retained_config_rejects_invalid_plugin_field_shapes(tmp_path, section):
     assert caught.value.code == "hermes_invalid_config"
 
 
+@pytest.mark.parametrize("source", ["[]", "false", "0", "''"])
+def test_retained_config_rejects_non_mapping_root(tmp_path, source):
+    (tmp_path / "config.yaml").write_text(source)
+    with pytest.raises(LifecycleError, match="Retained Hermes plugin settings"):
+        plugins.read_native_section(tmp_path)
+
+
+def test_ownership_retains_native_values_that_changed_type(tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "plugins: {entries: {probe: {settings: "
+        "{mode: 1, targets: [1, {flag: 1}], unchanged: true}}}}"
+    )
+    (tmp_path / plugins.SETTINGS_RECORD).write_text(
+        json.dumps(
+            {
+                "entries": {
+                    "probe": {
+                        "settings": {
+                            "mode": True,
+                            "targets": [True, {"flag": True}],
+                            "unchanged": True,
+                        }
+                    }
+                },
+            }
+        )
+    )
+    settings = plugins.merge_native_section(tmp_path, {})["entries"]["probe"][
+        "settings"
+    ]
+    assert type(settings["mode"]) is int and settings["mode"] == 1
+    assert type(settings["targets"][0]) is int
+    assert type(settings["targets"][1]["flag"]) is int
+    assert "unchanged" not in settings
+
+
 def test_empty_retained_selections_can_be_merged_and_inspected(tmp_path, plugin_config):
     (tmp_path / "config.yaml").write_text(
         "plugins: {enabled: null, disabled: null, entries: null}\n"
@@ -860,6 +902,40 @@ def test_mentioning_a_plugin_command_does_not_require_persistence(
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("kind", "restart"), [("standalone", True), ("backend", False)]
+)
+def test_removing_a_plugin_from_enabled_respects_hermes_defaults(
+    tmp_path, monkeypatch, kind, restart
+):
+    native = pytest.importorskip("hermes_cli.plugins")
+    from hermes_cli.plugins_manifest import PluginManifest
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    config = tmp_path / "config.yaml"
+    config.write_text("plugins: {enabled: [probe]}\n")
+    manifest = PluginManifest(name="probe", source="bundled", kind=kind)
+    manager = MagicMock()
+    manager._plugins = {"probe": MagicMock(manifest=manifest)}
+    manager.list_plugins.return_value = [
+        {"key": "probe", "name": "probe", "enabled": True, "error": None}
+    ]
+    monkeypatch.setattr(native, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(native, "collect_directory_manifests", lambda: [manifest])
+
+    monitor = plugin_environment.PluginMonitor(tmp_path, enabled=True)
+    monitor.capture_loaded_sources()
+    assert monitor.check()["restart_required"] is False
+    config.write_text("plugins: {enabled: []}\n")
+
+    observed = monitor.check()
+    assert observed["restart_required"] is restart
+    if restart:
+        assert observed["plugins"] == [
+            {"name": "probe", "enabled": False, "loaded": True}
+        ]
 
 
 def test_inspection_detects_source_changes_and_disabled_loaded_plugins(
@@ -980,7 +1056,7 @@ def test_inspection_fingerprints_mixed_yaml_keys(tmp_path, monkeypatch):
     monkeypatch.setattr(
         plugin_environment,
         "inspect_state",
-        lambda _: {
+        lambda _, **__: {
             "plugins": [],
             "restart_required": False,
         },

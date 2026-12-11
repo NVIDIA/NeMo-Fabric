@@ -120,9 +120,11 @@ class Fabric:
     ) -> RunResult | None:
         """Retrieve a saved invocation without executing or repeating work.
 
-        Supply the original request identifier. A null result means no completed
-        result is available; it does not prove that work is running or safe to
-        repeat. Local reads use the configured artifact root. OpenShell reads
+        Supply the request identifier for the selected runtime. After cold resume,
+        use the runtime and request identifiers on the returned RunResult to
+        retrieve the continuation. A null result means no completed result is
+        available. Check for effects before retrying a request with no saved
+        result. Local reads use the configured artifact root. OpenShell reads
         use the owning runtime server through ``fabric-agent-ctl result``.
         Files survive only while their artifact storage survives.
         """

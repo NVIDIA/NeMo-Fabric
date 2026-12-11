@@ -17,6 +17,7 @@ from nemo_fabric.errors import FabricRuntimeError
 
 ADAPTER_ID = "nvidia.fabric.hermes"
 RESTART_CODE = "hermes_plugin_restart_required"
+MAX_PLUGIN_INVOCATIONS = 32
 CONTINUATION = (
     "Continue the current task from the saved conversation. The plugin environment "
     "is now active. Do not repeat completed tool calls or external actions."
@@ -102,7 +103,7 @@ def invoke_with_resume(
             )
         owner = previous["runtime_id"]
         saved_request_id = previous.get("request_id", request["request_id"])
-        if owner != runtime["runtime_id"]:
+        if owner != runtime["runtime_id"] or "terminal_error" in previous:
             environment = runtime.get("environment", {})
             agent = plan["agent_name"]
             try:
@@ -185,18 +186,27 @@ def invoke_with_resume(
         )
     deadline = monotonic() + timeout if timeout is not None else None
 
+    no_turn_dispatched = not (previous or {}).get("continued", False)
+
     def remaining_time(pause: dict | None) -> float | None:
         if deadline is None:
             return None
         remaining = deadline - monotonic()
         if remaining <= 0:
-            if pause is None:
+            if pause is not None:
+                remember(pause, submitted=last_submitted)
+            if pause is None or (
+                no_turn_dispatched
+                and not any(
+                    warning.get("code") == "session_recovery_required"
+                    for warning in current_runtime.get("recovery_warnings", [])
+                )
+            ):
                 raise FabricRuntimeError(
                     "The deadline expired before the invocation was dispatched.",
                     stage="invoke",
                     code="invocation_deadline_elapsed",
                 )
-            remember(pause, submitted=last_submitted)
             raise FabricRuntimeError(
                 "The invocation deadline expired before Hermes could continue",
                 stage="invoke",
@@ -206,7 +216,7 @@ def invoke_with_resume(
 
     result = None
     last_submitted = current_request
-    for _ in range(32):
+    for slots_left in reversed(range(MAX_PLUGIN_INVOCATIONS)):
         if result is not None and not should_resume():
             return finish(result)
         if before_invoke is not None:
@@ -218,20 +228,21 @@ def invoke_with_resume(
             json.dumps(current_runtime),
             json.dumps(current_request),
         )
-        budget = (
-            remaining_time(result)
-            if result is not None or timeout_seconds is not None
-            else None
-        )
+        budget = None
         if result is not None:
             # Claim dispatch after preparing the request. Cancellation and public
             # stop use the same lock to mark continuations as no longer allowed.
             with dispatch_lock if dispatch_lock is not None else nullcontext():
                 if not should_resume():
                     return finish(result)
+                budget = remaining_time(result)
+                if not should_resume():
+                    return finish(result)
                 # An indeterminate result must not turn an original ID into
                 # a fresh invocation on retry.
                 remember()
+        elif timeout_seconds is not None:
+            budget = remaining_time(None)
         last_submitted = current_request
         result = json.loads(
             native.invoke_runtime(
@@ -243,7 +254,7 @@ def invoke_with_resume(
         if marker is None:
             return finish(result)
         key = (current_runtime["session_ref"]["session_id"], marker["fingerprint"])
-        if key in attempted:
+        if key in attempted or slots_left == 0:
             result["error"] = {
                 "stage": "invoke",
                 "code": "hermes_plugin_restart_loop",
@@ -251,6 +262,7 @@ def invoke_with_resume(
                 "retryable": False,
             }
             return finish(result)
+        no_turn_dispatched &= marker["before_invocation"]
         with replacement_lock if replacement_lock is not None else nullcontext():
             if not should_resume():
                 return finish(result)

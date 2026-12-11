@@ -26,6 +26,24 @@ from nemo_fabric import RunRequest
 from nemo_fabric import RuntimeStatus
 
 
+async def test_absolute_native_deadline_rejects_before_dispatch(
+    blocking_adapter_config, tmp_path
+):
+    (tmp_path / "release").touch()
+    runtime = await Fabric().start_runtime(blocking_adapter_config, base_dir=tmp_path)
+    request = RunRequest(request_id="original", input="first")
+    try:
+        with pytest.raises(FabricRuntimeError) as error:
+            await runtime._invoke_payload(request.to_mapping(), deadline_millis=1)
+        assert error.value.code == "invocation_deadline_elapsed"
+        assert runtime.status is RuntimeStatus.ACTIVE
+        result = await runtime.invoke(request=request)
+        assert result.status == "succeeded"
+        assert result.request_id == request.request_id
+    finally:
+        await runtime.stop()
+
+
 async def test_conflicting_request_keeps_runtime_usable(
     blocking_adapter_config, tmp_path
 ):

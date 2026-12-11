@@ -496,7 +496,11 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
                 "task command diagnostic was invalid; effects are unknown",
             ));
         }
-        let details = if error.code == "timeout" && error.stage == "invoke" {
+        let details = if matches!(
+            error.code.as_str(),
+            "timeout" | "invocation_deadline_elapsed"
+        ) && error.stage == "invoke"
+        {
             bounded_timeout_details(error.details)
         } else {
             Map::new()
@@ -700,7 +704,7 @@ fn decode_sdk_command_response(
         "status": "rejected",
         "error": {"code": code, "stage": stage, "effects": effects}
     });
-    if code == "timeout" && stage == "invoke" {
+    if matches!(code, "timeout" | "invocation_deadline_elapsed") && stage == "invoke" {
         let details = bounded_timeout_details(
             error
                 .get("details")
@@ -740,6 +744,7 @@ fn valid_diagnostic_code(code: &str) -> bool {
             | "status_failed"
             | "result_failed"
             | "invocation_timeout"
+            | "invocation_deadline_elapsed"
             | "stop_failed"
             | "invoke_failed"
             | "steer_failed"
@@ -3243,6 +3248,37 @@ mod tests {
         let decoded = decode_sdk_command_response("stop", 0, stop.to_string().as_bytes())
             .expect("stop envelope");
         assert_eq!(decoded, json!({"status": "returned", "value": null}));
+    }
+
+    #[test]
+    fn expired_invocation_rejection_preserves_no_effects() {
+        let rejected = json!({
+            "operation": "invoke",
+            "status": "failed",
+            "changed": false,
+            "result": null,
+            "error": {
+                "code": "invocation_deadline_elapsed",
+                "stage": "invoke",
+                "message": "invocation deadline elapsed",
+                "effects": "none",
+                "details": {"owner": "fabric_runtime", "deadline_millis": 125, "raw": "unsafe"}
+            }
+        });
+        let result = decode_sdk_command_response("invoke", 1, rejected.to_string().as_bytes())
+            .expect("known rejection");
+        assert_eq!(
+            result,
+            json!({
+                "status": "rejected",
+                "error": {
+                    "code": "invocation_deadline_elapsed",
+                    "stage": "invoke",
+                    "effects": "none",
+                    "details": {"owner": "fabric_runtime", "deadline_millis": 125}
+                }
+            })
+        );
     }
 
     #[test]

@@ -233,7 +233,11 @@ def _parse_native_section(source: str) -> dict[str, Any]:
                 "Retained Hermes plugin settings are unreadable",
             ) from None
     try:
-        section = (value or {}).get("plugins", {})
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("invalid Hermes configuration")
+        section = value.get("plugins", {})
         if not isinstance(section, dict):
             raise ValueError("invalid plugins section")
         for field in ("enabled", "disabled"):
@@ -259,6 +263,24 @@ def _parse_native_section(source: str) -> dict[str, Any]:
         raise LifecycleError(
             "hermes_invalid_config", "Retained Hermes plugin settings are unreadable"
         ) from None
+
+
+def effective_enabled(
+    section: Mapping[str, Any], manifests: Mapping[str, Any] | None = None
+) -> list[str]:
+    disabled = set(section.get("disabled", []))
+    enabled = [name for name in section.get("enabled", []) if name not in disabled]
+    if not enabled or not disabled:
+        return enabled
+    if manifests is None:
+        manifests = _directory_manifest_winners()
+    aliases = [_manifest_selection_names(key, item) for key, item in manifests.items()]
+    selected = []
+    for name in enabled:
+        matches = [names for names in aliases if name in names]
+        if not matches or any(names.isdisjoint(disabled) for names in matches):
+            selected.append(name)
+    return selected
 
 
 def _typed_setting(value: Any) -> Any:
@@ -289,6 +311,7 @@ def native_settings_digest(value: Any) -> str:
 
 
 SETTINGS_PENDING = ".nemo-fabric-plugin-settings.pending.json"
+_AGENT_SELECTIONS = "_agent_selections"
 
 
 def _config_digest(home: Path) -> str:
@@ -351,7 +374,13 @@ def write_native_config(home: Path, text: str) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def publish_configuration(home: Path, text: str, settings: Mapping[str, Any]) -> None:
+def publish_configuration(
+    home: Path,
+    text: str,
+    settings: Mapping[str, Any],
+    *,
+    shadowed: Mapping[str, list[str]],
+) -> None:
     """Commit native configuration before ownership, with recovery across interruption."""
     previous = _pending_settings(home)
     if previous is not None:
@@ -359,6 +388,8 @@ def publish_configuration(home: Path, text: str, settings: Mapping[str, Any]) ->
             _private_json(home / SETTINGS_RECORD, previous["ownership"])
         (home / SETTINGS_PENDING).unlink()
     ownership = native_section(settings)
+    if shadowed:
+        ownership[_AGENT_SELECTIONS] = shadowed
     pending = {
         "plugin_section": True,
         "before": native_settings_digest(read_native_section(home)),
@@ -428,7 +459,10 @@ def _manifest_selection_names(key: str, manifest: Any) -> set[str]:
 
 
 def _retained_after_overrides(
-    retained: dict[str, Any], authored: dict[str, Any]
+    retained: dict[str, Any],
+    authored: dict[str, Any],
+    *,
+    shadowed: dict[str, list[str]] | None = None,
 ) -> dict[str, list[str]]:
     fields = ("enabled", "disabled")
     choices = set(authored.get("enabled", [])) | set(authored.get("disabled", []))
@@ -447,7 +481,11 @@ def _retained_after_overrides(
         values = []
         for name in retained.get(field, []):
             selected = aliases.get(name, {name})
-            if selected & overridden:
+            if covered := selected & overridden:
+                if shadowed is not None:
+                    shadowed.setdefault(field, []).extend(
+                        [name] if covered == selected else sorted(covered)
+                    )
                 # A bare native name can select several category plugins.
                 values.extend(sorted(selected - overridden))
             else:
@@ -457,7 +495,12 @@ def _retained_after_overrides(
     return updated
 
 
-def merge_native_section(home: Path, settings: Mapping[str, Any]) -> dict[str, Any]:
+def merge_native_section(
+    home: Path,
+    settings: Mapping[str, Any],
+    *,
+    shadowed: dict[str, list[str]] | None = None,
+) -> dict[str, Any]:
     """Replace Fabric-owned choices, retaining choices made through Hermes."""
     authored = native_section(settings)
     current = copy.deepcopy(read_native_section(home))
@@ -483,20 +526,42 @@ def merge_native_section(home: Path, settings: Mapping[str, Any]) -> dict[str, A
                 remove_owned(retained[key], old)
                 if not retained[key]:
                     retained.pop(key)
-            elif retained.get(key) == old:
-                retained.pop(key, None)
+            elif key in retained and _typed_setting(retained[key]) == _typed_setting(
+                old
+            ):
+                retained.pop(key)
 
+    prior_choices = previous.get(_AGENT_SELECTIONS, {})
+    if not isinstance(prior_choices, dict) or any(
+        key not in {"enabled", "disabled"}
+        or not isinstance(names, list)
+        or any(not isinstance(name, str) for name in names)
+        for key, names in prior_choices.items()
+    ):
+        raise LifecycleError(
+            "hermes_invalid_config", "Fabric plugin ownership record is unreadable"
+        )
+    still_authored = {}
     for key in ("enabled", "disabled"):
         retained = common_utils.normalize_list(current.get(key))
-        current[key] = [name for name in retained if name not in previous.get(key, [])]
+        authored_names = set(previous.get(key, []))
+        still_authored[key] = [name for name in retained if name in authored_names]
+        current[key] = [name for name in retained if name not in authored_names]
     remove_owned(
         current,
         {
             key: value
             for key, value in previous.items()
-            if key not in {"enabled", "disabled"}
+            if key not in {"enabled", "disabled", _AGENT_SELECTIONS}
         },
     )
+    if prior_choices:
+        # An uninstall removes the authored selection as well as the agent's choice.
+        still_shadowed: dict[str, list[str]] = {}
+        _retained_after_overrides(
+            prior_choices, still_authored, shadowed=still_shadowed
+        )
+        current.update(_retained_after_overrides(still_shadowed, current))
 
     def overlay(retained: dict[str, Any], incoming: Mapping[str, Any]) -> None:
         for key, value in incoming.items():
@@ -507,7 +572,7 @@ def merge_native_section(home: Path, settings: Mapping[str, Any]) -> dict[str, A
             else:
                 retained[key] = copy.deepcopy(value)
 
-    current.update(_retained_after_overrides(current, authored))
+    current.update(_retained_after_overrides(current, authored, shadowed=shadowed))
     overlay(
         current,
         {

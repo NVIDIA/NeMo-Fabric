@@ -1414,7 +1414,7 @@
             },
             "startup_timeout_seconds": {
               "default": 60,
-              "description": "Startup time for all enabled interfaces to pass their health checks, including SDK and MCP setup. This interval excludes managed plugin package preparation.",
+              "description": "Health-check deadline when native interfaces are enabled. Includes SDK and MCP setup. Managed plugin package preparation has a separate allowance.",
               "exclusiveMinimum": 0,
               "maximum": 75,
               "type": "number"
@@ -1513,7 +1513,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "2c985d90ecfe76adbbe7cf9ca292bde620ad6f99e8f5ef861cfd192e7a453891",
+      "sha256": "d4e605df43d35ce906a2a269f057ee2d1a7dce4f05208e0ba73b3fe484935fa6",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {

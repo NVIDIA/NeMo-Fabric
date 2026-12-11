@@ -260,6 +260,7 @@ class Runtime:
         absorb_result: bool = True,
         invocation_claimed: bool = False,
         allow_plugin_resume: bool = True,
+        deadline_millis: int | None = None,
         timeout_seconds: float | None = None,
     ) -> RunResult:
         cancelled = threading.Event()
@@ -288,8 +289,8 @@ class Runtime:
                     request_json = json.dumps(payload)
                     if openai_stream_transport is None:
                         if (
-                            allow_plugin_resume
-                            and self._automatic_plugin_resume
+                            self._automatic_plugin_resume
+                            and deadline_millis is None
                             and self._runtime.adapter_id == "nvidia.fabric.hermes"
                         ):
                             from nemo_fabric._plugin_resume import invoke_with_resume
@@ -325,7 +326,9 @@ class Runtime:
                                     attempted=self._plugin_resume_attempts,
                                     logical_requests=self._plugin_logical_requests,
                                     should_resume=lambda: (
-                                        not self._closing and not cancelled.is_set()
+                                        allow_plugin_resume
+                                        and not self._closing
+                                        and not cancelled.is_set()
                                     ),
                                     replacement_lock=self._plugin_resume_lock,
                                     dispatch_lock=self._plugin_dispatch_lock,
@@ -346,6 +349,11 @@ class Runtime:
                             **(
                                 {"timeout_seconds": timeout_seconds}
                                 if timeout_seconds is not None
+                                else {}
+                            ),
+                            **(
+                                {"deadline_millis": deadline_millis}
+                                if deadline_millis is not None
                                 else {}
                             ),
                         )
@@ -934,24 +942,34 @@ class Runtime:
         native = self._client._require_native_module("steer")
         try:
             with self._client._runtime_records_lock:
-                plan, handle = self._plan, self._runtime
-                reference = handle.session_ref
-                continuation = (
-                    self._plugin_logical_requests.get((reference.session_id, request_id))
-                    if reference is not None
-                    else None
+                target = (
+                    self._runtime.agent_name,
+                    self._runtime.runtime_id,
+                    request_id,
                 )
-            dispatched_request_id = (
-                continuation["request_id"]
-                if continuation is not None
-                and continuation["runtime_id"] == handle.runtime_id
-                else request_id
-            )
             deadline = started + request.timeout_seconds
             if deadline_monotonic is not None:
                 deadline = min(deadline, deadline_monotonic)
 
             def dispatch() -> str:
+                nonlocal target
+                with self._client._runtime_records_lock:
+                    plan, handle = self._plan, self._runtime
+                    reference = handle.session_ref
+                    continuation = (
+                        self._plugin_logical_requests.get(
+                            (reference.session_id, request_id)
+                        )
+                        if reference is not None
+                        else None
+                    )
+                dispatched_request_id = (
+                    continuation["request_id"]
+                    if continuation is not None
+                    and continuation["runtime_id"] == handle.runtime_id
+                    else request_id
+                )
+                target = (handle.agent_name, handle.runtime_id, dispatched_request_id)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return json.dumps(
@@ -993,21 +1011,17 @@ class Runtime:
             )
             if raw is None:
                 return SteerReport(
-                    agent_name=handle.agent_name,
-                    runtime_id=handle.runtime_id,
+                    agent_name=target[0],
+                    runtime_id=target[1],
                     request_id=request_id,
                     invocation_id=None,
                     outcome="unknown",
                     reason_code="control_unconfirmed",
                 )
             report = SteerReport.from_mapping(json.loads(raw))
-            if (report.agent_name, report.runtime_id, report.request_id) != (
-                handle.agent_name,
-                handle.runtime_id,
-                dispatched_request_id,
-            ):
+            if (report.agent_name, report.runtime_id, report.request_id) != target:
                 raise ValueError("mismatched target")
-            if dispatched_request_id != request_id:
+            if report.request_id != request_id:
                 return report.model_copy(update={"request_id": request_id})
             return report
         except FabricError:

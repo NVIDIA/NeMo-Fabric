@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use nemo_fabric_core::{
     AdapterDescriptor, AdapterTargetDescriptor, EnvironmentHandle, EnvironmentReference,
@@ -484,24 +484,57 @@ fn check_service(py: Python<'_>, service_json: String, request_json: String) -> 
 
 /// Invoke a previously started runtime and return RunResult JSON.
 #[pyfunction]
-#[pyo3(signature = (plan_json, runtime_json, request_json, *, timeout_seconds = None))]
+#[pyo3(signature = (plan_json, runtime_json, request_json, *, timeout_seconds = None, deadline_millis = None))]
 fn invoke_runtime(
     py: Python<'_>,
     plan_json: String,
     runtime_json: String,
     request_json: String,
     timeout_seconds: Option<f64>,
+    deadline_millis: Option<u64>,
 ) -> PyResult<String> {
+    let started_at = Instant::now();
+    let wall_started_at = deadline_millis.map(|_| {
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+    });
     let plan = parse_run_plan(plan_json)?;
     let runtime = parse_runtime_handle(runtime_json)?;
     let request = parse_run_request(request_json)?;
     let result = py
         .detach(|| {
-            nemo_fabric_core::runtime::invoke_runtime_with_timeout(
+            let timeout_seconds =
+                if let Some((deadline, wall_started_at)) = deadline_millis.zip(wall_started_at) {
+                    let remaining = Duration::from_millis(deadline)
+                        .checked_sub(wall_started_at)
+                        .filter(|duration| !duration.is_zero())
+                        .ok_or_else(|| FabricError::AdapterLifecycleOperation {
+                            operation: "invoke",
+                            runtime_id: runtime.runtime_id.clone(),
+                            code: "invocation_deadline_elapsed".into(),
+                            message: "The deadline expired before the invocation was dispatched."
+                                .into(),
+                            diagnostics: String::new(),
+                            metadata: Default::default(),
+                        })?
+                        .as_secs_f64();
+                    Some(timeout_seconds.map_or(remaining, |timeout| {
+                        if remaining < timeout {
+                            remaining
+                        } else {
+                            timeout
+                        }
+                    }))
+                } else {
+                    timeout_seconds
+                };
+            nemo_fabric_core::runtime::invoke_runtime_with_timeout_from(
                 &plan,
                 &runtime,
                 request,
                 timeout_seconds,
+                started_at,
             )
         })
         .map_err(to_py_error)?;

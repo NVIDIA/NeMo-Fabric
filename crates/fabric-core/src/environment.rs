@@ -34,6 +34,41 @@ use crate::runtime::{
 };
 use crate::task_command::{TaskCommand, TaskCommandResponse};
 
+#[cfg(unix)]
+pub(crate) fn write_pipe_with_deadline(
+    stdin: &mut ChildStdin,
+    encoded: &[u8],
+    deadline: Option<Instant>,
+) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let descriptor = stdin.as_raw_fd();
+    // The owned pipe remains nonblocking for subsequent bounded writes.
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut remaining = encoded;
+    while !remaining.is_empty() {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        match stdin.write(remaining) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(written) => remaining = &remaining[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                let wait = Duration::from_millis(5);
+                thread::sleep(deadline.map_or(wait, |deadline| {
+                    wait.min(deadline.saturating_duration_since(Instant::now()))
+                }));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 const OPEN_SHELL_PROVIDER_ID: &str = "openshell";
 const OPEN_SHELL_PROVIDER_COMMAND: &str = "fabric-environment-openshell";
 const OPEN_SHELL_PROVIDER_COMMAND_ENV: &str = "NEMO_FABRIC_OPEN_SHELL_PROVIDER";
@@ -1272,31 +1307,7 @@ impl ProviderProcess {
         self.response_limits
             .send(response_limit)
             .map_err(|_| std::io::ErrorKind::BrokenPipe)?;
-        use std::os::fd::AsRawFd;
-        let descriptor = self.stdin.as_raw_fd();
-        // The owned pipe remains nonblocking for subsequent bounded writes.
-        let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
-        if flags < 0
-            || unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        let mut remaining = encoded;
-        while !remaining.is_empty() {
-            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                return Err(std::io::ErrorKind::TimedOut.into());
-            }
-            match self.stdin.write(remaining) {
-                Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
-                Ok(written) => remaining = &remaining[written..],
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(5))
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(())
+        write_pipe_with_deadline(&mut self.stdin, encoded, deadline)
     }
 
     #[cfg(not(unix))]

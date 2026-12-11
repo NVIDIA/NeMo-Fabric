@@ -205,6 +205,7 @@ class HermesRuntime:
         self._agent: Any = None
         self._relay_plugin_config: dict[str, Any] | None = None
         self._relay_plugin_config_path: Path | None = None
+        self._preparing_invoke = False
         self._active_invoke_task: asyncio.Task[tuple[dict[str, Any], str]] | None = None
         self._interfaces = interfaces.InterfaceChildren()
         self._mounted_plugin_links: list[Path] = []
@@ -228,8 +229,7 @@ class HermesRuntime:
             )
 
         self._stopping = False
-        # startup_timeout_seconds bounds all of start, so Fabric's start limit
-        # can't expire first.
+        # Count SDK preparation toward the health deadline of enabled interfaces.
         started_at = asyncio.get_running_loop().time()
         try:
             agent_config = payload.get("config")
@@ -293,7 +293,7 @@ class HermesRuntime:
                 runtime_context,
                 [
                     *(name for _, name in plugins.enabled_ids(self._settings)),
-                    *retained.get("enabled", []),
+                    *plugins.effective_enabled(retained),
                 ],
             )
             # An abruptly ended runtime can leave credentials and attachment
@@ -450,7 +450,7 @@ class HermesRuntime:
                     plugins.check_enabled(
                         [
                             ("Hermes retained plugins", name)
-                            for name in effective.get("enabled", [])
+                            for name in plugins.effective_enabled(effective)
                         ],
                         manager.list_plugins(),
                         effective.get("disabled", []),
@@ -616,6 +616,12 @@ class HermesRuntime:
                 "Hermes invocation does not match the active runtime",
             )
 
+        if self._preparing_invoke or self._active_invoke_task is not None:
+            raise lifecycle.LifecycleError(
+                "hermes_invocation_in_progress",
+                "Hermes runtime already has an active invocation",
+            )
+
         if self._native_session and self._native_session.recovery_required:
             if not request.acknowledge_recovery:
                 return AgentRunResult(
@@ -646,7 +652,15 @@ class HermesRuntime:
             else None
         )
 
-        await self._authenticate_mcp_servers()
+        self._preparing_invoke = True
+        try:
+            await self._authenticate_mcp_servers()
+        finally:
+            self._preparing_invoke = False
+        if self._stopping or not self._started:
+            raise lifecycle.LifecycleError(
+                "hermes_runtime_not_started", "Hermes runtime is stopping"
+            )
 
         def run_hermes_turn() -> tuple[dict[str, Any], str]:
             native_session = self._native_session
@@ -709,11 +723,6 @@ class HermesRuntime:
         # Hermes' upstream Relay integration drives async Relay hooks from its
         # synchronous agent loop. Run that loop outside this lifecycle server's
         # event-loop thread so Hermes can own its Relay event loop.
-        if self._active_invoke_task is not None:
-            raise lifecycle.LifecycleError(
-                "hermes_invocation_in_progress",
-                "Hermes runtime already has an active invocation",
-            )
         if self._native_session:
             self._native_session.begin_turn(runtime_context)
         invoke_task = asyncio.create_task(asyncio.to_thread(run_hermes_turn))
@@ -792,6 +801,11 @@ class HermesRuntime:
                 "code": "hermes_plugin_state_unavailable",
                 "message": "Hermes plugin state could not be inspected",
             }
+        if self._plugin_validation_error is not None:
+            output["plugin_error"] = {
+                "code": self._plugin_validation_error.code,
+                "message": self._plugin_validation_error.message,
+            }
         error = None
         if failed:
             if isinstance(reported_error, dict):
@@ -853,18 +867,11 @@ class HermesRuntime:
         from hermes_cli.plugins import get_plugin_manager
 
         section = plugins.read_native_section(self._hermes_home)
-        observed = plugins.observed_plugins(
-            section.get("enabled", []),
+        return plugins.observed_plugins(
+            plugins.effective_enabled(section),
             get_plugin_manager().list_plugins(),
             disabled=section.get("disabled", []),
         )
-        if self._plugin_validation_error is not None:
-            for row in observed:
-                row["error"] = {
-                    "code": self._plugin_validation_error.code,
-                    "message": self._plugin_validation_error.message,
-                }
-        return observed
 
     def _plugin_observation(self) -> dict[str, Any] | None:
         if (

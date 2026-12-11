@@ -536,14 +536,16 @@ impl RuntimeAdapter for OpenShellRuntimeAdapter {
         plan: &RunPlan,
         runtime: &RuntimeHandle,
         mut request: RunRequest,
-        timeout_seconds: Option<f64>,
+        deadline: Option<Instant>,
     ) -> Result<RunResult> {
-        let timeout = match timeout_seconds {
-            Some(_) => bounded_invoke_timeout(plan, timeout_seconds)?,
+        let wall_now = SystemTime::now();
+        let timeout = match deadline {
+            Some(deadline) => LocalInvokeTiming::Deadline(deadline)
+                .remaining(AdapterLifecycleOperation::Invoke, &runtime.runtime_id)?,
             None => None,
         };
         let deadline_millis = timeout
-            .and_then(|budget| SystemTime::now().checked_add(budget))
+            .and_then(|budget| wall_now.checked_add(budget))
             .and_then(|deadline| deadline.duration_since(UNIX_EPOCH).ok())
             .and_then(|deadline| u64::try_from(deadline.as_millis()).ok());
         let transport_timeout = timeout
