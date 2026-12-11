@@ -815,7 +815,8 @@
               "ready"
             ]
           },
-          "session_resume": true
+          "session_resume": true,
+          "steering": true
         },
         "config": {
           "accepts": [
@@ -1332,7 +1333,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "3873209d1c07c9047400f5eaeba7dd974f0ec398c55cd3cd5321239fe25fc776",
+      "sha256": "312e9d361f1dc3fdd369d231923b254e160267eb02c7288c0e90ea99df2805f7",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {
@@ -2967,6 +2968,11 @@
               "exclusiveMinimum": 0,
               "type": "number"
             },
+            "relay_plugin_path": {
+              "description": "Folder of an installed nemo-relay-openclaw 0.11.x package, loaded into a NeMo Fabric-owned Gateway when Relay telemetry is enabled. Relative paths are resolved from the NeMo Fabric base directory. Attached Gateways reject it.",
+              "minLength": 1,
+              "type": "string"
+            },
             "shutdown_timeout_seconds": {
               "default": 15,
               "description": "Maximum graceful Gateway shutdown time before forced termination. NeMo Fabric allows 30 seconds for the complete adapter stop. Leave time for cleanup within that limit.",
@@ -3072,6 +3078,17 @@
               "last_wins"
             ]
           }
+        },
+        "telemetry": {
+          "providers": {
+            "relay": {
+              "outputs": [
+                "atif",
+                "otel",
+                "openinference"
+              ]
+            }
+          }
         }
       },
       "ecosystem": "python",
@@ -3079,7 +3096,7 @@
         "name": "nemo-fabric-adapters-openclaw",
         "version": "0.8.0"
       },
-      "sha256": "3ddfca548e19e98c595d14819d85386f07aeaa6d20c46387a2cfa1565f8cd38f",
+      "sha256": "cffda0bbe7f43c8573176d80adde09c4568e9d481379d8783215d3378ba8607d",
       "source": "adapters/python/openclaw/openclaw.fabric-adapter.json"
     },
     "nvidia.fabric.opencode": {

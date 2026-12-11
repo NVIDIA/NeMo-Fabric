@@ -28,6 +28,10 @@ pub enum SchemaName {
     SessionRef,
     /// Typed selected software report used by SDK and lifecycle transports.
     ExecutionEvidence,
+    /// Request to steer an active invocation.
+    SteerRequest,
+    /// Report for one steer operation.
+    SteerReport,
     /// Public health request.
     CheckRequest,
     /// Public health report.
@@ -88,7 +92,9 @@ pub enum SchemaName {
 
 impl SchemaName {
     /// All public schemas in stable output order.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 32] = [
+        Self::SteerRequest,
+        Self::SteerReport,
         Self::SessionRef,
         Self::ExecutionEvidence,
         Self::CheckRequest,
@@ -124,6 +130,8 @@ impl SchemaName {
     /// Stable file stem for this schema.
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::SteerRequest => "steer-request",
+            Self::SteerReport => "steer-report",
             Self::SessionRef => "session-ref",
             Self::ExecutionEvidence => "execution-evidence",
             Self::CheckRequest => "check-request",
@@ -189,6 +197,8 @@ impl SchemaName {
             "execution-evidence" | "execution_evidence" => Ok(Self::ExecutionEvidence),
             "check-request" | "check_request" => Ok(Self::CheckRequest),
             "check-report" | "check_report" => Ok(Self::CheckReport),
+            "steer-request" => Ok(Self::SteerRequest),
+            "steer-report" => Ok(Self::SteerReport),
             "adapter-check-request" | "adapter_check_request" => Ok(Self::AdapterCheckRequest),
             "adapter-check-result" | "adapter_check_result" => Ok(Self::AdapterCheckResult),
             "agent" => Ok(Self::Agent),
@@ -235,6 +245,8 @@ impl SchemaName {
 /// Generate one schema as a JSON value.
 pub fn generate_schema(schema: SchemaName) -> Result<Value> {
     match schema {
+        SchemaName::SteerRequest => to_value(schema_for!(crate::SteerRequest)),
+        SchemaName::SteerReport => to_value(schema_for!(crate::SteerReport)),
         SchemaName::SessionRef => to_value(schema_for!(crate::SessionRef)),
         SchemaName::ExecutionEvidence => {
             to_value(schema_for!(crate::provenance::ExecutionEvidence))

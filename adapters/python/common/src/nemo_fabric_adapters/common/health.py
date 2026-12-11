@@ -9,9 +9,11 @@ import asyncio
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
@@ -19,7 +21,9 @@ from typing import Any
 
 from nemo_fabric_adapter_contract.models import AdapterCheckRequest, AdapterCheckResult
 
-_LIMIT = 16 * 1024
+# Covers three 1,024-character IDs and 2,048 characters of guidance,
+# including ASCII-escaped Unicode in both JSON layers and envelope overhead.
+_LIMIT = 128 * 1024
 
 
 def unobserved_health(reason: str) -> dict[str, Any]:
@@ -72,10 +76,15 @@ class _HealthServer:
                 await self.server.wait_closed()
 
 
+_MAX_CONTROL_REQUESTS = 32
+
+
 async def serve_health(
     runtime_id: str,
     directory: str | Path,
     probe: Callable[[str], Awaitable[dict[str, Any]]],
+    *,
+    control: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
 ) -> _HealthServer:
     """Publish an authenticated loopback endpoint for one adapter host.
 
@@ -84,6 +93,8 @@ async def serve_health(
     """
     token = secrets.token_hex(32)
     state = _HealthServer(Path(directory) / "health.endpoint.json")
+    control_nonces: dict[str, int] = {}
+    active_controls = 0
 
     def proof(direction: str, nonce: str, payload: str) -> str:
         return hmac.new(
@@ -93,6 +104,7 @@ async def serve_health(
     async def handle(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
+        nonlocal active_controls
         task = asyncio.current_task()
         state.tasks.add(task)
         try:
@@ -125,9 +137,78 @@ async def serve_health(
                     )
                 ):
                     return
-                request = AdapterCheckRequest.from_mapping(
-                    json.loads(payload, object_pairs_hook=_unique)
-                )
+                decoded = json.loads(payload, object_pairs_hook=_unique)
+                if (
+                    isinstance(decoded, dict)
+                    and decoded.get("operation") == "steer"
+                    and control is not None
+                ):
+                    required = {
+                        "operation",
+                        "runtime_id",
+                        "invocation_id",
+                        "timeout_seconds",
+                        "deadline_millis",
+                        "message",
+                    }
+                    timeout = decoded.get("timeout_seconds")
+                    expiry = decoded.get("deadline_millis")
+                    now = int(time.time() * 1000)
+                    if (
+                        set(decoded) != required
+                        or decoded.get("runtime_id") != runtime_id
+                        or any(
+                            not isinstance(decoded.get(key), str)
+                            or not decoded[key].strip()
+                            or len(decoded[key]) > 1024
+                            or "\0" in decoded[key]
+                            for key in ("runtime_id", "invocation_id")
+                        )
+                        or type(timeout) not in (int, float)
+                        or not math.isfinite(timeout)
+                        or not 0 < timeout <= 300
+                        or type(expiry) is not int
+                        or not now < expiry <= now + 300_000
+                        or nonce in control_nonces
+                        or not isinstance(decoded.get("message"), str)
+                        or not decoded["message"].strip()
+                        or len(decoded["message"]) > 2048
+                    ):
+                        return
+                    for previous, expires in tuple(control_nonces.items()):
+                        if expires <= now:
+                            del control_nonces[previous]
+                    if len(control_nonces) >= 1024:
+                        return
+                    control_nonces[nonce] = expiry
+                    deadline = decoded.get("deadline_millis")
+                    control_timeout = (
+                        min(timeout, max(0.0, deadline / 1000 - time.time()))
+                        if deadline is not None
+                        else timeout
+                    )
+                    if active_controls >= _MAX_CONTROL_REQUESTS:
+                        result = {"outcome": "rejected", "reason_code": "control_busy"}
+                    else:
+                        active_controls += 1
+                        try:
+                            async with asyncio.timeout(control_timeout):
+                                result = await control(decoded)
+                        finally:
+                            active_controls -= 1
+                    payload = json.dumps(result, separators=(",", ":"), allow_nan=False)
+                    writer.write(
+                        json.dumps(
+                            {
+                                "payload": payload,
+                                "proof": proof("response", nonce, payload),
+                            }
+                        ).encode()
+                        + b"\n"
+                    )
+                    await writer.drain()
+                    return
+                request = AdapterCheckRequest.from_mapping(decoded)
             except Exception:
                 return
             if request.runtime_id != runtime_id:
