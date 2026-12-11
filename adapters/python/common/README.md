@@ -134,9 +134,9 @@ healthy fails when the budget expires and is stopped.
 The adapters retain its log for diagnosis. Local Python hosts separately enforce
 a 90-second adapter startup limit.
 
-Relay 0.11 includes the
+Relay 1.0 includes the
 [upstream startup-memory fix](https://github.com/NVIDIA/NeMo-Relay/pull/1375)
-introduced in Relay 0.10.3. NeMo Fabric supports the `>=0.9,<0.12` CLI range.
+introduced in Relay 0.10.3. NeMo Fabric supports the `>=1.0,<1.1` CLI range for Claude and Codex.
 
 ## Runtime Health
 

@@ -9,8 +9,9 @@ from typing import Any
 
 RELAY_MINIMUM_VERSION = (0, 11, 0)
 RELAY_MAXIMUM_VERSION = (0, 12, 0)
-RELAY_CLI_MINIMUM_VERSION = (0, 9, 0)
-RELAY_CLI_MAXIMUM_VERSION = (0, 12, 0)
+RELAY_CLI_MINIMUM_VERSION = (1, 0, 0)
+RELAY_CLI_MAXIMUM_VERSION = (1, 1, 0)
+RELAY_CLI_SUPPORTED_RANGE = ">=1.0.0,<1.1.0"
 
 
 def is_supported_relay_version(version: tuple[int, int, int]) -> bool:

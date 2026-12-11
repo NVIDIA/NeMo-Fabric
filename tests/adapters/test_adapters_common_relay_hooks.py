@@ -24,6 +24,7 @@ CLAUDE_EXPECTED_EVENTS = (
     "PreCompact",
     "PostCompact",
     "SessionEnd",
+    "StopFailure",
 )
 CODEX_EXPECTED_EVENTS = (
     "SessionStart",
@@ -35,6 +36,8 @@ CODEX_EXPECTED_EVENTS = (
     "Stop",
     "PreCompact",
     "PostCompact",
+    "SessionEnd",
+    "Interrupt",
 )
 
 
@@ -110,7 +113,11 @@ def test_render_relay_hooks_enforces_tool_checks_with_delivery_timeout_margin(ag
         command = groups[0]["hooks"][0]
         policy = "--fail-closed" if event == "PreToolUse" else "--fail-open"
         assert command["command"].endswith(f"hook-forward {agent} {policy}")
-        assert command["timeout"] > 35
+        if agent == "codex" and event in {"SessionEnd", "Interrupt"}:
+            # Codex clamps teardown hooks to 3 seconds; Relay's bundle matches.
+            assert command["timeout"] == 3
+        else:
+            assert command["timeout"] > 35
         assert ("relay_tool_check.py" in command["command"]) == (
             agent == "codex" and event == "PreToolUse"
         )
