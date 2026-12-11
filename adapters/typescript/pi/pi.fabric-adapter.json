@@ -1,4 +1,15 @@
 {
+  "maintenance": {
+    "tier": 0,
+    "status": "Maintained",
+    "maintainers": [
+      {
+        "name": "Yuchen Zhang",
+        "email": "yuchenz@nvidia.com",
+        "github": "yczhang-nv"
+      }
+    ]
+  },
   "contract_version": "fabric.adapter/v1alpha2",
   "adapter_id": "nvidia.fabric.pi",
   "adapter_kind": "process",

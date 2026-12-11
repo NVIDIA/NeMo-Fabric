@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Tier-0 harness adapter maintainers, ordered alphabetically by harness.
+# Linux MAINTAINERS-style fields: M = maintainer, S = status, F = owned files.
+# M uses full names and NVIDIA email addresses. Project additions:
+# G = GitHub handle for each M, in the same order; A = adapter ID.
+# T = support tier (0 denotes the tier-0 harness set).
+# F paths are repository-relative CODEOWNERS patterns; a trailing / is recursive.
+# Repeat M/G pairs and F for multiple maintainers and paths. See CONTRIBUTING.md.
+# Edit this registry, then run just adapter-maintainers and just adapter-catalog.
+
+CLAUDE
+A: nvidia.fabric.claude
+T: 0
+M: Ajay Thorve <athorve@nvidia.com>
+G: @AjayThorve
+S: Maintained
+F: adapters/python/claude/
+
+CODEX
+A: nvidia.fabric.codex
+T: 0
+M: Ajay Thorve <athorve@nvidia.com>
+G: @AjayThorve
+S: Maintained
+F: adapters/python/codex/
+
+HERMES
+A: nvidia.fabric.hermes
+T: 0
+M: Sara Tadayon <stadayon@nvidia.com>
+G: @sara-tadayon-nv
+S: Maintained
+F: adapters/python/hermes/
+
+OPENCLAW
+A: nvidia.fabric.openclaw
+T: 0
+M: Sara Tadayon <stadayon@nvidia.com>
+G: @sara-tadayon-nv
+S: Maintained
+F: adapters/python/openclaw/
+
+PI
+A: nvidia.fabric.pi
+T: 0
+M: Yuchen Zhang <yuchenz@nvidia.com>
+G: @yczhang-nv
+S: Maintained
+F: adapters/typescript/pi/

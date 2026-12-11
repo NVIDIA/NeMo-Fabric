@@ -5,6 +5,15 @@
 exclude: '^skills/[^/]+/(?:BENCHMARK\.md|skill-card\.md|skill\.oms\.sig)$'
 
 repos:
+  - repo: local
+    hooks:
+      - id: adapter-maintainers
+        name: adapter maintainer metadata and review ownership
+        entry: python3 scripts/ci/generate_adapter_maintainers.py --check
+        language: system
+        files: '^(MAINTAINERS|\.github/CODEOWNERS|scripts/ci/generate_adapter_maintainers\.py)$|\.fabric-adapter\.json$'
+        pass_filenames: false
+
   # SPDX copyright header check
   - repo: local
     hooks:

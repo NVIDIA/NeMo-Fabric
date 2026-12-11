@@ -23,6 +23,49 @@ vulnerabilities through a public issue or pull request; follow the [security
 policy](SECURITY.md). Public issue and pull request comments remain welcome and
 do not require developer access.
 
+## Tier-0 Adapter Maintainers
+
+The root [MAINTAINERS](MAINTAINERS) registry names the maintainers for the
+tier-0 harness adapters:
+
+| Harness adapters | Maintainer | NVIDIA email |
+| --- | --- | --- |
+| Claude, Codex | Ajay Thorve | <athorve@nvidia.com> |
+| Hermes, OpenClaw | Sara Tadayon | <stadayon@nvidia.com> |
+| Pi | Yuchen Zhang | <yuchenz@nvidia.com> |
+
+Tier 0 identifies the primary maintained harness adapters listed above.
+
+The registry follows the Linux MAINTAINERS style: `M:` names a maintainer,
+`S:` records maintenance status, and repeated `F:` lines identify owned files.
+Maintainers use `Full Name <email@nvidia.com>` in `M:`. This repository adds
+`G:` for each maintainer's GitHub handle in the same order, `A:` for the adapter
+ID, and `T:` for its tier. `F:` identifies the repository-relative adapter
+package directory, with trailing `/` matching its entire directory tree.
+
+To change ownership, edit `MAINTAINERS`, then run:
+
+```bash
+just adapter-maintainers
+just adapter-catalog
+```
+
+Commit the generated `maintenance` blocks in the adapter descriptors (including
+CLI scaffold assets and SWE-bench example copies), the
+catalog, and the generated section of `.github/CODEOWNERS`. The descriptor
+block is informational metadata carried through the descriptor's existing
+additive fields. CI checks that ownership matches the registry.
+
+GitHub requests the named maintainer and `@nvidia/nemo-fabric-reviewers` for PRs
+touching the corresponding adapter directory under `adapters/`. Each directory
+rule lists both owners explicitly. Tests, fixtures, CLI assets, and examples
+use the repository's existing ownership rules. Drafts receive
+requests when marked ready for review. Requests use CODEOWNERS from the PR's
+base branch, so ownership starts working after that branch contains the change.
+Each named maintainer must retain repository write access. Either the named
+maintainer or a member of the reviewer team can provide the required code-owner
+approval. This lets another reviewer approve a PR authored by the maintainer.
+
 ## Development Setup
 
 This section collects the setup steps needed before building, testing, or
