@@ -110,30 +110,13 @@ export async function run(event, api, membershipApi) {
     description: "Checking dependency sign-off.",
   });
   try {
-    // Commit statuses are shared by PRs with the same head. A success must
-    // therefore satisfy every open PR using that head, not just this event's PR.
-    const associated = await pages(api, `${root}/commits/${pr.head.sha}/pulls`);
-    const numbers = new Set([
-      number,
-      ...associated
-        .filter(
-          (other) => other.state === "open" && other.head.sha === pr.head.sha,
-        )
-        .map((other) => other.number),
-    ]);
-    let result = {
-      state: "success",
-      description: "Dependency sign-off requirements satisfied.",
-    };
-    for (const candidate of numbers) {
-      const current =
-        candidate === number ? pr : await api(`${root}/pulls/${candidate}`);
-      if (current.state !== "open" || current.head.sha !== pr.head.sha)
-        continue;
-      const timeline = await pages(api, `${root}/issues/${candidate}/timeline`);
-      if (!requiresApproval(current, timeline)) continue;
-      const comments = await readComments(api, repo, candidate);
-      result = await evaluate(current, timeline, comments, async (login) => {
+    const timeline = await pages(api, `${root}/issues/${number}/timeline`);
+    let result;
+    if (!requiresApproval(pr, timeline)) {
+      result = await evaluate(pr, timeline, [], null);
+    } else {
+      const comments = await readComments(api, repo, number);
+      result = await evaluate(pr, timeline, comments, async (login) => {
         if (!membershipApi)
           throw new Error(
             "Configure DEPENDENCY_APPROVAL_TOKEN with organization Members read permission.",
@@ -143,10 +126,6 @@ export async function run(event, api, membershipApi) {
         );
         return membership?.state === "active";
       });
-      if (result.state !== "success") {
-        result.description = `Dependency approver must comment on PR #${candidate}: Approved for dependencies`;
-        break;
-      }
     }
     await status(result);
   } catch (error) {

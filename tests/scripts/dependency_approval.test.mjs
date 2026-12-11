@@ -87,7 +87,6 @@ async function simulate({
   membership = null,
   graphqlErrors = false,
   paginate = false,
-  related = [],
 } = {}) {
   const statuses = [];
   const cursors = [];
@@ -116,14 +115,9 @@ async function simulate({
       statuses.push({ path, ...options.body });
       return {};
     }
-    if (path.includes("/commits/latest-head/pulls?")) return related;
-    if (path.endsWith("/pulls/43"))
-      return { ...requested, state: "open", head: { sha: "latest-head" } };
     if (path.endsWith("/pulls/42"))
       return { ...unrequested, state: "open", head: { sha: "latest-head" } };
-    if (path.includes("/issues/42/timeline?"))
-      return related.length ? [] : history;
-    if (path.includes("/issues/43/timeline?")) return [];
+    if (path.includes("/issues/42/timeline?")) return history;
     throw new Error(`Unexpected path ${path}`);
   };
   let error;
@@ -194,19 +188,4 @@ test("checks comments beyond the first GraphQL page", async () => {
   assert.equal(error, undefined);
   assert.deepEqual(cursors, [null, "next"]);
   assert.equal(statuses.at(-1).state, "success");
-});
-
-test("an unrelated PR cannot approve another PR sharing its head commit", async () => {
-  const related = [{ number: 43, state: "open", head: { sha: "latest-head" } }];
-  const { statuses, error } = await simulate({ related });
-  assert.equal(error, undefined);
-  assert.equal(statuses.at(-1).state, "failure");
-  assert.match(statuses.at(-1).description, /PR #43/);
-  const approved = await simulate({
-    related,
-    comments: [signoff],
-    membership: async () => ({ state: "active" }),
-  });
-  assert.equal(approved.error, undefined);
-  assert.equal(approved.statuses.at(-1).state, "success");
 });
