@@ -223,7 +223,7 @@ harness:
 
 - **`bundled.entries`:** Plugins that ship with Hermes, keyed by registry key or manifest name. `enabled: false` turns off a plugin Hermes loads by default.
 - **`external`:** Plugin folders that something else provides, such as a mounted volume. The adapter links each folder into `$HERMES_HOME/plugins` for the runtime's lifetime. Make the Python dependencies importable and set `enabled: true` to load a plugin.
-- **Agent-installed plugins** use Hermes's native install and enable commands. NeMo Fabric preserves the agent's choices and gives explicit Fabric settings priority.
+- **Agent-installed plugins** use Hermes's native install and enable commands. Settings in `harness.settings` take precedence over the agent's saved choices.
 - **Entries:** Each takes `enabled`, `config` (written to `plugins.entries.<id>.settings`), and `capabilities` (written to `plugins.entries.<id>.granted_capabilities`). A plugin id may appear in only one section.
 - **Hermes controls:** `load_timeout_seconds`, `hook_callback_timeout`, `clone_timeout_seconds`, `auto_update_check_hours`, `auto_apply`, `isolation`, and `host.launcher` are written as they are.
 
