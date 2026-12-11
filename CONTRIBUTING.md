@@ -23,27 +23,6 @@ vulnerabilities through a public issue or pull request; follow the [security
 policy](SECURITY.md). Public issue and pull request comments remain welcome and
 do not require developer access.
 
-## Dependency Approval
-
-When `NVIDIA/nemo-fabric-dep-approvers` is requested to review a pull request,
-an active member of that team must post a comment containing exactly
-`Approved for dependencies`. A review with that exact body also counts.
-A normal GitHub approval alone does not provide dependency sign-off.
-The requirement remains after the team request is fulfilled or removed.
-Editing or deleting the sign-off, or dismissing its review, reruns the check.
-Sign-off currently applies to the pull request and persists across new commits;
-approvers should review subsequent dependency changes before merge.
-
-Repository administrators must enable the **Dependency approval** required
-status check in the branch rules for each protected target branch. The workflow
-must be present on the default branch before it can enforce this policy.
-Configure the `DEPENDENCY_APPROVAL_TOKEN` Actions secret with an organization
-credential that can read membership of `nemo-fabric-dep-approvers` (a GitHub App
-or fine-grained token with organization **Members: read**, or an authorized
-classic token with `read:org`). The workflow uses this credential only for
-membership lookup; its standard Actions token reads PR data and writes commit
-statuses. Missing credentials or lookup failures cannot satisfy the check.
-
 ## Development Setup
 
 This section collects the setup steps needed before building, testing, or
