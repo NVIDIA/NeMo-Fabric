@@ -95,6 +95,7 @@ def test_pi_descriptor_declares_the_supported_surface():
         "cancellation": False,
         "updates": False,
         "service": False,
+        "session_resume": True,
     }
 
     assert descriptor["tool_definition_schema"] == {

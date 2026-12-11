@@ -265,6 +265,7 @@
     "streaming": false,
     "cancellation": false,
     "updates": false,
-    "service": false
+    "service": false,
+    "session_resume": true
   }
 }

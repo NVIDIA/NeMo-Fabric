@@ -76,7 +76,23 @@ jobs:
           toolchain: stable
           cache: false
 
+      # Recent Windows runner images no longer provide unzip for install-action.
+      - name: Install just (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'just-1.50.0-windows.zip'
+          $bin = Join-Path $env:RUNNER_TEMP 'just-1.50.0'
+          Invoke-WebRequest -Uri 'https://github.com/casey/just/releases/download/1.50.0/just-1.50.0-x86_64-pc-windows-msvc.zip' -OutFile $archive -MaximumRetryCount 3
+          $expectedSha256 = '5dc713f049e174e22de41fd06292a26c9b90f2d37c1be9390d2082fe6928b376'
+          $actualSha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($actualSha256 -ne $expectedSha256) { throw 'just archive checksum mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $bin -Force
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $bin 'just.exe') --version
+
       - name: Install just
+        if: runner.os != 'Windows'
         uses: taiki-e/install-action@c070f87102a1c75b3183910f391c1cb887fe13c8 # v2.77.6
         with:
           tool: just@1.50.0
@@ -98,7 +114,7 @@ jobs:
       # installable for leaf adapter development.
       - name: Build SDK with native extension
         run: |
-          uv sync --no-default-groups --group adapter-tests --group collector --group test --extra claude --extra codex --extra deepagents --extra mini-swe-agent --extra openclaw --extra openhands --extra remote-agent ${{ (matrix.python-version == '3.12' || matrix.python-version == '3.13') && '--extra nooa' || '' }} ${{ matrix.python-version != '3.11' && '--extra harbor' || '' }} --extra relay
+          uv sync --no-default-groups --group adapter-tests --group collector --group test --extra claude --extra codex --extra deepagents --extra mini-swe-agent --extra openclaw --extra openhands --extra remote-agent ${{ (matrix.python-version == '3.12' || matrix.python-version == '3.13') && '--extra nooa' || '' }} --extra relay
 
       - name: Set up Node.js
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6
@@ -121,6 +137,10 @@ jobs:
         run: |
           set -euo pipefail
           just --set no_uv true test-python
+
+      - name: Test the Harbor SDK bridge
+        if: matrix.python-version != '3.11'
+        run: just test-python-harbor "${UV_PYTHON:-${{ matrix.python-version }}}"
 
       - name: Test Kiro health with the pinned native CLI
         if: matrix.platform == 'linux-amd64' && matrix.python-version == '3.12'
@@ -189,7 +209,7 @@ jobs:
 
       - name: Build SDK with native extension
         run: |
-          uv sync --no-default-groups --group adapter-tests --group collector --group test --extra claude --extra codex --extra deepagents --extra mini-swe-agent --extra openclaw --extra openhands --extra remote-agent --extra nooa --extra harbor --extra relay
+          uv sync --no-default-groups --group adapter-tests --group collector --group test --extra claude --extra codex --extra deepagents --extra mini-swe-agent --extra openclaw --extra openhands --extra remote-agent --extra nooa --extra relay
 
       - name: Set up Node.js
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6
@@ -262,8 +282,19 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8
 
-      - name: Test ordinary Hermes adapter behavior
-        run: just --set hermes_commit '${{ matrix.hermes.commit }}' test-hermes
+      - name: Set up Node.js for Hermes's frontends
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6
+        with:
+          node-version-file: external/hermes-agent/.nvmrc
+          cache: npm
+          cache-dependency-path: external/hermes-agent/package-lock.json
+
+      - name: Build Hermes's frontends and test the Hermes adapter
+        env:
+          # Fail, rather than skip, the real browser chat and terminal tests.
+          FABRIC_HERMES_REQUIRE_FRONTENDS: '1'
+        # One just call runs the shared install-hermes-agent dependency once.
+        run: just --set hermes_commit '${{ matrix.hermes.commit }}' build-hermes-frontends test-hermes
 
   openclaw-native:
     name: OpenClaw native interfaces (${{ matrix.openclaw.version }}, Python 3.12)
@@ -538,7 +569,23 @@ jobs:
           toolchain: stable
           cache: false
 
+      # Recent Windows runner images no longer provide unzip for install-action.
+      - name: Install just (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'just-1.50.0-windows.zip'
+          $bin = Join-Path $env:RUNNER_TEMP 'just-1.50.0'
+          Invoke-WebRequest -Uri 'https://github.com/casey/just/releases/download/1.50.0/just-1.50.0-x86_64-pc-windows-msvc.zip' -OutFile $archive -MaximumRetryCount 3
+          $expectedSha256 = '5dc713f049e174e22de41fd06292a26c9b90f2d37c1be9390d2082fe6928b376'
+          $actualSha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($actualSha256 -ne $expectedSha256) { throw 'just archive checksum mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $bin -Force
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $bin 'just.exe') --version
+
       - name: Install just
+        if: runner.os != 'Windows'
         uses: taiki-e/install-action@c070f87102a1c75b3183910f391c1cb887fe13c8 # v2.77.6
         with:
           tool: just@1.50.0

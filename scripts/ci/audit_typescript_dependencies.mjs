@@ -57,10 +57,10 @@ const picomatchPackages = {
 };
 
 // Temporary repository-only risk acceptance: NVIDIA/NeMo-Fabric#735.
-// Owner: AnuradhaKaruppiah. Review by 2026-12-09; hard expiry below.
+// Owner: AnuradhaKaruppiah. Review by 2027-01-09 for 0.9; hard expiry below.
 // tar 8 breaks pacote/node-gyp's stream API. This does not approve runtime
 // consumers or release images. Keep IDs, ranges, severities and dev paths exact.
-const tarExpires = "2026-12-10T00:00:00Z";
+const tarExpires = "2027-01-10T00:00:00Z";
 const tarAdvisories = {
   "GHSA-25mm-r35j-6hgm": [">=7.5.22 <8.0.0", "high"],
   "GHSA-mhqm-9wj8-w7r4": ["<8.0.0", "high"],
@@ -81,6 +81,9 @@ const tarAdvisories = {
   "GHSA-72fp-85cc-g945": [">=7.5.22 <8.0.0", "high"],
   "GHSA-xm6h-2993-3ch9": ["<8.0.0", "high"],
   "GHSA-9hmx-4f52-v64x": ["<8.0.0", "high"],
+  "GHSA-9239-v992-p74f": ["<8.0.0", "high"],
+  "GHSA-5qxq-cgm8-6j7r": ["<8.0.0", "high"],
+  "GHSA-343g-5v7x-x325": ["<8.0.0", "high"],
 };
 const tarPackages = {
   tar: { "node_modules/tar": "7.5.24" },
@@ -248,7 +251,7 @@ export function auditDependencies(packageRoot, scope) {
   const counts = checkAudit(report, lockfile, scope);
   const exceptionNames =
     scope === "adapters"
-      ? "Zod (#485), picomatch and tar (#735, expires 2026-12-10 UTC)"
+      ? "Zod (#485), picomatch and tar (#735, expires 2027-01-10 UTC)"
       : "picomatch";
   console.log(
     `npm audit: ${counts.high} high covered by temporary ${exceptionNames} CI exceptions (picomatch review 2026-11-24); ` +

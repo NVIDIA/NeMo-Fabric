@@ -60,6 +60,8 @@ pub use doctor::{DoctorCheck, DoctorReport, DoctorStatus, doctor_plan};
 pub use error::{FabricError, Result, RuntimeCleanupPending};
 pub use provenance::{ExecutionEvidence, ProvenanceConfig};
 pub use resource_snapshot::RuntimeResourceSnapshot;
+pub use runtime::cancel::{CancelReport, CancelRequest, cancel_runtime};
+pub use runtime::steer::{SteerReport, SteerRequest, steer_runtime};
 pub use runtime::{
     AdapterInvocation, ArtifactManifest, ArtifactRef, EnvironmentHandle, EnvironmentReference,
     ErrorInfo, ErrorStage, FabricEvent, InvocationHandle, OpenAiChatCompletionChunk,

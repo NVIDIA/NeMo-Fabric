@@ -3,6 +3,8 @@
 
 """Python SDK surface for NeMo Fabric."""
 
+from nemo_fabric.steer import SteerReport, SteerRequest
+from nemo_fabric.cancel import CancelReport, CancelRequest
 from nemo_fabric.client import Fabric
 from nemo_fabric.check import CheckReport, CheckRequest
 from nemo_fabric.capabilities import AdapterCapabilityProfile
@@ -96,6 +98,10 @@ from nemo_fabric.types import ServiceReference
 from nemo_fabric.types import TelemetryRef
 
 __all__ = [
+    "SteerReport",
+    "SteerRequest",
+    "CancelReport",
+    "CancelRequest",
     "SessionRef",
     "CheckReport",
     "CheckRequest",

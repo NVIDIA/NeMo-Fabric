@@ -1527,6 +1527,7 @@ class RuntimeCapabilities(FabricMapping):
         streaming: Whether event streaming is supported.
         updates: Whether runtime configuration updates are supported.
         cancellation: Whether in-flight cancellation is supported.
+        steering: Whether an active invocation can receive corrections.
         metadata: Additional capability details.
     """
 
@@ -1535,6 +1536,7 @@ class RuntimeCapabilities(FabricMapping):
     streaming: bool
     updates: bool
     cancellation: bool
+    steering: bool
     metadata: Mapping[str, Any]
     _fields = frozenset(
         {
@@ -1543,6 +1545,7 @@ class RuntimeCapabilities(FabricMapping):
             "streaming",
             "updates",
             "cancellation",
+            "steering",
             "metadata",
         }
     )

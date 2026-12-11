@@ -10,17 +10,27 @@ adapters in Harbor tasks. Harbor options select the model, harness, skills, MCP
 servers, tool policy, and telemetry; `FabricAgent` translates them into one
 typed `FabricConfig` for the task run.
 
-Harbor's `skills_dir` is a task-side collection containing `<skill_name>/SKILL.md` directories. The task runner expands its immediate entries into individual NeMo Fabric skills in name order and keeps the configured skills mode: when `config.skills.directories` is set, it appends one `SkillDirectory(skill=...)` entry per task skill; otherwise it appends to `config.skills.paths`. Explicit entries are preserved and paths that resolve to an existing skill entry or path aren't added twice. An empty collection adds no skills. Missing collections and entries without a regular `SKILL.md` file fail before harness execution; skill contents are still validated by the selected adapter. Collection paths are resolved inside the task environment, relative to `fabric_config_base_dir` when not absolute, never through the host filesystem. Use matching NeMo Fabric versions on the host and in the task environment for this transport contract.
-
 Refer to the [Harbor example](../../../../../../../examples/harbor/README.md)
 for runnable SWE-Bench commands, configuration variations, reward checks, and
 Relay artifacts.
+
+## Install
+
+Install `nemo-fabric[harbor]` to use this bridge. The extra requires Harbor
+0.28.x (`harbor>=0.28,<0.29`); the bridge does not support other Harbor
+releases. The `harbor[fabric]` extra installs Harbor's own NeMo Fabric
+integration, which is separate from this bridge and has its own compatibility
+requirements.
+
+## Task Skills
+
+Harbor's `skills_dir` is a task-side collection containing `<skill_name>/SKILL.md` directories. The task runner expands its immediate entries into individual NeMo Fabric skills in name order and keeps the configured skills mode: when `config.skills.directories` is set, it appends one `SkillDirectory(skill=...)` entry per task skill; otherwise it appends to `config.skills.paths`. Explicit entries are preserved and paths that resolve to an existing skill entry or path aren't added twice. An empty collection adds no skills. Missing collections and entries without a regular `SKILL.md` file fail before harness execution; skill contents are still validated by the selected adapter. Collection paths are resolved inside the task environment, relative to `fabric_config_base_dir` when not absolute, never through the host filesystem. Use matching NeMo Fabric versions on the host and in the task environment for this transport contract.
 
 ## Complete Model Configuration
 
 Use `fabric_model_config` for a complete public [`ModelConfig`](https://github.com/NVIDIA/NeMo-Fabric/blob/main/sdk/python/nemo-fabric-runtime/src/nemo_fabric/models.py), including `max_tokens`, `temperature`, `top_p`, `settings`, and adapter-declared top-level extensions. The selected descriptor determines which fields the adapter supports. Unknown fields and invalid values fail host preflight. This option requires host descriptor metadata from the matching catalog or `fabric_adapter_descriptor`.
 
-For programmatic jobs on Harbor 0.24, set `AgentConfig.kwargs["fabric_model_config"]` to `model.model_dump(mode="json")` and include the selected `fabric_adapter_id` in the same kwargs mapping. That Harbor version can reject job resume when a kwarg retains a typed Pydantic object because its saved defaults differ. Direct `FabricAgent` construction also accepts a `ModelConfig` instance.
+For programmatic jobs, set `AgentConfig.kwargs["fabric_model_config"]` to `model.model_dump(mode="json")` and include the selected `fabric_adapter_id` in the same kwargs mapping. Use JSON values in saved job configs so Harbor can resume them. Direct `FabricAgent` construction also accepts a `ModelConfig` instance.
 
 For example, after installing the matching Pi adapter and harness in your task image, configure an unknown model with Pi's top-level catalog metadata:
 
@@ -79,7 +89,7 @@ The task runner writes normalized evidence before exiting nonzero for failed or 
 
 Lifecycle failures before a normalized result is available produce a separate `runner_error` record. Core host-operation deadlines (`host_timeout`) and adapter lifecycle deadlines reported with canonical code `timeout` retain the lifecycle stage and structured `details`. Runtime deadlines include `owner: "fabric_runtime"`, `timeout_seconds`, and `cause_code: "host_timeout"`. Adapters normalize native execution deadlines at their boundary, with their own owner, limit, and native cause; the bridge does not inspect harness IDs, native error-code lists, or diagnostic text.
 
-Only canonical `timeout` failures at stage `invoke` raise Harbor's `AgentTimeoutError` and remain eligible for verification. Startup and shutdown deadlines, ordinary runtime failures, and configuration errors raise `RuntimeError` and skip verification. Equivalent runtime and adapter invocation deadlines use the same policy. The verifier still owns the reward.
+Only canonical `timeout` failures at stage `invoke` raise Harbor's `AgentTimeoutError` and remain eligible for verification. Startup and shutdown deadlines, ordinary runtime failures, and configuration errors raise `RuntimeRequestError` (a `RuntimeError` subclass). Under Harbor 0.28's default error policy, both single-step and multi-step trials skip verification for it, record no valid reward, and retry it when the job allows retries; `AgentTimeoutError` is verified and not retried. Equivalent runtime and adapter invocation deadlines use the same policy. The verifier still owns the reward.
 
 Harbor versions with [phase timeout ownership](https://github.com/harbor-framework/harbor/pull/3376) preserve the inner exception and its actual deadline. Older Harbor versions catch all nested `TimeoutError` subclasses and can still overwrite the trial exception message with their outer budget, even when that budget did not expire. The downloaded NeMo Fabric evidence retains the original deadline and cause in either case; this NeMo Fabric change alone does not fix Harbor's phase ownership.
 
@@ -103,6 +113,42 @@ validated. Check that custom verifiers can use the retained evidence.
 
 The task runner validates telemetry after the one-shot NeMo Fabric runtime shuts down. For Relay trajectories finalized during shutdown, it reads the runtime-owned plugin configuration and collects local ATIF files from that runtime's configured output directory. It validates the trajectory before promoting it to Harbor's `agent/trajectory.json`; ambiguous or malformed artifacts remain telemetry failures rather than changing the verifier reward. Remote-only output and nested filename templates are not collected by this fallback. Adapter invocation results and multi-turn behavior are unchanged.
 
+## Required Trajectory
+
+`--ak 'fabric_trajectory={"required": true}'` requires a valid canonical ATIF
+trajectory for each trial. Host construction selects Relay ATIF from the
+adapter descriptor, enabling Relay when `fabric_telemetry` is unset, and fails
+with `trajectory_unsupported` or `trajectory_source_disabled` otherwise. When it enables Relay this way, raw ATOF export stays off unless `fabric_relay_export` sets `atof.enabled`. The
+task runner writes a `trajectory` verdict into `telemetry-validation.json`.
+After a completed run, the host fetches that verdict and the canonical file,
+checks the hash and Harbor's `Trajectory` model, and raises
+`FabricTrajectoryError` with a `trajectory_*` code when the trajectory is not
+usable. Harbor records the error as `RuntimeRequestError` and applies that
+policy in single-step and multi-step trials: it skips the verifier, excludes the
+attempt's reward, and retries the trial when the job allows retries. The
+exception message keeps the `trajectory_*` code. The completed invocation's accounting is kept, invocation failures take
+precedence, and the verdict is recorded as `metadata.fabric.trajectory_evidence`.
+The recorded SHA-256 covers the task-side `trajectory.json` before Harbor's
+final credential scrub. Harbor may change the archived file's bytes when it
+scrubs, so compare the digest with the task-side file rather than the archive.
+
+### Trajectory Retention
+
+`fabric_trajectory.retention` controls the promoted trajectory's source. The
+default, `"diagnostic"`, copies the validated Relay ATIF to `trajectory.json`
+and keeps the Relay file. `"canonical"` moves it instead, so the trial keeps
+one ATIF file: the runner renames the source into place (or copies, syncs and
+swaps it in across devices), checks the canonical file's sha256 against the
+validated source, and removes the source only after the hashes match. Any
+failure keeps the source and reports `trajectory_promotion_failed`, which a
+required trajectory raises like any other `trajectory_*` code. The verdict
+records `source.retained` and a `relocated` map, and the host applies that map
+to the artifact references in `metadata.fabric.artifacts`. The `RunResult`
+file keeps the paths the runtime emitted. Choose `"diagnostic"` when debugging
+Relay output. Canonical retention requires a task runner from the same
+release; the host omits the field in diagnostic mode so older runners still
+accept the payload.
+
 ## Native Resource Stats
 
 `fabric_system_stats` configures the task-local runner's `FabricConfig.system_stats`. Omission collects all metric groups before and after the invocation. Use `--ak 'fabric_system_stats={"sampling":{"interval_ms":1000,"max_samples":10000}}'` to enable periodic sampling, or `--ak fabric_system_stats=null` to disable invocation stats. Add `"collect":["process","cgroup.cpu"]` to the JSON object to select groups. Empty, duplicate, unknown, and invalid sampling selections fail host preflight.
@@ -120,6 +166,23 @@ The integration projects normalized `RunResult.usage` into Harbor's `AgentContex
 Set `fabric_config_bundle` to upload a host directory to `fabric_config_target` (default: `/tmp/nemo-fabric-config`). The task-side target becomes the configuration base directory. A bundle can contain only installation assets; it does not require an empty `adapters` directory.
 
 When the bundle contains an `adapters` directory, the bridge prepends `adapters` to discovery. An `adapters` child that is a file is invalid. Explicit `fabric_discovery_paths` are preserved in order and resolved inside the task against the configuration base directory, including when the bundle has no adapters. Relative adapter executables retain their descriptor-directory resolution. Missing explicit discovery paths and malformed descriptors still fail during task-side planning.
+
+## Task Runner Interpreter
+
+`fabric_python` selects the task-side interpreter that runs the NeMo Fabric
+runner, for example a separate environment that contains a harness and its
+adapter. With `fabric_package`, the runner uses the interpreter from the
+installed `fabric_venv_path` instead. Unless `ADAPTER_PYTHON` is already set,
+the runner interpreter also starts the adapter host.
+
+When the runner interpreter is an absolute path, its directory is appended to the
+task's `PATH` for the runner process tree. It is not prepended. The harness's
+tool subprocesses inherit this `PATH`, so an agent's bare `pip` or `python`
+keeps resolving to the task environment that the task verifier also uses.
+Executables that exist only in the runner environment, such as a `nemo-relay`
+installed there, remain discoverable. A harness can still run code with its own
+interpreter: for example, Hermes `execute_code` runs Python with the Hermes
+interpreter, so `sys.executable -m pip` installs into the Hermes environment.
 
 ## Host Admission And Task Execution
 
@@ -204,3 +267,11 @@ needed by their tasks.
 Harbor initializes one explicit host report with its application/integration, SDK, compiled core and executing interpreter observations. `FabricConfig.provenance.reports` carries that snapshot in the existing runner payload. The guest collects its own inventory; it never inspects the Harbor host. Receiving an old or malformed guest report preserves the invocation outcome and adds an explicit coverage gap while retaining the caller report.
 
 `fabric_provenance` uses the SDK's `ProvenanceConfig` shape and defaults on. Disable new provenance work in both the host and guest with `--ak 'fabric_provenance={"enabled":false}'`. The switch must be supplied before the Harbor agent initializes. Existing stats, telemetry, results and artifact handling continue to use their current controls. See the [software evidence examples](../../../../../../../examples/provenance/README.md) for reproducible local transport tests and their live-dependency limits.
+
+## Limitations
+
+- The bridge supports Harbor 0.28.x only.
+- Set the inference endpoint with `fabric_model_base_url` or
+  `fabric_model_config`. The bridge rejects Harbor's generic `base_url` and
+  `reasoning_effort` options.
+- The bridge rejects `disable_web_search=true`.
