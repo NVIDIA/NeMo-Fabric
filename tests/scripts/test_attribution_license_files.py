@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import sys
 import tarfile
+import zipfile
 from pathlib import Path
 
 LICENSING_SCRIPTS = Path(__file__).resolve().parents[2] / "scripts" / "licensing"
@@ -66,3 +67,49 @@ def test_unreferenced_license_files_are_not_added():
     )
 
     assert [path for path, _ in texts] == ["LICENSE"]
+
+
+def wheel(files: dict[str, str]) -> bytes:
+    metadata = "Metadata-Version: 2.1\nName: example\nVersion: 1.0\nLicense: PSF\n"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("example-1.0.dist-info/METADATA", metadata)
+        for name, text in files.items():
+            archive.writestr(name, text)
+    return buffer.getvalue()
+
+
+def test_wheel_package_license_files_are_used_without_dist_info_licenses():
+    # pywin32 311 ships each component's license beside its package.
+    files = {
+        "adodbapi/license.txt": "GNU LESSER GENERAL PUBLIC LICENSE\n" + "terms " * 40,
+        "win32/license.txt": BSD,
+        "win32com/License.txt": APACHE,
+        "win32/lib/vendored/LICENSE": BSD,
+        "win32/module.py": "",
+    }
+
+    license_name, texts = attributions_lockfile_md._wheel_metadata_from_bytes(
+        wheel(files), package_name="example"
+    )
+
+    assert license_name == "PSF"
+    assert [path for path, _ in texts] == [
+        "adodbapi/license.txt",
+        "win32/license.txt",
+        "win32com/License.txt",
+    ]
+
+
+def test_wheel_dist_info_license_wins_over_package_license_files():
+    files = {
+        "example-1.0.dist-info/LICENSE": APACHE,
+        "example/LICENSE": BSD,
+    }
+
+    _, texts = attributions_lockfile_md._wheel_metadata_from_bytes(
+        wheel(files), package_name="example"
+    )
+
+    assert [path for path, _ in texts] == ["LICENSE"]
+    assert texts[0][1].startswith("Apache License")

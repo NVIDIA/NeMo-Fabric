@@ -727,6 +727,27 @@ def _heuristic_wheel_license_texts(zf: zipfile.ZipFile, dist_info_dir: str) -> l
     return [selected_heuristic] if selected_heuristic else []
 
 
+def _package_wheel_license_texts(zf: zipfile.ZipFile) -> list[tuple[str, str]]:
+    """Return license files a wheel bundles in its top-level packages.
+
+    Some wheels (pywin32 311) ship each component's license beside its package,
+    such as ``win32/license.txt``, with none under ``.dist-info``. Only files at
+    the archive root or one package level deep are read, so vendored subtrees
+    deeper in a package are not attributed.
+    """
+    texts: list[tuple[str, str]] = []
+    for name in sorted(zf.namelist()):
+        parts = name.split("/")
+        if len(parts) > 2 or parts[0].endswith((".dist-info", ".data")):
+            continue
+        if not parts[-1].lower().startswith(("license", "licence", "copying")):
+            continue
+        text = _extract_zip_text(zf, name)
+        if text and _is_useful_license_text(text):
+            texts.append((name, text))
+    return texts
+
+
 def _wheel_metadata_from_bytes(data: bytes, *, package_name: str) -> tuple[str, list[tuple[str, str]]]:
     """Extract a license label and bundled license texts from one wheel artifact."""
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
@@ -741,6 +762,8 @@ def _wheel_metadata_from_bytes(data: bytes, *, package_name: str) -> tuple[str, 
         if not license_texts:
             # Older wheels often omit License-File entries but still bundle a LICENSE-like file.
             license_texts = _heuristic_wheel_license_texts(zf, dist_info_dir)
+        if not license_texts:
+            license_texts = _package_wheel_license_texts(zf)
         return license_name, license_texts
 
 
