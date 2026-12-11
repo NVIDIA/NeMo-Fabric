@@ -14,7 +14,9 @@ multi-task run.
 ## Before You Start
 
 Complete the shared host setup in the [Harbor landing page](../README.md#shared-host-setup),
-then continue in the same shell. Export `NVIDIA_API_KEY` for Hermes Agent,
+then continue in the same shell. The Harbor commands below rely on its `UV_PROJECT_ENVIRONMENT` and
+`UV_NO_DEFAULT_GROUPS` exports; set them again in any new shell, including one
+opened later to resume a job. Export `NVIDIA_API_KEY` for Hermes Agent,
 OpenCode, or Cline runs, or `ANTHROPIC_API_KEY` for Claude runs before using
 that harness.
 
@@ -81,13 +83,12 @@ The job must complete with one trial and no exception.
 This recipe runs the Django task with Deep Agents, a self-hosted Nemotron model, and native resource sampling. Use a checkout containing the `fabric_system_stats` bridge option. Run from the NeMo Fabric repository root with Docker available:
 
 ```bash
-uv sync --frozen --group adapters --extra harbor --extra deepagents
 mkdir -p "$PWD/outputs"
 export RUNS_DIR="$(mktemp -d "$PWD/outputs/stats-swebench.XXXXXX")"
 mkdir -p "$RUNS_DIR/tmp"
 export TMPDIR="$RUNS_DIR/tmp"
 export JOB_NAME="stats-django-$(date +%Y%m%d-%H%M%S)"
-.venv/bin/harbor download swe-bench/django__django-13741 \
+"$UV_PROJECT_ENVIRONMENT/bin/harbor" download swe-bench/django__django-13741 \
   --output-dir "$RUNS_DIR/task" --export
 export TASK_DIR="$RUNS_DIR/task/django__django-13741"
 
@@ -114,7 +115,7 @@ The image builds the native runtime and Python adapter from this checkout and co
 Check installation before invoking the model:
 
 ```bash
-.venv/bin/harbor run --path "$TASK_DIR" \
+"$UV_PROJECT_ENVIRONMENT/bin/harbor" run --path "$TASK_DIR" \
   --agent nemo_fabric.integrations.harbor:FabricAgent \
   --ak fabric_adapter_id=nvidia.fabric.langchain.deepagents \
   --ak fabric_python=/opt/nemo-fabric-venv/bin/python \
@@ -128,7 +129,7 @@ Set the endpoint to a server reachable from the task container, and provide its 
 export MODEL_BASE_URL="http://your-model-host:8000/v1"
 export MODEL_API_KEY="unused"
 
-.venv/bin/harbor run --path "$TASK_DIR" \
+"$UV_PROJECT_ENVIRONMENT/bin/harbor" run --path "$TASK_DIR" \
   --agent nemo_fabric.integrations.harbor:FabricAgent \
   --model nvidia/nemotron-3-ultra-550b-a55b \
   --ak fabric_adapter_id=nvidia.fabric.langchain.deepagents \
@@ -512,9 +513,12 @@ find "$RUNS_DIR/$JOB_NAME" \
 ```
 
 Inspect every exception and reward plus at least one NeMo Fabric result and telemetry
-summary. Resume an interrupted job from its recorded configuration:
+summary. Resume an interrupted job from its recorded configuration. In a new
+shell, set the Harbor environment exports and `RUNS_DIR` again first:
 
 ```bash
+cd "$(git rev-parse --show-toplevel)"
+export RUNS_DIR="$PWD/.tmp/harbor/fabric-swebench"
 export JOB_NAME=swebench-verified-hermes-5
 uv run --extra harbor harbor job resume \
   --job-path "$RUNS_DIR/$JOB_NAME"
