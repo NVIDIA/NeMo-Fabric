@@ -21,22 +21,23 @@ export function requiresApproval(pr, timeline) {
 
 export function isSignoff(comment) {
   return (
-    comment.user?.type === "User" &&
+    comment.author?.__typename === "User" &&
+    comment.lastEditedAt === null &&
+    (!comment.editor || comment.editor.login === comment.author.login) &&
     comment.body?.trim() === "Approved for dependencies"
   );
 }
 
-export async function evaluate(pr, timeline, comments, reviews, isMember) {
+export async function evaluate(pr, timeline, comments, isMember) {
   if (!requiresApproval(pr, timeline)) {
     return {
       state: "success",
       description: "Dependency approver team was not requested.",
     };
   }
-  for (const comment of [...comments, ...reviews]) {
-    if (comment.state?.toUpperCase() === "DISMISSED" || !isSignoff(comment))
-      continue;
-    if (await isMember(comment.user.login)) {
+  for (const comment of comments) {
+    if (!isSignoff(comment)) continue;
+    if (await isMember(comment.author.login)) {
       return {
         state: "success",
         description: "Explicit dependency approval verified.",
@@ -59,6 +60,40 @@ async function pages(api, path) {
   }
 }
 
+// GraphQL exposes body-edit provenance; REST's author is unchanged by edits.
+async function readComments(api, repo, number) {
+  const [owner, name] = repo.split("/");
+  const comments = [];
+  let cursor = null;
+  do {
+    const result = await api("/graphql", {
+      method: "POST",
+      body: {
+        query: `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+          repository(owner: $owner, name: $name) {
+            pullRequest(number: $number) {
+              comments(first: 100, after: $cursor) {
+                nodes { body author { login __typename } lastEditedAt editor { login } }
+                pageInfo { hasNextPage endCursor }
+              }
+            }
+          }
+        }`,
+        variables: { owner, name, number, cursor },
+      },
+    });
+    if (result.errors?.length)
+      throw new Error("Cannot verify comment edit history.");
+    const connection = result.data?.repository?.pullRequest?.comments;
+    if (!connection) throw new Error("Missing comment edit history.");
+    comments.push(...connection.nodes);
+    cursor = connection.pageInfo.hasNextPage
+      ? connection.pageInfo.endCursor
+      : null;
+  } while (cursor);
+  return comments;
+}
+
 export async function run(event, api, membershipApi) {
   const repo = event.repository.full_name;
   const number = event.pull_request?.number ?? event.issue.number;
@@ -75,29 +110,43 @@ export async function run(event, api, membershipApi) {
     description: "Checking dependency sign-off.",
   });
   try {
-    const timeline = await pages(api, `${root}/issues/${number}/timeline`);
-    let result;
-    if (!requiresApproval(pr, timeline)) {
-      result = await evaluate(pr, timeline, [], [], null);
-    } else {
-      const comments = await pages(api, `${root}/issues/${number}/comments`);
-      const reviews = await pages(api, `${root}/pulls/${number}/reviews`);
-      result = await evaluate(
-        pr,
-        timeline,
-        comments,
-        reviews,
-        async (login) => {
-          if (!membershipApi)
-            throw new Error(
-              "Configure DEPENDENCY_APPROVAL_TOKEN with organization Members read permission.",
-            );
-          const membership = await membershipApi(
-            `/orgs/${repo.split("/")[0]}/teams/${teamSlug}/memberships/${encodeURIComponent(login)}`,
+    // Commit statuses are shared by PRs with the same head. A success must
+    // therefore satisfy every open PR using that head, not just this event's PR.
+    const associated = await pages(api, `${root}/commits/${pr.head.sha}/pulls`);
+    const numbers = new Set([
+      number,
+      ...associated
+        .filter(
+          (other) => other.state === "open" && other.head.sha === pr.head.sha,
+        )
+        .map((other) => other.number),
+    ]);
+    let result = {
+      state: "success",
+      description: "Dependency sign-off requirements satisfied.",
+    };
+    for (const candidate of numbers) {
+      const current =
+        candidate === number ? pr : await api(`${root}/pulls/${candidate}`);
+      if (current.state !== "open" || current.head.sha !== pr.head.sha)
+        continue;
+      const timeline = await pages(api, `${root}/issues/${candidate}/timeline`);
+      if (!requiresApproval(current, timeline)) continue;
+      const comments = await readComments(api, repo, candidate);
+      result = await evaluate(current, timeline, comments, async (login) => {
+        if (!membershipApi)
+          throw new Error(
+            "Configure DEPENDENCY_APPROVAL_TOKEN with organization Members read permission.",
           );
-          return membership?.state === "active";
-        },
-      );
+        const membership = await membershipApi(
+          `/orgs/${repo.split("/")[0]}/teams/${teamSlug}/memberships/${encodeURIComponent(login)}`,
+        );
+        return membership?.state === "active";
+      });
+      if (result.state !== "success") {
+        result.description = `Dependency approver must comment on PR #${candidate}: Approved for dependencies`;
+        break;
+      }
     }
     await status(result);
   } catch (error) {
