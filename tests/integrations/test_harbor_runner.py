@@ -1067,7 +1067,9 @@ def test_external_workflow_metadata_is_not_task_discovery(tmp_path):
     reason="NOOA supports Python 3.12 and 3.13",
 )
 @pytest.mark.usefixtures("nemo_relay")
-async def test_registered_workflow_round_trip_and_target_drift(tmp_path, monkeypatch):
+async def test_registered_workflow_round_trip_and_target_drift(
+    tmp_path, monkeypatch, python_adapter_environment
+):
     import os
 
     from nemo_fabric import FabricConfigError
@@ -1083,10 +1085,8 @@ async def test_registered_workflow_round_trip_and_target_drift(tmp_path, monkeyp
     target_path.write_text(json.dumps(target))
     adapter_path = ROOT / "adapters/python/nooa/nooa.fabric-adapter.json"
     descriptor = json.loads(adapter_path.read_text())
-    monkeypatch.setenv("ADAPTER_PYTHON", sys.executable)
     monkeypatch.setenv(
-        "PYTHONPATH",
-        os.pathsep.join([str(fixture / "src"), os.environ.get("PYTHONPATH", "")]),
+        "ADAPTER_PYTHON", str(python_adapter_environment(fixture / "src"))
     )
     config = build_harbor_config(
         adapter_id="nvidia.fabric.nooa",

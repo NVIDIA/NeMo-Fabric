@@ -169,14 +169,14 @@ runs the ordinary adapter `invoke` operation.
 
 ## Run the Source Example
 
-Because this is a source-only example, make the repository importable. The
-consumer config discovers the adjacent descriptor through an explicit local
-path:
+Install the source example into the selected Python environment after syncing
+its dependencies. The consumer config discovers the adjacent descriptor through
+an explicit local path:
 
 ```bash
 uv sync --group langgraph-example
+uv pip install --python .venv/bin/python --no-deps --editable examples/langgraph_custom_agent
 export FABRIC_LANGGRAPH_EXAMPLE="$PWD/.tmp/langgraph-custom-agent"
-export PYTHONPATH="$PWD"
 export ADAPTER_PYTHON="$PWD/.venv/bin/python"
 ```
 

@@ -16,9 +16,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         'langgraph>=1.2,<2.0' \
         'mcp>=1.28.1,<2.0' \
         'nemo-relay>=0.11,<0.12'
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --python /opt/fabric/bin/python --no-deps /opt/fabric/examples/langgraph_custom_agent
 RUN install -d -m 0700 -o 1000 -g 1000 /sandbox/tmp /sandbox/langgraph/workspace \
     /sandbox/langgraph/artifacts /sandbox/.cache
-RUN PYTHONPATH=/opt/fabric /opt/fabric/bin/python - <<'PY'
+RUN /opt/fabric/bin/python -I - <<'PY'
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -50,7 +52,6 @@ for relay in (False, True):
         assert descriptor.get("adapter_id") == "nvidia.fabric.example.langgraph.email-phishing"
 PY
 ENV PATH=/opt/fabric/bin:/usr/local/bin:/usr/bin:/bin \
-    PYTHONPATH=/opt/fabric \
     HOME=/home/sandbox \
     ADAPTER_PYTHON=/opt/fabric/bin/python \
     FABRIC_HOST_SOCKET=/sandbox/fabric.sock \

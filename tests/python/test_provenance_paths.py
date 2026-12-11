@@ -105,6 +105,25 @@ async def test_direct_and_separate_venv_contexts_are_not_joined_by_equal_version
             await process.wait()
     assert process.returncode == 0, (stdout + stderr).decode()
     os.environ["ADAPTER_PYTHON"] = str(python)
+    site_packages = Path(
+        subprocess.check_output(
+            [
+                str(python),
+                "-I",
+                "-c",
+                "import sysconfig; print(sysconfig.get_path('purelib'))",
+            ],
+            text=True,
+        ).strip()
+    )
+    source = hermes_shim_agent_dir / "adapters/hermes-shim/src"
+    (site_packages / "fabric_test_adapter.pth").write_text(str(source) + "\n")
+    descriptor_path = next(
+        hermes_shim_agent_dir.glob("adapters/*/*.fabric-adapter.json")
+    )
+    descriptor = json.loads(descriptor_path.read_text())
+    descriptor["runner"].pop("python")
+    descriptor_path.write_text(json.dumps(descriptor))
     result = await Fabric().run(
         provenance_config, base_dir=hermes_shim_agent_dir, input="separate installation"
     )

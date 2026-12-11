@@ -60,7 +60,9 @@ def create_agent(context: InteractiveAgentBuildContext) -> InteractiveAgentTarge
         solver_class = solver_module.MdArcSolverAgent
     except (AttributeError, ImportError) as error:
         raise RuntimeError(
-            "ARC solver target requires the OO Agents ARC example on PYTHONPATH"
+            "ARC solver target requires solver_agent from the OO Agents ARC example "
+            "to be installed or registered in the selected Python environment; "
+            "see adapters/python/nooa/docs/interactive-agent.md"
         ) from error
 
     settings = context.settings

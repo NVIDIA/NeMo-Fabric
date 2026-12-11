@@ -4460,6 +4460,7 @@ fn python_local_host_command(plan: &RunPlan, runtime: &RuntimeHandle) -> Result<
         .unwrap_or_else(|| plan.base_dir.clone());
     let mut command = Command::new(&python);
     command
+        .arg("-I")
         .arg("-m")
         .arg(&settings.module)
         .args(&settings.args)
@@ -4468,7 +4469,7 @@ fn python_local_host_command(plan: &RunPlan, runtime: &RuntimeHandle) -> Result<
         .envs(&runtime.environment.env);
     Ok((
         command,
-        format!("{} -m {}", python.to_string_lossy(), settings.module),
+        format!("{} -I -m {}", python.to_string_lossy(), settings.module),
     ))
 }
 
@@ -6540,6 +6541,30 @@ else:
         )
         .expect("write fake host");
 
+        let python_env = root.join("python-env");
+        let created = Command::new(DEFAULT_PYTHON)
+            .args(["-I", "-m", "venv", "--without-pip"])
+            .arg(&python_env)
+            .status()
+            .expect("create test Python environment");
+        assert!(created.success());
+        let python = python_env.join(VENV_BIN_DIR).join(VENV_PYTHON);
+        let paths = Command::new(&python)
+            .args([
+                "-I",
+                "-c",
+                "import sysconfig; print(sysconfig.get_path('purelib'))",
+            ])
+            .output()
+            .expect("locate test site-packages");
+        assert!(paths.status.success());
+        let site_packages = PathBuf::from(String::from_utf8(paths.stdout).unwrap().trim());
+        fs::write(
+            site_packages.join("fabric_test_host.pth"),
+            format!("{}\n", root.display()),
+        )
+        .expect("register editable test host");
+
         let mut config_value = serde_json::json!({
             "schema_version": "fabric.agent/v1alpha1",
             "metadata": {"name": "local-host-test-agent"},
@@ -6547,7 +6572,7 @@ else:
                 "adapter_id": "acme.fabric.local-host",
                 "resolution": "preinstalled",
                 "settings": {
-                    "python": "python3",
+                    "python": python,
                     "cwd": ".",
                     "env": {
                         "FABRIC_FAKE_HOST_MODE": mode,
@@ -6579,6 +6604,50 @@ else:
         let plan = resolve_run_plan_from_config(config, ResolveContext::new(&root))
             .expect("resolve local-host plan");
         (root, plan)
+    }
+
+    #[test]
+    fn python_host_startup_preserves_installed_source_and_cwd() {
+        let (root, plan) = local_host_plan("success");
+        let runtime = start_runtime(&plan).expect("start test host");
+        let workspace = root.join("workspace");
+        let extra_path = root.join("extra-path");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::create_dir_all(&extra_path).unwrap();
+        let mut probe_plan = plan.clone();
+        let settings = &mut probe_plan.config.harness.as_mut().unwrap().settings;
+        settings.insert("module".into(), serde_json::json!("startup_probe"));
+        settings.insert("cwd".into(), serde_json::json!(workspace));
+        settings.insert("env".into(), serde_json::json!({"PYTHONPATH": extra_path}));
+        for value in ["first", "updated-source"] {
+            fs::write(root.join("startup_probe.py"), format!(
+                "import json, os, sys\nprint(json.dumps(dict(isolated=sys.flags.isolated, cwd=os.getcwd(), paths=sys.path, source=__file__, value={value:?})))\n"
+            )).unwrap();
+            let (mut command, display) = python_local_host_command(&probe_plan, &runtime).unwrap();
+            let output = command.output().expect("run startup probe");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["isolated"], 1);
+            assert_eq!(
+                fs::canonicalize(report["cwd"].as_str().unwrap()).unwrap(),
+                fs::canonicalize(&workspace).unwrap()
+            );
+            assert_eq!(
+                fs::canonicalize(report["source"].as_str().unwrap()).unwrap(),
+                fs::canonicalize(root.join("startup_probe.py")).unwrap()
+            );
+            assert_eq!(report["value"], value);
+            let paths = report["paths"].as_array().unwrap();
+            assert!(!paths.contains(&serde_json::json!(workspace)));
+            assert!(!paths.contains(&serde_json::json!(extra_path)));
+            assert!(display.contains(" -I -m startup_probe"));
+        }
+        stop_runtime(&plan, &runtime).expect("stop test host");
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn openai_stream_listener(
@@ -7009,7 +7078,7 @@ else:
         assert!(southbound.get("metadata").is_none());
         assert_eq!(
             southbound["harness"]["settings"]["python"],
-            serde_json::json!("python3")
+            plan.config.harness.as_ref().unwrap().settings["python"]
         );
 
         let _ = fs::remove_dir_all(root);

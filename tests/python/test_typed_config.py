@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
-from shutil import copytree
 
 import pytest
 from nemo_fabric import Fabric
@@ -29,7 +28,6 @@ from nemo_fabric import RunResult
 from pydantic import ValidationError
 
 ROOT = Path(__file__).resolve().parents[2]
-SHIM_ADAPTERS = ROOT / "tests" / "fixtures" / "hermes-shim-agent" / "adapters"
 
 
 def _repository_adapter_config() -> FabricConfig:
@@ -140,25 +138,24 @@ async def resolves_and_diagnoses_typed_config(client: Fabric) -> None:
     assert report["status"] in {"pass", "warn", "fail"}, report["status"]
 
 
-async def runs_with_typed_config_and_adapter_directory(client: Fabric) -> None:
+async def runs_with_typed_config_and_adapter_directory(
+    client: Fabric, base: Path
+) -> None:
     """Run with a typed config and local adapter descriptor."""
 
     config = _shim_adapter_config()
-    with tempfile.TemporaryDirectory(prefix="typed-run-") as tmpdir:
-        base = Path(tmpdir) / "scratch"
-        copytree(SHIM_ADAPTERS, base / "adapters")
-        (base / "ws").mkdir()
-        plan = client.plan(config, base_dir=base)
-        result = await client.run(
-            config,
-            base_dir=base,
-            request=RunRequest(
-                input="hello typed",
-                request_id="typed-request-1",
-                context={"job_id": "job-1"},
-                overrides={"max_iterations": 1},
-            ),
-        )
+    (base / "ws").mkdir()
+    plan = client.plan(config, base_dir=base)
+    result = await client.run(
+        config,
+        base_dir=base,
+        request=RunRequest(
+            input="hello typed",
+            request_id="typed-request-1",
+            context={"job_id": "job-1"},
+            overrides={"max_iterations": 1},
+        ),
+    )
 
     assert isinstance(result, RunResult)
     assert plan.config.metadata.extra_fields["caller_annotation"] == "sdk"
@@ -293,8 +290,8 @@ async def test_plan_and_doctor_reject_undeclared_model_setting():
     )
 
 
-async def test_typed_config():
+async def test_typed_config(hermes_shim_agent_dir):
     client = Fabric()
     await resolves_and_diagnoses_typed_config(client)
-    await runs_with_typed_config_and_adapter_directory(client)
+    await runs_with_typed_config_and_adapter_directory(client, hermes_shim_agent_dir)
     await diagnoses_adapter_incompatibility_without_weakening_plan(client)
