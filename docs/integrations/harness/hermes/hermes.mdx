@@ -194,10 +194,8 @@ The run report has the shape that [Configure Skills](../skills.mdx#run-report) d
 
 ### Plugins
 
-Enable the Hermes SDK, set `runtime.keep_state: true`, and keep the full
-`runtime.artifacts` directory on durable storage. That directory holds plugin
-code, dependencies, session history, and the session index.
-
+Use retained runtime state on durable storage and enable the Hermes SDK.
+`runtime.artifacts` holds plugin code, dependencies, and session history.
 NeMo Fabric writes the plugin settings to Hermes's `config.yaml`.
 
 ```yaml
@@ -237,13 +235,13 @@ explicitly for streaming calls or when `plugins.auto_inspect` is `false`.
 Hermes v0.22.5 checks plugin activation. Use v0.22.7 to also verify dependencies.
 
 Command failures appear in tool results. `RunResult.output.plugins` reports
-plugin status and sanitized errors. Readiness fails when an enabled plugin
-fails to load and returns `unknown` when plugin state is unavailable.
+plugin status and sanitized errors.
 
 NemoClaw callers configure the sandbox so Hermes can run plugin commands,
 reach plugin and package sources, and write to retained storage.
 
-Startup fails if a plugin configured with `enabled: true` fails to load.
+Startup and readiness fail when an enabled plugin fails to load. Readiness
+reports `unknown` when plugin state is unavailable.
 
 | Error | When |
 | --- | --- |
