@@ -51,11 +51,13 @@ function stop(runtimeId) {
   return { operation: "stop", payload: { runtime_id: runtimeId } };
 }
 
-async function exchange(factory, messages, { endInput = true } = {}) {
+async function exchange(factory, messages, { endInput = true, probe } = {}) {
   const input = new PassThrough();
   const output = new PassThrough();
   const diagnostics = new PassThrough();
   let encoded = "";
+  // Lets a test ask, from inside the adapter, whether the host has replied yet.
+  if (probe !== undefined) probe.replied = () => encoded.length > 0;
   output.setEncoding("utf8");
   output.on("data", (chunk) => {
     encoded += chunk;
@@ -150,17 +152,18 @@ test("health startup failure ends the host and cleans up with input still open",
     else process.env.FABRIC_HOME = previousHome;
     await rm(directory, { recursive: true, force: true });
   });
-  let stopped = 0;
+  const stops = [];
   let invoked = 0;
+  const probe = {};
   const responses = await exchange(
     () => ({
       async start() {},
       async invoke() { invoked += 1; return { status: "succeeded", output: null }; },
       async check() { throw new Error("unreachable"); },
-      async stop() { stopped += 1; },
+      async stop(options) { stops.push({ options, replied: probe.replied() }); },
     }),
     [start("runtime-1"), invoke("runtime-1", "unused", "after-failure")],
-    { endInput: false },
+    { endInput: false, probe },
   );
 
   assert.equal(responses.length, 1);
@@ -169,7 +172,7 @@ test("health startup failure ends the host and cleans up with input still open",
   assert.equal(response.outcome.error.code, "lifecycle_health_unavailable");
   assert.equal(response.outcome.error.message, "Adapter health channel could not be started");
   assert.equal(JSON.stringify(response).includes("PRIVATE"), false);
-  assert.equal(stopped, 1);
+  assert.deepEqual(stops, [{ options: { startFailed: true }, replied: false }]);
   assert.equal(invoked, 0);
 });
 
@@ -291,4 +294,278 @@ test("health endpoint survives adapter startup environment isolation", async (t)
     async stop() { },
   }), [start("runtime-1"), invoke("runtime-1", "inspect", "invoke-1")]);
   assert.equal(inspected, true);
+});
+
+test("returns durable session output from start and keeps legacy starts null", async () => {
+  const warning = {
+    stage: "start",
+    code: "session_recovery_required",
+    message: "Inspect before continuing",
+    retryable: false,
+    metadata: { request_id: "request-1" },
+  };
+  const [durable] = await exchange(
+    () => ({
+      async start() {
+        return { session_id: "native-1", recovery_warnings: [warning] };
+      },
+      async invoke() { throw new Error("unreachable"); },
+      async stop() {},
+    }),
+    [start("runtime-1")],
+  );
+  assert.deepEqual(durable.outcome, {
+    status: "succeeded",
+    output: { session_id: "native-1", recovery_warnings: [warning] },
+  });
+
+  const [legacy] = await exchange(
+    () => ({ async start() {}, async invoke() { throw new Error("unreachable"); }, async stop() {} }),
+    [start("runtime-2")],
+  );
+  assert.deepEqual(legacy.outcome, { status: "succeeded", output: null });
+});
+
+function nested(depth) {
+  let value = {};
+  for (let level = 0; level < depth; level += 1) value = { child: value };
+  return value;
+}
+
+test("rejects invalid session startup output and cleans up the runtime", async () => {
+  for (const output of [
+    { session_id: "" },
+    { session_id: 7 },
+    { session_id: "native-1", recovery_warnings: {} },
+    { session_id: "native-1", recovery_warnings: [{ stage: "invoke", code: "x", message: "", retryable: false }] },
+    { session_id: "native-1", recovery_warnings: [{ stage: "start", code: "x", message: "" }] },
+    { session_id: "native-1", recovery_warnings: [{ stage: "start", code: "x", message: "", retryable: false, metadata: null }] },
+    { session_id: "native-1", recovery_warnings: [{ stage: "start", code: "x", message: "", retryable: false, metadata: [] }] },
+    // Values that encode in JavaScript but that Fabric core rejects or reads differently.
+    { session_id: "native-\ud800" },
+    { session_id: "\u0085\u2028" },
+    { session_id: "native-1", recovery_warnings: [{ stage: "start", code: "\u0085", message: "", retryable: false }] },
+    { session_id: "native-1", recovery_warnings: [{ stage: "start", code: "x", message: "", retryable: false, metadata: new Date(0) }] },
+    { session_id: "native-1", recovery_warnings: [{ stage: "start", code: "x", message: "", retryable: false, metadata: { "\udc00": 1 } }] },
+    // Nesting the core's JSON parser would refuse, with the response envelope around it.
+    { session_id: "native-1", recovery_warnings: [{ stage: "start", code: "x", message: "", retryable: false, metadata: nested(130) }] },
+    "native-1",
+  ]) {
+    const stops = [];
+    const probe = {};
+    const [response] = await exchange(
+      () => ({
+        async start() { return output; },
+        async invoke() { throw new Error("unreachable"); },
+        async stop(options) { stops.push({ options, replied: probe.replied() }); },
+      }),
+      [start("runtime-1")],
+      { probe },
+    );
+    assert.equal(response.outcome.error.code, "lifecycle_invalid_response", String(output?.session_id));
+    assert.deepEqual(stops, [{ options: { startFailed: true }, replied: false }]);
+  }
+});
+
+// The BigInt fails the JSON round trip in output validation, before the host keeps the runtime.
+test("rejects start output that cannot be encoded before keeping the runtime", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let written = "";
+  output.setEncoding("utf8");
+  output.on("data", (chunk) => { written += chunk; });
+  const stops = [];
+  let invoked = 0;
+  const serving = serve(
+    () => ({
+      async start() {
+        return {
+          session_id: "native-1",
+          recovery_warnings: [{ stage: "start", code: "x", message: "", retryable: false, metadata: { n: 1n } }],
+        };
+      },
+      async invoke() { invoked += 1; return { status: "succeeded", output: null }; },
+      async stop(options) { stops.push({ options, replied: written.length > 0 }); },
+    }),
+    { input, output, diagnostics: new PassThrough() },
+  );
+  input.write(`${JSON.stringify(start("runtime-1"))}\n`);
+  input.write(`${JSON.stringify(invoke("runtime-1", "unused", "after-failure"))}\n`);
+  await serving;
+  input.end();
+  const responses = written.trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(responses.length, 1);
+  assert.equal(responses[0].outcome.error.code, "lifecycle_invalid_response");
+  assert.deepEqual(stops, [{ options: { startFailed: true }, replied: false }]);
+  assert.equal(invoked, 0);
+});
+
+// A start response that passes validation but still fails to encode reaches the
+// fallback in serve(); force that by failing JSON.stringify for the success reply.
+test("stops the runtime before replying when a start response cannot be encoded", async (t) => {
+  const original = JSON.stringify;
+  JSON.stringify = function (value, ...rest) {
+    if (value?.outcome?.status === "succeeded" && value?.outcome?.output?.session_id === "native-encode") {
+      throw new TypeError("unencodable");
+    }
+    return original.call(this, value, ...rest);
+  };
+  t.after(() => { JSON.stringify = original; });
+  for (const failStop of [false, true]) {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let written = "";
+    output.setEncoding("utf8");
+    output.on("data", (chunk) => { written += chunk; });
+    const stops = [];
+    const serving = serve(
+      () => ({
+        async start() { return { session_id: "native-encode" }; },
+        async invoke() { throw new Error("unreachable"); },
+        async stop(options) {
+          stops.push({ options, replied: written.length > 0 });
+          if (failStop) throw new Error("private cleanup detail");
+        },
+      }),
+      { input, output, diagnostics: new PassThrough() },
+    );
+    input.write(`${original(start("runtime-1"))}\n`);
+    await serving;
+    input.end();
+    const [response] = written.trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(stops, [{ options: { startFailed: true }, replied: false }]);
+    if (failStop) {
+      assert.equal(response.outcome.error.code, "cleanup_unconfirmed");
+      assert.deepEqual(response.outcome.error.metadata, { start_error_code: "lifecycle_invalid_response" });
+      assert.equal(written.includes("private"), false);
+    } else {
+      assert.equal(response.outcome.error.code, "lifecycle_invalid_response");
+    }
+  }
+});
+
+test("tells the adapter which stops follow a failed start", async () => {
+  const stops = [];
+  await exchange(
+    () => ({
+      async start() {},
+      async invoke() { return { status: "succeeded", output: null }; },
+      async stop(options) { stops.push(options); },
+    }),
+    [start("runtime-1"), stop("runtime-1")],
+  );
+  assert.equal(stops.length, 1);
+  assert.notEqual(stops[0]?.startFailed, true);
+
+  const { LifecycleError } = await import("../dist/index.js");
+  const failed = [];
+  await exchange(
+    () => ({
+      async start() { throw new LifecycleError("session_not_found", "missing"); },
+      async invoke() { throw new Error("unreachable"); },
+      async stop(options) { failed.push(options); },
+    }),
+    [start("runtime-1")],
+  );
+  assert.deepEqual(failed, [{ startFailed: true }]);
+});
+
+test("passes the start error through when cleanup of a failed start succeeds", async () => {
+  const { LifecycleError } = await import("../dist/index.js");
+  let stopped = 0;
+  const [response] = await exchange(
+    () => ({
+      async start() { throw new LifecycleError("session_not_found", "missing"); },
+      async invoke() { throw new Error("unreachable"); },
+      async stop() { stopped += 1; },
+    }),
+    [start("runtime-1")],
+  );
+  assert.equal(response.outcome.error.code, "session_not_found");
+  assert.equal(stopped, 1);
+});
+
+test("reports unconfirmed cleanup when health setup fails and cleanup fails", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "fabric-health-cleanup-"));
+  const previousHome = process.env.FABRIC_HOME;
+  process.env.FABRIC_HOME = join(directory, "unavailable-directory");
+  t.after(async () => {
+    if (previousHome === undefined) delete process.env.FABRIC_HOME;
+    else process.env.FABRIC_HOME = previousHome;
+    await rm(directory, { recursive: true, force: true });
+  });
+  const stops = [];
+  const probe = {};
+  const responses = await exchange(
+    () => ({
+      async start() { return { session_id: "native-1" }; },
+      async invoke() { throw new Error("unreachable"); },
+      async check() { throw new Error("unreachable"); },
+      async stop(options) {
+        stops.push({ options, replied: probe.replied() });
+        throw new Error("private cleanup detail");
+      },
+    }),
+    [start("runtime-1")],
+    { endInput: false, probe },
+  );
+  assert.equal(responses.length, 1);
+  assert.equal(responses[0].outcome.error.code, "cleanup_unconfirmed");
+  assert.deepEqual(responses[0].outcome.error.metadata, { start_error_code: "lifecycle_health_unavailable" });
+  assert.equal(JSON.stringify(responses).includes("private"), false);
+  assert.deepEqual(stops, [{ options: { startFailed: true }, replied: false }]);
+});
+
+test("reports unconfirmed cleanup when a failed start cannot be cleaned up", async () => {
+  const { LifecycleError } = await import("../dist/index.js");
+  const [response] = await exchange(
+    () => ({
+      async start() { throw new LifecycleError("session_not_found", "missing"); },
+      async invoke() { throw new Error("unreachable"); },
+      async stop() { throw new Error("private cleanup detail"); },
+    }),
+    [start("runtime-1")],
+  );
+  assert.equal(response.outcome.error.code, "cleanup_unconfirmed");
+  assert.deepEqual(response.outcome.error.metadata, { start_error_code: "session_not_found" });
+  assert.equal(JSON.stringify(response).includes("private"), false);
+});
+
+// Regression guard for the recovery contract: the adapter owns the gate, and the
+// host must keep dispatching after a returned (not thrown) recovery denial.
+test("the host keeps dispatching after a returned recovery denial", async () => {
+  const seen = [];
+  const responses = await exchange(
+    () => ({
+      async start() { return { session_id: "native-1" }; },
+      async invoke(request) {
+        seen.push(request.acknowledge_recovery === true);
+        return request.acknowledge_recovery === true
+          ? { status: "succeeded", output: { response: "ok" }, session_id: "native-1" }
+          : {
+              status: "failed",
+              output: null,
+              session_id: "native-1",
+              error: { code: "session_recovery_required", message: "Acknowledge first", retryable: false },
+            };
+      },
+      async stop() {},
+    }),
+    [
+      start("runtime-1"),
+      invoke("runtime-1", "one", "one"),
+      {
+        operation: "invoke",
+        payload: {
+          request: { input: "two", acknowledge_recovery: true },
+          runtime_context: context("runtime-1", "two"),
+        },
+      },
+      stop("runtime-1"),
+    ],
+  );
+  assert.deepEqual(seen, [false, true]);
+  assert.equal(responses[1].outcome.output.error.code, "session_recovery_required");
+  assert.equal(responses[2].outcome.output.status, "succeeded");
+  assert.equal(responses[3].outcome.status, "succeeded");
 });

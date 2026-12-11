@@ -4,6 +4,15 @@
 # Default ownership for repository files.
 * @nvidia/nemo-fabric-reviewers
 
+# BEGIN GENERATED ADAPTER MAINTAINERS
+# Generated from MAINTAINERS; run just adapter-maintainers.
+/adapters/python/claude/ @AjayThorve @nvidia/nemo-fabric-reviewers
+/adapters/python/codex/ @AjayThorve @nvidia/nemo-fabric-reviewers
+/adapters/python/hermes/ @sara-tadayon-nv @nvidia/nemo-fabric-reviewers
+/adapters/python/openclaw/ @sara-tadayon-nv @nvidia/nemo-fabric-reviewers
+/adapters/typescript/pi/ @yczhang-nv @nvidia/nemo-fabric-reviewers
+# END GENERATED ADAPTER MAINTAINERS
+
 # Attribution files require dependency approver review due to change in version(s)
 ATTRIBUTIONS-*.md @nvidia/nemo-fabric-dep-approvers
 
@@ -16,4 +25,5 @@ ATTRIBUTIONS-*.md @nvidia/nemo-fabric-dep-approvers
 
 # Repository access policy requires Fabric maintainer or admin review.
 /.github/CODEOWNERS @nvidia/nemo-fabric-maintainers @nvidia/nemo-fabric-admins
+/MAINTAINERS @nvidia/nemo-fabric-maintainers @nvidia/nemo-fabric-admins
 /CONTRIBUTING.md @nvidia/nemo-fabric-maintainers @nvidia/nemo-fabric-admins

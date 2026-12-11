@@ -48,6 +48,7 @@ from nemo_fabric_adapter_contract.models import RuntimeContext
 from nemo_fabric_adapters.common import instructions as common_instructions
 from nemo_fabric_adapters.common import health as health_transport
 from nemo_fabric_adapters.common import lifecycle
+from nemo_fabric_adapters.common import relay_version
 from nemo_fabric_adapters.common import mcp_availability
 from nemo_fabric_adapters.common import relay_artifacts
 from nemo_fabric_adapters.common import relay_gateway
@@ -595,12 +596,17 @@ def prepare_claude_relay(
                 "base_dir": base_dir,
                 "config": {"models": {"default": model.to_mapping()}},
                 "runtime_context": runtime_context.to_mapping(),
-            }
+            },
+            relay_release=contract.version,
         )
         config_path, plugin_config_path = common_utils.write_relay_configs(
             relay_config={"agents": {"claude": {"command": "claude"}}, **http_config},
             plugin_config=plugin_config,
         )
+    except relay_version.RelayAtifOptionsUnsupported as error:
+        raise AdapterRelayError(
+            "claude_relay_atif_options_unsupported", str(error)
+        ) from error
     except RelayHttpModelError as error:
         raise AdapterRelayError(
             "claude_relay_invalid_http_model_hosts", str(error)

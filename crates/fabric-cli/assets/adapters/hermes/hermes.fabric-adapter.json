@@ -1,4 +1,15 @@
 {
+  "maintenance": {
+    "tier": 0,
+    "status": "Maintained",
+    "maintainers": [
+      {
+        "name": "Sara Tadayon",
+        "email": "stadayon@nvidia.com",
+        "github": "sara-tadayon-nv"
+      }
+    ]
+  },
   "contract_version": "fabric.adapter/v1alpha2",
   "adapter_id": "nvidia.fabric.hermes",
   "adapter_kind": "python",
@@ -419,6 +430,9 @@
       "properties": {
         "provider": {
           "type": "string"
+        },
+        "effects": {
+          "const": "unknown"
         }
       },
       "additionalProperties": false
@@ -518,6 +532,8 @@
         "ready"
       ]
     },
-    "session_resume": true
+    "session_resume": true,
+    "steering": true,
+    "cancellation": true
   }
 }

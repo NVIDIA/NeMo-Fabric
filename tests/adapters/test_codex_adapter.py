@@ -1969,7 +1969,8 @@ def test_prepare_relay_reuses_one_resolved_executable(
             "base_dir": codex_payload["base_dir"],
             "config": config.to_mapping(),
             "runtime_context": context.to_mapping(),
-        }
+        },
+        relay_release=(0, 7, 2),
     )
     write.assert_called_once_with(
         relay_config={},

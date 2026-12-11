@@ -348,14 +348,16 @@ def test_remote_agent_accepts_relay_atof_for_invoke_stream(tmp_path: Path):
     assert plan["adapter_descriptor"]["descriptor"]["capabilities"]["streaming"]
 
 
-def test_openclaw_rejects_relay(tmp_path: Path):
-    config = _config({}, adapter_id="nvidia.fabric.openclaw").enable_relay()
+def test_openclaw_accepts_relay(tmp_path: Path):
+    config = _config(
+        {"relay_plugin_path": "node_modules/nemo-relay-openclaw"},
+        adapter_id="nvidia.fabric.openclaw",
+    ).enable_relay()
 
-    with pytest.raises(FabricConfigError) as caught:
-        Fabric().plan(config, base_dir=tmp_path)
+    plan = Fabric().plan(config, base_dir=tmp_path)
 
-    assert "telemetry.providers" in str(caught.value)
-    assert "relay" in str(caught.value)
+    assert plan["telemetry_plan"]["relay_enabled"] is True
+    assert plan["telemetry_plan"]["providers"] == ["relay"]
 
 
 @pytest.mark.parametrize(

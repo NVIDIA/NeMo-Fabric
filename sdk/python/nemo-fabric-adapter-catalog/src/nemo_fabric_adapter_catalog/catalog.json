@@ -87,6 +87,17 @@
             "type": "object"
           }
         },
+        "maintenance": {
+          "maintainers": [
+            {
+              "email": "athorve@nvidia.com",
+              "github": "AjayThorve",
+              "name": "Ajay Thorve"
+            }
+          ],
+          "status": "Maintained",
+          "tier": 0
+        },
         "model_schema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
@@ -235,7 +246,7 @@
         "name": "nemo-fabric-adapters-claude",
         "version": "0.8.0"
       },
-      "sha256": "303693778c2f6255a8a13f74c8abf2980a998149c93c47a1063913422c9671c8",
+      "sha256": "91d80e50a7f247cd3ea891d56f11a1a441c319b50a14cc16f065690402bbf135",
       "source": "adapters/python/claude/claude.fabric-adapter.json"
     },
     "nvidia.fabric.cline": {
@@ -484,6 +495,17 @@
             "type": "object"
           }
         },
+        "maintenance": {
+          "maintainers": [
+            {
+              "email": "athorve@nvidia.com",
+              "github": "AjayThorve",
+              "name": "Ajay Thorve"
+            }
+          ],
+          "status": "Maintained",
+          "tier": 0
+        },
         "model_schema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
@@ -665,7 +687,7 @@
         "name": "nemo-fabric-adapters-codex",
         "version": "0.8.0"
       },
-      "sha256": "10b0b651b6d367b85c5850b139039a1aeae2a85422af27ab4a4761800ca5a490",
+      "sha256": "2512fcdaf9d13dad3fa1304ce4e15f70e4508d27b20e65c5bbb042a6cd28d027",
       "source": "adapters/python/codex/codex.fabric-adapter.json"
     },
     "nvidia.fabric.droid": {
@@ -808,6 +830,7 @@
         "adapter_id": "nvidia.fabric.hermes",
         "adapter_kind": "python",
         "capabilities": {
+          "cancellation": true,
           "metadata": {
             "health_checks": [
               "live",
@@ -815,7 +838,8 @@
               "ready"
             ]
           },
-          "session_resume": true
+          "session_resume": true,
+          "steering": true
         },
         "config": {
           "accepts": [
@@ -843,12 +867,26 @@
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
+              "effects": {
+                "const": "unknown"
+              },
               "provider": {
                 "type": "string"
               }
             },
             "type": "object"
           }
+        },
+        "maintenance": {
+          "maintainers": [
+            {
+              "email": "stadayon@nvidia.com",
+              "github": "sara-tadayon-nv",
+              "name": "Sara Tadayon"
+            }
+          ],
+          "status": "Maintained",
+          "tier": 0
         },
         "plugins": {
           "agent_installed": {
@@ -1332,7 +1370,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "3873209d1c07c9047400f5eaeba7dd974f0ec398c55cd3cd5321239fe25fc776",
+      "sha256": "d3806f22935b1931512eb043fa3f22054732d540ebcf6d388db8d4c963a4268e",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {
@@ -2605,6 +2643,17 @@
             "type": "object"
           }
         },
+        "maintenance": {
+          "maintainers": [
+            {
+              "email": "stadayon@nvidia.com",
+              "github": "sara-tadayon-nv",
+              "name": "Sara Tadayon"
+            }
+          ],
+          "status": "Maintained",
+          "tier": 0
+        },
         "model_schema": {
           "$schema": "https://json-schema.org/draft/2020-12/schema",
           "additionalProperties": false,
@@ -2754,7 +2803,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "every": {
-                          "description": "Native recurring heartbeat interval, such as 30m or 1h30m. Units are required; 0m disables the recurring cadence but not event-driven turns.",
+                          "description": "OpenClaw 2026.9.34 recurring heartbeat interval, such as 30m or 1h30m. Units are required; 0m disables recurring cadence but not event-driven turns. OpenClaw 2026.11.13 rejects this setting; use openclaw doctor --fix offline to convert an existing monitor into a saved scheduled job.",
                           "pattern": "^(?:[0-9]+(?:\\.[0-9]+)?(?:ms|s|m|h|d))+$",
                           "type": "string"
                         }
@@ -2967,6 +3016,11 @@
               "exclusiveMinimum": 0,
               "type": "number"
             },
+            "relay_plugin_path": {
+              "description": "Folder of an installed nemo-relay-openclaw 0.11.x package, loaded into a NeMo Fabric-owned Gateway when Relay telemetry is enabled. Relative paths are resolved from the NeMo Fabric base directory. Attached Gateways reject it.",
+              "minLength": 1,
+              "type": "string"
+            },
             "shutdown_timeout_seconds": {
               "default": 15,
               "description": "Maximum graceful Gateway shutdown time before forced termination. NeMo Fabric allows 30 seconds for the complete adapter stop. Leave time for cleanup within that limit.",
@@ -3072,6 +3126,17 @@
               "last_wins"
             ]
           }
+        },
+        "telemetry": {
+          "providers": {
+            "relay": {
+              "outputs": [
+                "atif",
+                "otel",
+                "openinference"
+              ]
+            }
+          }
         }
       },
       "ecosystem": "python",
@@ -3079,7 +3144,7 @@
         "name": "nemo-fabric-adapters-openclaw",
         "version": "0.8.0"
       },
-      "sha256": "92c38d430d0b4d2beebcbd097f51ad92179761c77dc20cdae0dc2747fe836a9e",
+      "sha256": "152bd3ba6e84eace04a4eb932f2245c6056da630e0e01e9e94786b7b742ecfdf",
       "source": "adapters/python/openclaw/openclaw.fabric-adapter.json"
     },
     "nvidia.fabric.opencode": {
@@ -3445,6 +3510,7 @@
             ]
           },
           "service": false,
+          "session_resume": true,
           "streaming": false,
           "updates": false
         },
@@ -3458,7 +3524,8 @@
             "tools.blocked",
             "skills",
             "mcp",
-            "mcp.tool_filters"
+            "mcp.tool_filters",
+            "runtime.keep_state"
           ],
           "system_instruction_modes": [
             "replace"
@@ -3611,6 +3678,17 @@
             "type": "object"
           }
         },
+        "maintenance": {
+          "maintainers": [
+            {
+              "email": "yuchenz@nvidia.com",
+              "github": "yczhang-nv",
+              "name": "Yuchen Zhang"
+            }
+          ],
+          "status": "Maintained",
+          "tier": 0
+        },
         "model_schema": {
           "additionalProperties": false,
           "properties": {
@@ -3652,6 +3730,93 @@
         },
         "settings_schema": {
           "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "sdk": {
+                    "properties": {
+                      "enabled": {
+                        "const": false
+                      }
+                    },
+                    "required": [
+                      "enabled"
+                    ]
+                  }
+                },
+                "required": [
+                  "sdk"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "interfaces": {
+                    "properties": {
+                      "terminal": {
+                        "properties": {
+                          "enabled": {
+                            "const": true
+                          }
+                        }
+                      }
+                    },
+                    "required": [
+                      "terminal"
+                    ]
+                  }
+                },
+                "required": [
+                  "interfaces"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "interfaces": {
+                    "properties": {
+                      "terminal": {
+                        "not": {
+                          "properties": {
+                            "enabled": {
+                              "const": false
+                            }
+                          },
+                          "required": [
+                            "enabled"
+                          ]
+                        }
+                      }
+                    },
+                    "required": [
+                      "terminal"
+                    ]
+                  }
+                },
+                "required": [
+                  "interfaces"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "sdk": {
+                    "properties": {
+                      "enabled": {
+                        "const": false
+                      }
+                    },
+                    "required": [
+                      "enabled"
+                    ]
+                  }
+                },
+                "required": [
+                  "sdk"
+                ]
+              }
+            }
+          ],
           "properties": {
             "extensions": {
               "items": {
@@ -3680,10 +3845,41 @@
               "type": "array",
               "uniqueItems": true
             },
+            "interfaces": {
+              "additionalProperties": false,
+              "description": "Native interfaces offered by the runtime.",
+              "properties": {
+                "terminal": {
+                  "additionalProperties": false,
+                  "description": "Experimental: Pi's terminal TUI, which runs in its own process and needs no port: the launcher interfaces/terminal in the runtime's Pi directory (<artifact root>/.fabric/pi/runtimes/<runtime-id>, or the agent's state folder with runtime.keep_state) opens it on the runtime's agent directory. Requires sdk.enabled false: a runtime runs either the embedded SDK session or terminal UIs. Writes interfaces/terminal and, once the runtime is ready, interfaces/tui.json. The configuration, the launcher, interfaces/tui.json and interfaces/tui.clients may change as the #579 launcher contract is adopted; compatibility is not guaranteed for these surfaces.",
+                  "properties": {
+                    "enabled": {
+                      "default": true,
+                      "description": "Offer Pi's terminal TUI. A present terminal interface is on unless this is false.",
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
             "relay_extension_path": {
               "description": "Absolute path or environment.workspace-relative path to the NeMo Relay Pi extension matching the CLI release",
               "minLength": 1,
               "type": "string"
+            },
+            "sdk": {
+              "additionalProperties": false,
+              "description": "Embedded SDK execution, enabled by default. Runtime management remains available when disabled.",
+              "properties": {
+                "enabled": {
+                  "default": true,
+                  "description": "Initialize the embedded SDK session during startup. Disable for native-only execution, which the terminal interface requires; SDK invocation then fails explicitly.",
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
             }
           },
           "type": "object"
@@ -3727,7 +3923,7 @@
         "name": "nemo-fabric-adapters-pi",
         "version": "0.8.0"
       },
-      "sha256": "1d3f4b6933689530782ba0ebd019ca9af3476a8f9b7d5b955783d0a59b743283",
+      "sha256": "354edd2347279f93c4179ecb37dd40010762f06b24d71eebc388c4b2fdc53e47",
       "source": "adapters/typescript/pi/pi.fabric-adapter.json"
     },
     "nvidia.fabric.qwen": {

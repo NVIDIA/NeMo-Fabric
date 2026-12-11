@@ -1,4 +1,15 @@
 {
+  "maintenance": {
+    "tier": 0,
+    "status": "Maintained",
+    "maintainers": [
+      {
+        "name": "Sara Tadayon",
+        "email": "stadayon@nvidia.com",
+        "github": "sara-tadayon-nv"
+      }
+    ]
+  },
   "contract_version": "fabric.adapter/v1alpha2",
   "adapter_id": "nvidia.fabric.openclaw",
   "adapter_kind": "python",
@@ -163,6 +174,11 @@
         "exclusiveMinimum": 0,
         "description": "Timeout between response bytes from the local OpenClaw Gateway. When unset, the invocation timeout bounds the response."
       },
+      "relay_plugin_path": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Folder of an installed nemo-relay-openclaw 0.11.x package, loaded into a NeMo Fabric-owned Gateway when Relay telemetry is enabled. Relative paths are resolved from the NeMo Fabric base directory. Attached Gateways reject it."
+      },
       "agents": {
         "type": "object",
         "properties": {
@@ -175,7 +191,7 @@
                   "every": {
                     "type": "string",
                     "pattern": "^(?:[0-9]+(?:\\.[0-9]+)?(?:ms|s|m|h|d))+$",
-                    "description": "Native recurring heartbeat interval, such as 30m or 1h30m. Units are required; 0m disables the recurring cadence but not event-driven turns."
+                    "description": "OpenClaw 2026.9.34 recurring heartbeat interval, such as 30m or 1h30m. Units are required; 0m disables recurring cadence but not event-driven turns. OpenClaw 2026.11.13 rejects this setting; use openclaw doctor --fix offline to convert an existing monitor into a saved scheduled job."
                   }
                 },
                 "additionalProperties": false
@@ -451,6 +467,13 @@
     "external": {"requires_explicit_enable": true, "provisions_dependencies": false},
     "agent_installed": {"requires_keep_state": true},
     "duplicates": {"supported_policies": ["reject"]}
+  },
+  "telemetry": {
+    "providers": {
+      "relay": {
+        "outputs": ["atif", "otel", "openinference"]
+      }
+    }
   },
   "capabilities": {
     "session_resume": true,

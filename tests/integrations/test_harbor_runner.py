@@ -138,6 +138,7 @@ def test_harbor_transport_models_validate_mcp_targets():
         "request",
         "environment_env_names",
         "adapter_descriptor_sha256",
+        "trajectory_retention",
     }
     assert payload_properties["logs_dir"]["default"] == "/logs/agent"
     with pytest.raises(ValidationError, match="require url"):
@@ -537,6 +538,85 @@ def test_harbor_relay_telemetry_exports_direct_atof_and_atif():
     assert "canonical ATIF" in swebench
 
 
+@pytest.mark.parametrize(
+    ("overrides", "expected_atif", "atof_enabled"),
+    [
+        ({}, {}, True),
+        (
+            {"atif": {"include_observed_events": False}},
+            {"include_observed_events": False},
+            True,
+        ),
+        (
+            {"atif": {"include_llm_requests": False}},
+            {"include_llm_requests": False},
+            True,
+        ),
+        ({"atof": {"enabled": False}}, {}, False),
+        (
+            {
+                "atif": {
+                    "include_observed_events": False,
+                    "include_llm_requests": True,
+                },
+                "atof": {"enabled": False},
+            },
+            {"include_observed_events": False, "include_llm_requests": True},
+            False,
+        ),
+    ],
+)
+def test_harbor_relay_export_options_survive_runner_transport(
+    tmp_path, overrides, expected_atif, atof_enabled
+):
+    from harbor.agents.factory import AgentFactory
+    from harbor.cli.utils import parse_kwargs
+    from nemo_fabric.integrations.harbor.models import FabricRunPayload
+
+    agent = AgentFactory.create_agent_from_import_path(
+        "nemo_fabric.integrations.harbor:FabricAgent",
+        logs_dir=tmp_path,
+        fabric_adapter_id="nvidia.fabric.codex",
+        **parse_kwargs(
+            ["fabric_telemetry=relay", f"fabric_relay_export={json.dumps(overrides)}"]
+        ),
+    )
+    spec = agent._build_spec("review the task").model_dump_json(exclude_none=True)
+    config = FabricRunPayload.model_validate_json(spec).config
+    obs = config.to_mapping()["relay"]["observability"]
+    assert obs["atif"]["enabled"] is True
+    assert {
+        key: value for key, value in obs["atif"].items() if key.startswith("include_")
+    } == expected_atif
+    assert obs["atof"]["enabled"] is atof_enabled
+    assert ("sinks" in obs["atof"]) is atof_enabled
+
+
+@pytest.mark.parametrize(
+    ("telemetry", "overrides", "error"),
+    [
+        ("none", {"atof": {"enabled": False}}, "requires fabric_telemetry"),
+        ("relay", {"atif": {"enabled": False}}, "Unknown option"),
+        ("relay", {"atof": {"enabled": "false"}}, "valid boolean"),
+        ("relay", {"opentelemetry": {}}, "Unknown option"),
+    ],
+)
+def test_harbor_rejects_invalid_relay_export_options(telemetry, overrides, error):
+    from harbor.agents.factory import AgentFactory
+    from harbor.models.trial.config import AgentConfig
+
+    agent = AgentConfig(
+        import_path="nemo_fabric.integrations.harbor:FabricAgent",
+        kwargs={
+            "fabric_adapter_id": "nvidia.fabric.codex",
+            "fabric_telemetry": telemetry,
+            "fabric_relay_export": overrides,
+        },
+    )
+    with pytest.raises(ValueError, match=error):
+        AgentFactory.run_preflight(agent)
+
+
 def test_harbor_sdk_package_points_to_the_public_example():
     from nemo_fabric.integrations.harbor import FabricAgent
 
@@ -754,11 +834,13 @@ def test_harbor_023_options_schema_and_preflight():
         "fabric_package",
         "fabric_python",
         "fabric_runtime_timeout_seconds",
+        "fabric_relay_export",
         "fabric_system_instruction",
         "fabric_system_stats",
         "fabric_provenance",
         "fabric_telemetry",
         "fabric_timeout_sec",
+        "fabric_trajectory",
         "fabric_target_descriptor",
         "fabric_venv_path",
         "fabric_workspace",

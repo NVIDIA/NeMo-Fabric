@@ -281,6 +281,64 @@ fn release_environment(py: Python<'_>, environment_json: String) -> PyResult<()>
         .map_err(to_py_error)
 }
 
+/// Control one selected invocation.
+#[pyfunction]
+#[pyo3(signature = (plan_json, runtime_json, request_json, deadline_millis=None))]
+fn cancel_runtime(
+    py: Python<'_>,
+    plan_json: String,
+    runtime_json: String,
+    request_json: String,
+    deadline_millis: Option<u64>,
+) -> PyResult<String> {
+    let plan: nemo_fabric_core::RunPlan = serde_json::from_str(&plan_json)
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("Invalid plan"))?;
+    let runtime: nemo_fabric_core::RuntimeHandle = serde_json::from_str(&runtime_json)
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("Invalid runtime"))?;
+    let request: nemo_fabric_core::CancelRequest = serde_json::from_str(&request_json)
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("Invalid control request"))?;
+    to_json(
+        &py.detach(|| {
+            nemo_fabric_core::runtime::cancel::cancel_runtime_with_deadline(
+                &plan,
+                &runtime,
+                &request,
+                deadline_millis,
+            )
+        })
+        .map_err(to_py_error)?,
+    )
+}
+
+/// Control one invocation over the adapter side channel.
+#[pyfunction]
+#[pyo3(signature = (plan_json, runtime_json, request_json, deadline_millis=None))]
+fn steer_runtime(
+    py: Python<'_>,
+    plan_json: String,
+    runtime_json: String,
+    request_json: String,
+    deadline_millis: Option<u64>,
+) -> PyResult<String> {
+    let plan: nemo_fabric_core::RunPlan = serde_json::from_str(&plan_json)
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("Invalid plan"))?;
+    let runtime: nemo_fabric_core::RuntimeHandle = serde_json::from_str(&runtime_json)
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("Invalid runtime"))?;
+    let request: nemo_fabric_core::SteerRequest = serde_json::from_str(&request_json)
+        .map_err(|_| pyo3::exceptions::PyValueError::new_err("Invalid control request"))?;
+    to_json(
+        &py.detach(|| {
+            nemo_fabric_core::runtime::steer::steer_runtime_with_deadline(
+                &plan,
+                &runtime,
+                &request,
+                deadline_millis,
+            )
+        })
+        .map_err(to_py_error)?,
+    )
+}
+
 /// Check health in the selected environment.
 #[pyfunction]
 fn check_environment(
@@ -517,15 +575,27 @@ fn runtime_resource_snapshot(
 
 /// Recheck the completed result after Python-owned lifecycle cleanup.
 #[pyfunction]
-fn finalize_run_result(result_json: String, max_response_bytes: u32) -> PyResult<String> {
+#[pyo3(signature = (result_json, max_response_bytes, stop_events_json=None))]
+fn finalize_run_result(
+    result_json: String,
+    max_response_bytes: Option<u32>,
+    stop_events_json: Option<String>,
+) -> PyResult<String> {
     let mut result: nemo_fabric_core::RunResult = serde_json::from_str(&result_json)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    result
-        .enforce_response_limit(nemo_fabric_core::ResponseLimits {
-            max_response_bytes,
-            ..Default::default()
-        })
-        .map_err(to_py_error)?;
+    if let Some(events) = stop_events_json {
+        let events = serde_json::from_str(&events)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        result.append_cleanup_events(events);
+    }
+    if let Some(max_response_bytes) = max_response_bytes {
+        result
+            .enforce_response_limit(nemo_fabric_core::ResponseLimits {
+                max_response_bytes,
+                ..Default::default()
+            })
+            .map_err(to_py_error)?;
+    }
     to_json(&result)
 }
 
@@ -563,6 +633,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(attach_service, m)?)?;
     m.add_function(wrap_pyfunction!(start_runtime_with_service, m)?)?;
     m.add_function(wrap_pyfunction!(release_service, m)?)?;
+    m.add_function(wrap_pyfunction!(cancel_runtime, m)?)?;
+    m.add_function(wrap_pyfunction!(steer_runtime, m)?)?;
     m.add_function(wrap_pyfunction!(invoke_runtime, m)?)?;
     m.add_function(wrap_pyfunction!(invoke_openai_stream, m)?)?;
     m.add_function(wrap_pyfunction!(stop_runtime, m)?)?;

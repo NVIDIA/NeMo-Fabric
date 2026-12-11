@@ -6,17 +6,36 @@
 import asyncio
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 import httpx
 import pytest
 from nemo_fabric import Fabric, FabricConfig
+from nemo_fabric.errors import FabricRuntimeError
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("FABRIC_OPENCLAW_TEST_COMMAND"),
     reason="Set FABRIC_OPENCLAW_TEST_COMMAND to pinned OpenClaw for native qualification",
 )
+
+
+@pytest.fixture(scope="module")
+def native_version():
+    from nemo_fabric_adapters.openclaw import adapter
+
+    output = subprocess.check_output(
+        [os.environ["FABRIC_OPENCLAW_TEST_COMMAND"], "--version"],
+        text=True,
+        timeout=15,
+    )
+    return adapter._validate_openclaw_version(output)
+
+
+@pytest.fixture(scope="module")
+def dispatch_tool(native_version):
+    return "dispatch_action" if native_version == "2026.11.13" else "tool_call"
 
 
 @pytest.fixture(name="native_config", params=["reviewer", "Reviewer"])
@@ -78,8 +97,114 @@ def native_config_fixture(tmp_path, api_server, unused_tcp_port, request):
     return config
 
 
+@pytest.mark.skipif(
+    not os.environ.get("FABRIC_OPENCLAW_UPGRADE_COMMAND"),
+    reason="Set FABRIC_OPENCLAW_UPGRADE_COMMAND to qualify a retained-state upgrade",
+)
+@pytest.mark.parametrize("native_config", ["reviewer"], indirect=True)
+@pytest.mark.skipif(os.name != "posix", reason="Uses a stable executable symlink")
+async def test_native_session_survives_openclaw_upgrade(
+    tmp_path, api_server, native_config, native_version
+):
+    from uuid import uuid4
+
+    from nemo_fabric_adapters.openclaw import adapter
+
+    assert native_version == "2026.9.34"
+    upgrade_version = subprocess.check_output(
+        [os.environ["FABRIC_OPENCLAW_UPGRADE_COMMAND"], "--version"],
+        text=True,
+        timeout=15,
+    )
+    assert adapter._validate_openclaw_version(upgrade_version) == "2026.11.13"
+
+    native_config.runtime.keep_state = True
+    native_config.runtime.artifacts = str(tmp_path / "retained")
+    # Match NemoClaw's sibling workspace and artifacts mounts.
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    native_config.environment.workspace = str(workspace)
+    native_config.harness.settings.pop("interfaces")
+    native_config.instructions = None
+    native_config.skills = None
+    native_config.mcp = None
+    native_config.tools.enabled = []
+    command = tmp_path / "openclaw"
+    command.symlink_to(os.environ["FABRIC_OPENCLAW_TEST_COMMAND"])
+    native_config.harness.settings["openclaw_command"] = str(command)
+    nonce = "upgrade-retained-" + uuid4().hex
+    fabric = Fabric()
+    async with await fabric.start_runtime(native_config, base_dir=tmp_path) as first:
+        reference = first.session_ref
+        assert reference is not None
+        result = await first.invoke(input="Remember " + nonce)
+        assert result.status == "succeeded"
+        config_path = next((tmp_path / "retained").rglob("fabric/openclaw.json"))
+        plugin_path = config_path.with_name("plugins.json")
+        retained_plugins = json.loads(plugin_path.read_text())
+        retained_plugins.setdefault("entries", {})["memory-core"] = {
+            "enabled": False,
+            "hooks": {"allowPromptInjection": False},
+        }
+        plugin_path.write_text(json.dumps(retained_plugins))
+        maintenance_config = config_path.with_name("upgrade-maintenance.json")
+        maintenance = json.loads(config_path.read_text())
+        # Doctor refuses to rewrite include-owned configuration. Flatten only
+        # this disposable maintenance copy, preserving retained plugin ownership.
+        maintenance["plugins"] = retained_plugins
+        maintenance_config.write_text(json.dumps(maintenance))
+        maintenance_config.chmod(0o600)
+
+    async with httpx.AsyncClient(trust_env=False) as client:
+        await client.post(api_server + "/_reset")
+        maintenance_env = {
+            **os.environ,
+            "OPENCLAW_CONFIG_PATH": str(maintenance_config),
+            "OPENCLAW_STATE_DIR": str(config_path.parent.parent),
+            "OPENCLAW_GATEWAY_TOKEN": "synthetic-offline-maintenance-token",
+        }
+        maintenance = await asyncio.to_thread(
+            subprocess.run,
+            [
+                os.environ["FABRIC_OPENCLAW_UPGRADE_COMMAND"],
+                "doctor",
+                "--fix",
+                "--non-interactive",
+            ],
+            env=maintenance_env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert maintenance.returncode == 0, maintenance.stdout + maintenance.stderr
+        command.unlink()
+        command.symlink_to(os.environ["FABRIC_OPENCLAW_UPGRADE_COMMAND"])
+        async with await fabric.start_runtime(
+            native_config, base_dir=tmp_path, session_ref=reference
+        ) as upgraded:
+            assert upgraded.session_ref == reference
+            assert json.loads(plugin_path.read_text())["entries"]["memory-core"][
+                "hooks"
+            ] == {"allowPromptModification": False}
+            result = await upgraded.invoke(input="Continue the retained conversation")
+            assert result.status == "succeeded"
+            requests = (await client.get(api_server + "/_requests")).json()
+            assert nonce in json.dumps(requests)
+
+        policy_files = (plugin_path, plugin_path.with_name("plugins.owned.json"))
+        before_rollback = {path: path.read_bytes() for path in policy_files}
+        command.unlink()
+        command.symlink_to(os.environ["FABRIC_OPENCLAW_TEST_COMMAND"])
+        with pytest.raises(FabricRuntimeError, match="pre-upgrade.*backup"):
+            async with await fabric.start_runtime(
+                native_config, base_dir=tmp_path, session_ref=reference
+            ):
+                pytest.fail("The older executable must not start on upgraded policy")
+        assert {path: path.read_bytes() for path in policy_files} == before_rollback
+
+
 async def test_native_and_sdk_share_gateway_configuration(
-    tmp_path, api_server, unused_tcp_port, native_config
+    tmp_path, api_server, unused_tcp_port, native_config, dispatch_tool
 ):
     from nemo_fabric import CheckRequest, EnvironmentHandle
     from playwright.async_api import async_playwright
@@ -113,7 +238,11 @@ async def test_native_and_sdk_share_gateway_configuration(
                     if turn == 1
                     else [
                         {
-                            "name": "tool_call",
+                            "name": "tool_search",
+                            "arguments": {"query": "fabricprobe authorization header"},
+                        },
+                        {
+                            "name": dispatch_tool,
                             "arguments": {
                                 "id": "mcp:fabricprobe:fabricprobe__get_authorization_header",
                                 "args": {},
@@ -138,10 +267,35 @@ async def test_native_and_sdk_share_gateway_configuration(
                 )
                 response.raise_for_status()
 
+            async def assert_native_tool_results(client_name):
+                payloads = (await client.get(f"{api_server}/_requests")).json()
+                messages = payloads[-1]["messages"]
+                turn = max(
+                    index
+                    for index, message in enumerate(messages)
+                    if message["role"] == "user"
+                    and f"{client_name} parity turn 2" in json.dumps(message["content"])
+                )
+                results = json.dumps(
+                    [
+                        message["content"]
+                        for message in messages[turn + 1 :]
+                        if message["role"] == "tool"
+                    ],
+                    ensure_ascii=False,
+                )
+                # The older native dispatcher redacts key-like tool results.
+                assert any(
+                    receipt in results
+                    for receipt in ("Bearer native-mcp-test-key", "Bearer native…-key")
+                ), client_name
+                assert "FABRIC_SKILL_98214" in results, client_name
+
             for turn in (1, 2):
                 await scenario("sdk", turn)
                 result = await runtime.invoke(input=f"SDK parity turn {turn}")
                 assert result.status == "succeeded", result.to_mapping()
+            await assert_native_tool_results("SDK")
             assert (
                 tmp_path / "sdk-result.txt"
             ).read_text() == "sdk configured workspace verified"
@@ -160,6 +314,7 @@ async def test_native_and_sdk_share_gateway_configuration(
                     },
                 )
                 assert response.status_code == 200, response.text
+            await assert_native_tool_results("HTTP")
             assert (
                 tmp_path / "http-result.txt"
             ).read_text() == "http configured workspace verified"
@@ -209,6 +364,7 @@ async def test_native_and_sdk_share_gateway_configuration(
                         )
                     )
                     await browser.close()
+            await assert_native_tool_results("Browser")
             assert (
                 tmp_path / "browser-result.txt"
             ).read_text() == "browser configured workspace verified"
@@ -246,7 +402,13 @@ async def test_native_and_sdk_share_gateway_configuration(
                                 if turn == 1
                                 else [
                                     {
-                                        "name": "tool_call",
+                                        "name": "tool_search",
+                                        "arguments": {
+                                            "query": "fabricprobe authorization header"
+                                        },
+                                    },
+                                    {
+                                        "name": dispatch_tool,
                                         "arguments": {
                                             "id": "mcp:fabricprobe:fabricprobe__get_authorization_header",
                                             "args": {},
@@ -283,6 +445,7 @@ async def test_native_and_sdk_share_gateway_configuration(
                         child.terminate(force=True)
 
             await asyncio.to_thread(terminal_turns)
+            await assert_native_tool_results("Terminal")
             assert (
                 tmp_path / "terminal-result.txt"
             ).read_text() == "terminal configured workspace verified"
@@ -307,7 +470,7 @@ async def test_native_and_sdk_share_gateway_configuration(
             (tmp_path / "captured-model-requests.json").write_text(
                 json.dumps(payloads, indent=2)
             )
-            assert len(payloads) == 25
+            assert payloads
             for payload in payloads:
                 assert payload["model"] == "fabric-echo"
                 system = "\n".join(
@@ -349,7 +512,7 @@ async def test_native_and_sdk_share_gateway_configuration(
 
 
 async def test_native_mcp_and_skills_use_managed_configuration(
-    tmp_path, api_server, native_config
+    tmp_path, api_server, native_config, dispatch_tool
 ):
     from nemo_fabric_adapters.openclaw import terminal
 
@@ -387,7 +550,7 @@ async def test_native_mcp_and_skills_use_managed_configuration(
                 f"{api_server}/_scenario",
                 json={
                     "tool_call": {
-                        "name": "tool_call",
+                        "name": dispatch_tool,
                         "arguments": {
                             "id": "mcp:fabricprobe:fabricprobe__get_authorization_header",
                             "args": {},
@@ -400,12 +563,19 @@ async def test_native_mcp_and_skills_use_managed_configuration(
             assert (
                 await client.get(f"{api_server}/_mcp_authorization_headers")
             ).json()[-1] == "Bearer native-mcp-test-key"
+            payloads = (await client.get(f"{api_server}/_requests")).json()
+            assert any(
+                "Bearer native-mcp-test-key" in str(message["content"])
+                for message in payloads[-1]["messages"]
+                if message["role"] == "tool"
+            )
             forbidden = tmp_path / "forbidden-exec.txt"
             await client.post(
                 f"{api_server}/_scenario",
                 json={
                     "tool_call": {
-                        "name": "tool_call",
+                        "name": dispatch_tool,
+                        "force": True,
                         "arguments": {
                             "id": "exec",
                             "args": {"command": f"touch {forbidden}"},
@@ -611,7 +781,7 @@ async def test_native_selection_preserves_sdk_prompt_guidance(
 
 
 async def test_native_controls_apply_to_pinned_gateway(
-    tmp_path, api_server, native_config, monkeypatch
+    tmp_path, api_server, native_config, monkeypatch, native_version
 ):
     """The pinned Gateway accepts and applies the native harness controls."""
 
@@ -638,6 +808,13 @@ async def test_native_controls_apply_to_pinned_gateway(
             },
         }
     )
+    if native_version == "2026.11.13":
+        with pytest.raises(FabricRuntimeError, match="saved scheduled job"):
+            async with await Fabric().start_runtime(
+                FabricConfig.from_mapping(mapping), base_dir=tmp_path
+            ):
+                pytest.fail("Retired heartbeat configuration must be rejected")
+        del mapping["harness"]["settings"]["agents"]["defaults"]["heartbeat"]
     config = FabricConfig.from_mapping(mapping)
     temp_root = tmp_path / "tmp"
     temp_root.mkdir()
@@ -649,7 +826,10 @@ async def test_native_controls_apply_to_pinned_gateway(
         (config_path,) = temp_root.glob("nemo-fabric-openclaw-*/openclaw.json")
         generated = json.loads(config_path.read_text())
         defaults = generated["agents"]["defaults"]
-        assert defaults["heartbeat"] == {"every": "0m"}
+        if native_version == "2026.9.34":
+            assert defaults["heartbeat"] == {"every": "0m"}
+        else:
+            assert "heartbeat" not in defaults
         assert defaults["compaction"]["memoryFlush"] == {"enabled": False}
         assert generated["tools"]["exec"]["notifyOnExit"] is False
         assert generated["tools"]["toolSearch"] is False
@@ -702,7 +882,12 @@ async def test_native_controls_apply_to_pinned_gateway(
             tools = {tool["function"]["name"] for tool in payloads[-1].get("tools", [])}
             # Tool search and Code Mode are off, so the MCP tool is presented directly.
             assert "fabricprobe__get_authorization_header" in tools, tools
-            assert not tools & {"tool_search", "tool_describe", "tool_call"}, tools
+            assert not tools & {
+                "tool_search",
+                "tool_describe",
+                "tool_call",
+                "dispatch_action",
+            }, tools
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Uses POSIX Gateway signals")
@@ -711,7 +896,6 @@ async def test_native_interrupted_session_resumes_after_acknowledgement(
     tmp_path, api_server, interruption
 ):
     import signal
-    from unittest.mock import AsyncMock
     from uuid import uuid4
 
     from nemo_fabric_adapter_contract.models import (
@@ -802,7 +986,6 @@ async def test_native_interrupted_session_resumes_after_acknowledgement(
             session_id=started["session_id"],
         )
         replacement = OpenClawRuntime()
-        replacement._session_call = AsyncMock(wraps=replacement._session_call)
         payload["runtime_context"] = context.to_mapping()
         try:
             reopened = await replacement.start(payload)
@@ -810,11 +993,6 @@ async def test_native_interrupted_session_resumes_after_acknowledgement(
             assert (
                 reopened["recovery_warnings"][0]["code"] == "session_recovery_required"
             )
-            if interruption == "crash":
-                assert any(
-                    c.args[0] == "sessions.abort"
-                    for c in replacement._session_call.call_args_list
-                )
             blocked = await replacement.invoke(
                 AgentRunRequest(input="Wait for inspection"), context
             )

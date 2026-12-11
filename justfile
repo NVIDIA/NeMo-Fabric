@@ -459,8 +459,20 @@ install-hermes-agent:
         --editable "$REPO_ROOT/sdk/python/nemo-fabric" \
         pytest pytest-asyncio pyyaml
 
+# Build the pinned Hermes checkout's terminal renderer (ui-tui) and dashboard
+# (web_dist) from its own lockfile, without install scripts, for the tests that
+# drive Hermes's real browser chat and terminal. Hermes's .nvmrc names its Node.
+build-hermes-frontends: install-hermes-agent
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "${HERMES_AGENT_CHECKOUT:-$REPO_ROOT/external/hermes-agent}"
+    npm ci --ignore-scripts --no-audit --no-fund --include-workspace-root \
+        --workspace ui-tui --workspace web
+    npm run build --workspace ui-tui
+    npm run build --workspace web
+
 test-hermes: install-hermes-agent
-    .venv-hermes/bin/python -m pytest tests/adapters/test_hermes_adapter.py tests/adapters/test_hermes_config_builder.py tests/adapters/test_hermes_native_config.py tests/adapters/test_hermes_interfaces.py tests/adapters/test_hermes_terminal.py tests/adapters/test_hermes_streaming.py tests/adapters/test_hermes_health.py tests/e2e/test_hermes_e2e.py tests/e2e/test_hermes_checks.py tests/adapters/test_hermes_sessions.py tests/adapters/test_hermes_session_lock.py tests/adapters/test_hermes_plugins.py tests/e2e/test_hermes_resume.py -q
+    .venv-hermes/bin/python -m pytest tests/adapters/test_hermes_adapter.py tests/adapters/test_hermes_config_builder.py tests/adapters/test_hermes_native_config.py tests/adapters/test_hermes_interfaces.py tests/adapters/test_hermes_native_clients.py tests/adapters/test_hermes_terminal.py tests/adapters/test_hermes_streaming.py tests/adapters/test_hermes_health.py tests/e2e/test_hermes_e2e.py tests/e2e/test_hermes_checks.py tests/adapters/test_hermes_sessions.py tests/adapters/test_hermes_session_lock.py tests/adapters/test_hermes_plugins.py tests/adapters/test_hermes_plugins_native.py tests/e2e/test_hermes_resume.py -q
 
 # Build the TypeScript contract and adapter packages using their locked dependencies.
 build-typescript: install-typescript
@@ -507,6 +519,14 @@ audit-python:
 # Refresh the metadata-only catalog from adapter-owned descriptors.
 adapter-catalog:
     uv run --no-project python scripts/ci/generate_adapter_catalog.py
+
+# Refresh named adapter maintainers and GitHub review ownership.
+adapter-maintainers:
+    python3 scripts/ci/generate_adapter_maintainers.py
+
+# Verify that descriptors and CODEOWNERS match MAINTAINERS.
+check-adapter-maintainers:
+    python3 scripts/ci/generate_adapter_maintainers.py --check
 
 # Verify that the committed catalog matches the adapter sources and package versions.
 check-adapter-catalog:

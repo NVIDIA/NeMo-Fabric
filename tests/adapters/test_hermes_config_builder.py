@@ -73,18 +73,138 @@ def test_dynamic_relay_plugins_reach_hermes_toml(
     wrapper_path = tmp_path / "relay.json"
     wrapper_path.write_text(json.dumps({"relay": {"config": resolved}}))
     os.environ["FABRIC_RELAY_CONFIG_PATH"] = str(wrapper_path)
-    config_path, staged = telemetry.write_hermes_relay_plugin_config(
+    staged = telemetry.load_hermes_relay_plugin_config((0, 11, 0))
+    config_path = telemetry.write_hermes_relay_plugin_config(
+        staged,
         {
             "agent_name": "dynamic-plugin-test",
             "base_dir": str(tmp_path),
             "runtime_context": {"runtime_id": "runtime-dynamic"},
-        }
+        },
     )
 
     with config_path.open("rb") as stream:
         saved = tomllib.load(stream)
     assert staged["plugins"] == saved["plugins"] == plugins
     assert len(saved["components"]) == int(with_observability)
+
+
+@pytest.mark.parametrize(
+    ("version", "atif_overrides", "supported"),
+    [
+        ((0, 10, 7), {}, True),
+        ((0, 10, 7), {"include_observed_events": False}, False),
+        ((0, 10, 7), {"include_llm_requests": False}, False),
+        ((0, 11, 0), {"include_llm_requests": False}, True),
+    ],
+)
+def test_hermes_atif_overrides_require_supported_relay(
+    monkeypatch, tmp_path, version, atif_overrides, supported
+):
+    from nemo_fabric_adapters.common.relay_version import RelayAtifOptionsUnsupported
+
+    wrapper = tmp_path / "relay.json"
+    wrapper.write_text(
+        json.dumps(
+            {
+                "relay": {
+                    "config": {
+                        "version": 4,
+                        "atif": {"enabled": True, **atif_overrides},
+                        "atof": {"enabled": False},
+                    }
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("FABRIC_RELAY_CONFIG_PATH", str(wrapper))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.chdir(tmp_path)
+    payload = {
+        "agent_name": "hermes",
+        "base_dir": str(tmp_path),
+        "runtime_context": {"runtime_id": "runtime-hermes"},
+    }
+
+    if not supported:
+        with pytest.raises(RelayAtifOptionsUnsupported, match="NeMo Relay >=0.11.0"):
+            telemetry.load_hermes_relay_plugin_config(version)
+        assert not (tmp_path / "relay-config" / "plugins.toml").exists()
+        return
+
+    config = telemetry.load_hermes_relay_plugin_config(version)
+    path = telemetry.write_hermes_relay_plugin_config(config, payload)
+    with path.open("rb") as stream:
+        observed = tomllib.load(stream)["components"][0]["config"]
+    assert observed["atif"]["enabled"] is True
+    for field, value in atif_overrides.items():
+        assert observed["atif"][field] is value
+    assert observed["atof"]["enabled"] is False
+
+
+async def test_unsupported_hermes_atif_override_preserves_kept_home(
+    monkeypatch, tmp_path
+):
+    from nemo_fabric_adapters.hermes.adapter import HermesRuntime
+
+    kept_home = tmp_path / "kept-home"
+    keep_file = kept_home / "interfaces" / "agent-config.json"
+    keep_file.parent.mkdir(parents=True)
+    keep_file.write_text("{}")
+    wrapper = tmp_path / "relay.json"
+    wrapper.write_text(
+        json.dumps(
+            {
+                "relay": {
+                    "config": {
+                        "version": 4,
+                        "atif": {"enabled": True, "include_observed_events": False},
+                    }
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("FABRIC_RELAY_CONFIG_PATH", str(wrapper))
+    monkeypatch.setenv("HOME", str(tmp_path / "original-home"))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "original-hermes"))
+    monkeypatch.setattr(
+        telemetry, "validate_hermes_relay_compatibility", lambda: (0, 10, 7)
+    )
+
+    payload = {
+        "base_dir": str(tmp_path),
+        "config": AgentConfig.from_mapping(
+            {
+                "harness": {"settings": {}},
+                "models": {"default": {"provider": "nvidia", "model": "test-model"}},
+            }
+        ),
+        "runtime_context": {
+            "runtime_id": "hermes-runtime",
+            "request_id": "test",
+            "invocation_id": "test",
+            "state_dir": str(kept_home),
+            "artifacts": {},
+            "environment": {
+                "environment_id": "env",
+                "provider": "test",
+                "control_location": "in_env_control",
+                "ownership": "caller_owned",
+                "workspace": str(tmp_path),
+            },
+            "telemetry": {
+                "relay_enabled": True,
+                "metadata": {"telemetry_providers": ["relay"]},
+            },
+        },
+    }
+    with pytest.raises(lifecycle.LifecycleError) as caught:
+        await HermesRuntime().start(payload)
+    assert caught.value.code == "hermes_relay_atif_options_unsupported"
+    assert keep_file.read_text() == "{}"
+    assert not (tmp_path / "artifacts" / "relay").exists()
+    assert os.environ["HOME"] == str(tmp_path / "original-home")
+    assert os.environ["HERMES_HOME"] == str(tmp_path / "original-hermes")
 
 
 def test_build_hermes_config_omits_unset_values_without_hermes_agent():

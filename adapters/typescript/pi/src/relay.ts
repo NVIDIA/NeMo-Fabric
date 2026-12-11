@@ -10,7 +10,9 @@ import type { JsonObject } from "nemo-fabric-adapter-contract";
 
 import {
   collectRelayArtifacts,
-  loadRelayPluginConfig,
+  hasRelayAtifOverrides,
+  readRelayPluginConfig,
+  normalizeRelayOutputDirs,
   prepareRelayAtifMatchers,
   type RelayArtifact,
   type RelayAtifMatcher,
@@ -32,7 +34,8 @@ const RELAY_INSTALL_COMMAND =
   'Install "nemo-relay-cli-bin>=0.9.0,<0.12.0" and ensure nemo-relay is on PATH';
 const RELAY_EXTENSION_REMEDIATION =
   "set harness.settings.relay_extension_path to the Pi extension file or package directory from the installed NeMo Relay CLI release";
-const RELAY_ENV_NAMES = [
+/** The variables the Relay Pi extension reads; a process that loads it sets or clears each one. */
+export const RELAY_ENV_NAMES = [
   "NEMO_RELAY_PI_COMMAND",
   "NEMO_RELAY_PI_GATEWAY_URL",
   "NEMO_RELAY_PI_OPENAI_UPSTREAM",
@@ -52,7 +55,7 @@ export interface PiRelayControllerFactory {
 export interface PiRelayDependencies {
   resolveCommand: typeof resolveRelayCommand;
   checkContract: typeof relayCliContract;
-  loadPluginConfig: typeof loadRelayPluginConfig;
+  loadPluginConfig: typeof readRelayPluginConfig;
   writeConfigs: typeof writeRelayConfigs;
   findPort: typeof findAvailableTcpPort;
   startGateway: typeof startRelayGateway;
@@ -121,10 +124,22 @@ function reserveRelayEnvironment(): () => void {
   };
 }
 
+/** The variables the Relay Pi extension reads: the gateway, its command, and the model's upstream. */
+function relayExtensionEnvironment(gatewayUrl: string, executable: string, model: PiRelayModel): Record<string, string> {
+  const environment: Record<string, string> = {
+    NEMO_RELAY_PI_COMMAND: executable,
+    NEMO_RELAY_PI_GATEWAY_URL: gatewayUrl,
+  };
+  if (model.api === "openai-completions" || model.api === "openai-responses") {
+    environment.NEMO_RELAY_PI_OPENAI_UPSTREAM = model.baseUrl;
+  } else if (model.api === "anthropic-messages") {
+    environment.NEMO_RELAY_PI_ANTHROPIC_UPSTREAM = model.baseUrl;
+  }
+  return environment;
+}
+
 function setRelayEnvironment(
-  gatewayUrl: string,
-  executable: string,
-  model: PiRelayModel,
+  environment: Record<string, string>,
   releaseReservation: () => void,
 ): () => void {
   const previous = new Map<string, string | undefined>();
@@ -132,13 +147,7 @@ function setRelayEnvironment(
     previous.set(name, process.env[name]);
     delete process.env[name];
   }
-  process.env.NEMO_RELAY_PI_COMMAND = executable;
-  process.env.NEMO_RELAY_PI_GATEWAY_URL = gatewayUrl;
-  if (model.api === "openai-completions" || model.api === "openai-responses") {
-    process.env.NEMO_RELAY_PI_OPENAI_UPSTREAM = model.baseUrl;
-  } else if (model.api === "anthropic-messages") {
-    process.env.NEMO_RELAY_PI_ANTHROPIC_UPSTREAM = model.baseUrl;
-  }
+  Object.assign(process.env, environment);
   let restored = false;
   return () => {
     if (restored) {
@@ -161,6 +170,8 @@ function setRelayEnvironment(
 
 export class PiRelayRuntime {
   readonly extensionPath: string;
+  /** What the Relay Pi extension needs in another Pi process, such as the terminal TUI; no secrets. */
+  readonly extensionEnvironment: Readonly<Record<string, string>>;
   readonly pluginConfig: RelayPluginConfig;
   readonly atifMatchers: RelayAtifMatcher[];
   private readonly child: ChildProcess;
@@ -172,6 +183,7 @@ export class PiRelayRuntime {
 
   constructor(options: {
     extensionPath: string;
+    extensionEnvironment?: Record<string, string>;
     pluginConfig: RelayPluginConfig;
     atifMatchers: RelayAtifMatcher[];
     child: ChildProcess;
@@ -181,6 +193,7 @@ export class PiRelayRuntime {
     stopGateway?: typeof stopRelayGateway;
   }) {
     this.extensionPath = options.extensionPath;
+    this.extensionEnvironment = { ...(options.extensionEnvironment ?? {}) };
     this.pluginConfig = options.pluginConfig;
     this.atifMatchers = options.atifMatchers;
     this.child = options.child;
@@ -228,7 +241,7 @@ export class PiRelayFactory implements PiRelayControllerFactory {
     this.dependencies = {
       resolveCommand: resolveRelayCommand,
       checkContract: relayCliContract,
-      loadPluginConfig: loadRelayPluginConfig,
+      loadPluginConfig: readRelayPluginConfig,
       writeConfigs: writeRelayConfigs,
       findPort: findAvailableTcpPort,
       startGateway: startRelayGateway,
@@ -280,13 +293,23 @@ export class PiRelayFactory implements PiRelayControllerFactory {
       let configPath: string;
       let pluginConfigPath: string;
       try {
-        pluginConfig = await this.dependencies.loadPluginConfig(input);
+        pluginConfig = await this.dependencies.loadPluginConfig();
+        if (contract.version[0] === 0 && contract.version[1] < 11 && hasRelayAtifOverrides(pluginConfig)) {
+          throw new LifecycleError(
+            "pi_relay_atif_options_unsupported",
+            `ATIF include_observed_events and include_llm_requests require NeMo Relay CLI >=0.11.0; the selected CLI is ${contract.version.join(".")}`,
+          );
+        }
+        await normalizeRelayOutputDirs(pluginConfig, input);
         ({ configPath, pluginConfigPath } = await this.dependencies.writeConfigs(
           pluginConfig,
           gatewayConfig,
         ));
         atifMatchers = await prepareRelayAtifMatchers(pluginConfig);
       } catch (error) {
+        if (error instanceof LifecycleError && error.code === "pi_relay_atif_options_unsupported") {
+          throw error;
+        }
         throw new LifecycleError(
           "pi_relay_configuration_failed",
           "NeMo Relay runtime configuration could not be prepared",
@@ -323,9 +346,11 @@ export class PiRelayFactory implements PiRelayControllerFactory {
           metadata: relayErrorMetadata(error, { gateway_log_path: launch.logPath }),
         });
       }
-      restoreEnvironment = setRelayEnvironment(launch.url, executable, model, releaseEnvironment);
+      const extensionEnvironment = relayExtensionEnvironment(launch.url, executable, model);
+      restoreEnvironment = setRelayEnvironment(extensionEnvironment, releaseEnvironment);
       const runtime = new PiRelayRuntime({
         extensionPath,
+        extensionEnvironment,
         pluginConfig,
         atifMatchers,
         child,

@@ -1776,6 +1776,8 @@ The model defines the following fields:
 | Field | Type | Required | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `enabled` | `bool` | No | `False` | — | — |
+| `include_observed_events` | `bool \| None` | No | `None` | — | — |
+| `include_llm_requests` | `bool \| None` | No | `None` | — | — |
 | `agent_name` | `str` | No | `'NeMo Relay'` | — | — |
 | `agent_version` | `str \| None` | No | `None` | — | — |
 | `model_name` | `str \| None` | No | `None` | — | — |

@@ -12,12 +12,14 @@ import re
 import signal
 import sys
 import uuid
+from collections.abc import Mapping
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 from nemo_fabric_adapter_contract.codec import JsonValue
 from nemo_fabric_adapter_contract.models import RuntimeContext
+from nemo_fabric_adapters.common.relay_version import validate_atif_options
 
 
 _FIELD_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
@@ -315,15 +317,22 @@ def relay_correlation_metadata(context: RuntimeContext) -> dict[str, str]:
     }
 
 
-def ambient_relay_plugin_config_paths() -> list[Path]:
-    """Return ambient user or project Relay plugin configs visible to Python."""
+def ambient_relay_plugin_config_paths(
+    env: Mapping[str, str] | None = None,
+) -> list[Path]:
+    """Return ambient user or project Relay plugin configs visible to Relay.
 
+    ``env`` is the environment of the process that runs Relay; it defaults to
+    this process's environment.
+    """
+
+    env = os.environ if env is None else env
     user_directory: Path | None = None
-    xdg_config_home = os.environ.get("XDG_CONFIG_HOME")
+    xdg_config_home = env.get("XDG_CONFIG_HOME")
     if xdg_config_home and Path(xdg_config_home).is_absolute():
         user_directory = Path(xdg_config_home) / "nemo-relay"
     else:
-        home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
+        home = env.get("HOME") or env.get("USERPROFILE")
         if home is not None:
             user_directory = Path(home) / ".config" / "nemo-relay"
 
@@ -353,10 +362,10 @@ def ambient_relay_plugin_config_paths() -> list[Path]:
     return visible
 
 
-def reject_ambient_relay_plugin_config() -> None:
+def reject_ambient_relay_plugin_config(env: Mapping[str, str] | None = None) -> None:
     """Fail before Relay's Python API can merge unmanaged plugin config."""
 
-    paths = ambient_relay_plugin_config_paths()
+    paths = ambient_relay_plugin_config_paths(env)
     if not paths:
         return
     joined = ", ".join(str(path) for path in paths)
@@ -557,7 +566,19 @@ def validate_relay_observability(plugin_config: dict[str, Any]) -> None:
                 )
 
 
-def load_relay_plugin_config(payload: dict[str, Any]) -> dict[str, Any]:
+def load_relay_plugin_config(
+    payload: dict[str, Any], *, relay_release: tuple[int, int, int] | None = None
+) -> dict[str, Any]:
+    plugin_config = read_relay_plugin_config()
+    if relay_release is not None:
+        validate_atif_options(relay_release, plugin_config)
+    normalize_relay_output_dirs(plugin_config, payload)
+    return plugin_config
+
+
+def read_relay_plugin_config() -> dict[str, Any]:
+    """Read the resolved Relay config without preparing output directories."""
+
     config_path = os.environ.get("FABRIC_RELAY_CONFIG_PATH")
     if not config_path:
         raise RuntimeError("FABRIC_RELAY_CONFIG_PATH is required when Relay is enabled")
@@ -582,7 +603,6 @@ def load_relay_plugin_config(payload: dict[str, Any]) -> dict[str, Any]:
         plugin_config = {"version": 1, "components": components}
     plugin_config.setdefault("version", 1)
     plugin_config.setdefault("components", [])
-    normalize_relay_output_dirs(plugin_config, payload)
     return plugin_config
 
 

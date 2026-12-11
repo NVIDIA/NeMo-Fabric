@@ -676,6 +676,44 @@ def test_without_none_preserves_falsey_values():
     }
 
 
+def test_unsupported_atif_overrides_do_not_prepare_relay_directories(
+    monkeypatch, tmp_path
+):
+    wrapper = tmp_path / "relay.json"
+    wrapper.write_text(
+        json.dumps(
+            {
+                "relay": {
+                    "config": {
+                        "version": 4,
+                        "atif": {
+                            "enabled": True,
+                            "include_observed_events": False,
+                            "output_directory": "atif",
+                        },
+                        "atof": {
+                            "enabled": True,
+                            "sinks": [{"type": "file", "output_directory": "atof"}],
+                        },
+                    },
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("FABRIC_RELAY_CONFIG_PATH", str(wrapper))
+    payload = {
+        "agent_name": "test",
+        "base_dir": str(tmp_path),
+        "runtime_context": {"runtime_id": "test"},
+    }
+
+    with pytest.raises(ValueError, match="NeMo Relay >=0.11.0"):
+        common_utils.load_relay_plugin_config(payload, relay_release=(0, 10, 0))
+
+    assert not (tmp_path / "atif").exists()
+    assert not (tmp_path / "atof").exists()
+
+
 def test_load_relay_plugin_config_wraps_and_normalizes_bare_v4_observability_config(
     tmp_path: Path,
 ):

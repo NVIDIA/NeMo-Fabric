@@ -69,11 +69,40 @@ function components(pluginConfig: RelayPluginConfig): unknown[] {
   return value;
 }
 
+/** The names of the enabled ATOF stream sinks in a Relay plugin configuration. */
+export function atofStreamSinkNames(pluginConfig: RelayPluginConfig): string[] {
+  const names: string[] = [];
+  for (const component of components(pluginConfig)) {
+    if (!isRecord(component) || component.kind !== "observability" || component.enabled === false) continue;
+    const atof = isRecord(component.config) ? component.config.atof : undefined;
+    if (!isRecord(atof) || atof.enabled !== true || !Array.isArray(atof.sinks)) continue;
+    for (const sink of atof.sinks) {
+      if (isRecord(sink) && sink.type === "stream" && typeof sink.name === "string") names.push(sink.name);
+    }
+  }
+  return names;
+}
+
 function relayModelName(input: AdapterStartInput): string {
   const models = input.config.models ?? {};
   const entries = Object.values(models);
   const selected = models.default ?? (entries.length === 1 ? entries[0] : undefined);
   return selected?.model || "unknown";
+}
+
+export function hasRelayAtifOverrides(pluginConfig: RelayPluginConfig): boolean {
+  return components(pluginConfig).some((component) => {
+    if (!isRecord(component) || component.kind !== "observability" || component.enabled === false) {
+      return false;
+    }
+    const config = component.config;
+    const atif = isRecord(config) ? config.atif : undefined;
+    return (
+      isRecord(atif) &&
+      atif.enabled === true &&
+      (typeof atif.include_observed_events === "boolean" || typeof atif.include_llm_requests === "boolean")
+    );
+  });
 }
 
 export function validateRelayObservability(pluginConfig: RelayPluginConfig): void {
@@ -262,7 +291,7 @@ export async function normalizeRelayOutputDirs(
   }
 }
 
-export async function loadRelayPluginConfig(input: AdapterStartInput): Promise<RelayPluginConfig> {
+export async function readRelayPluginConfig(): Promise<RelayPluginConfig> {
   const configPath = process.env.FABRIC_RELAY_CONFIG_PATH;
   if (!configPath) {
     throw new Error("FABRIC_RELAY_CONFIG_PATH is required when Relay is enabled");
@@ -296,7 +325,6 @@ export async function loadRelayPluginConfig(input: AdapterStartInput): Promise<R
   }
   pluginConfig.version ??= 1;
   pluginConfig.components ??= [];
-  await normalizeRelayOutputDirs(pluginConfig, input);
   return pluginConfig;
 }
 

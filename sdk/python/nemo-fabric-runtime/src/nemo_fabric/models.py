@@ -838,6 +838,8 @@ class RelayAtifConfig(FabricBaseModel):
     """NeMo Relay ATIF export configuration."""
 
     enabled: bool = False
+    include_observed_events: bool | None = None
+    include_llm_requests: bool | None = None
     agent_name: str = "NeMo Relay"
     agent_version: str | None = None
     model_name: str | None = None

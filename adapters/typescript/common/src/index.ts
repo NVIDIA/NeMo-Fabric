@@ -8,9 +8,12 @@
 export {
   LifecycleError,
   serve,
+  type AdapterRecoveryWarning,
   type AdapterRuntime,
   type AdapterRuntimeFactory,
   type AdapterStartInput,
+  type AdapterStartOutput,
+  type AdapterStopOptions,
   type LifecycleHostOptions,
 } from "./lifecycle.js";
 

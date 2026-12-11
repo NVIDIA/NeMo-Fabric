@@ -1517,15 +1517,22 @@ class DeepAgentsRuntime:
                         common_utils.relay_correlation_metadata(runtime_context)
                     )
                     with request_context:
-                        with self._relay_scope.scope(
+                        # _invoke_agent normalizes graph exceptions instead of raising them.
+                        # Close the request with its actual outcome, not a context manager's OK.
+                        end_metadata = {"otel.status_code": "UNSET"}
+                        handle = self._relay_scope.push(
                             "deepagents-request",
                             self._relay_scope_type.Agent,
                             metadata=metadata,
-                        ):
+                        )
+                        try:
                             outcome = await self._invoke_agent(
                                 user_message,
                                 callbacks=[callback_handler],
+                                relay_end_metadata=end_metadata,
                             )
+                        finally:
+                            self._relay_scope.pop(handle, metadata=end_metadata)
                 except Exception as exc:
                     scope_error = _error_text(exc)
         except Exception as exc:  # telemetry lifecycle fault
@@ -1547,8 +1554,10 @@ class DeepAgentsRuntime:
         self,
         user_message: str,
         callbacks: list[Any] | None = None,
+        *,
+        relay_end_metadata: dict[str, str] | None = None,
     ) -> TurnOutcome:
-        """Run one agent turn, normalizing an invocation failure into an error string."""
+        """Run one turn; record the original exception before normalizing it for Fabric."""
 
         try:
             result_state, events, turn_messages = await invoke_compiled_agent(
@@ -1557,13 +1566,28 @@ class DeepAgentsRuntime:
                 self._thread_id,
                 callbacks=callbacks,
             )
-        except GraphRecursionError:
-            return TurnOutcome(
-                error="Deep Agents reached its graph recursion limit.",
-                error_code="deepagents_recursion_limit_reached",
-            )
-        except Exception as exc:  # normalized adapter failure
+        except (asyncio.CancelledError, Exception) as exc:
+            if relay_end_metadata is not None:
+                description = str(exc)
+                if not description and isinstance(exc, asyncio.CancelledError):
+                    description = "cancelled"
+                relay_end_metadata.update(
+                    {
+                        "otel.status_code": "ERROR",
+                        "otel.status_description": description,
+                        "exception.type": type(exc).__name__,
+                    }
+                )
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            if isinstance(exc, GraphRecursionError):
+                return TurnOutcome(
+                    error="Deep Agents reached its graph recursion limit.",
+                    error_code="deepagents_recursion_limit_reached",
+                )
             return TurnOutcome(error=_error_text(exc))
+        if relay_end_metadata is not None:
+            relay_end_metadata["otel.status_code"] = "OK"
         return TurnOutcome(
             result_state=result_state,
             events=events,

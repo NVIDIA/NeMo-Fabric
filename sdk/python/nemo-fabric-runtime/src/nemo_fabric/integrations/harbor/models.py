@@ -16,12 +16,54 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import JsonValue
+from pydantic import StrictBool
 from pydantic import field_validator
 from pydantic import model_validator
 
 from nemo_fabric import FabricError
 from nemo_fabric import FabricConfig
 from nemo_fabric import RunRequest
+
+
+class HarborAtifExportOptions(BaseModel):
+    """Override optional sections in a finalized Relay trajectory."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    include_observed_events: StrictBool | None = None
+    include_llm_requests: StrictBool | None = None
+
+
+class HarborAtofExportOptions(BaseModel):
+    """Override raw Relay event export."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: StrictBool | None = None
+
+
+class HarborRelayExportOptions(BaseModel):
+    """Supported overrides for Harbor's Relay telemetry preset."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    atif: HarborAtifExportOptions = Field(default_factory=HarborAtifExportOptions)
+    atof: HarborAtofExportOptions = Field(default_factory=HarborAtofExportOptions)
+
+
+class HarborTrajectoryOptions(BaseModel):
+    """Trajectory evidence the Harbor bridge must produce for a trial."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # A trial without a valid canonical ATIF trajectory raises before Harbor
+    # runs the verifier, so a single-step attempt is unscored rather than
+    # scored 0. Harbor's multi-step trials verify each step even after an
+    # agent error, so there the failure is recorded but not enforced.
+    required: StrictBool = False
+    # "canonical" moves the validated trajectory to Harbor's trajectory.json so
+    # the trial keeps one ATIF file; "diagnostic" copies it and keeps the source.
+    retention: Literal["diagnostic", "canonical"] = "diagnostic"
 
 
 class HarborMcpServer(BaseModel):
@@ -59,6 +101,8 @@ class FabricRunPayload(BaseModel):
     adapter_descriptor_sha256: str | None = Field(
         default=None, pattern=r"^[0-9a-f]{64}$"
     )
+    # Hosts omit the default so older task runners keep accepting the payload.
+    trajectory_retention: Literal["diagnostic", "canonical"] = "diagnostic"
 
     @field_validator("environment_env_names")
     @classmethod
