@@ -45,7 +45,7 @@ def _config(
     *,
     tools: list[str] | None,
     instruction: str,
-    keep_state: bool = False,
+    keep_state: bool = True,
 ):
     """A Hermes config for the live model, with ``settings`` as harness settings."""
     if not BASE_URL or not MODEL:
@@ -98,6 +98,37 @@ def _tool_results(result) -> list[str]:
             content = message.get("content")
             texts.append(content if isinstance(content, str) else json.dumps(content))
     return texts
+
+
+def _assert_discovered_tool_result(messages, name: str, marker: str) -> None:
+    calls = {
+        call["id"]: (index, call["function"]["name"])
+        for index, message in enumerate(messages)
+        if message.get("role") == "assistant"
+        for call in message.get("tool_calls", [])
+    }
+    discovered_at = None
+    for index, message in enumerate(messages):
+        if message.get("role") != "tool":
+            continue
+        called_at, call = calls.get(message.get("tool_call_id"), (None, None))
+        content = message.get("content")
+        if call == "tool_search":
+            search = json.loads(content) if isinstance(content, str) else content
+            if isinstance(search, dict) and name in search.get("tools", {}):
+                if discovered_at is None:
+                    discovered_at = index
+        if (
+            call == "tool_call"
+            and discovered_at is not None
+            and discovered_at < called_at
+            and message.get("name") == name
+            and marker in str(content)
+        ):
+            return
+    raise AssertionError(
+        f"Expected discovery and dispatch of {name} with a fresh result"
+    )
 
 
 # --- Bundled plugins ------------------------------------------------------
@@ -162,7 +193,8 @@ async def test_agent_calls_a_mounted_plugin_tool(tmp_path: Path):
                     "paths": [str(mount)],
                     "entries": {"hermes-mounted": {"enabled": True}},
                 }
-            }
+            },
+            "tools": {"tool_search": {"enabled": "on"}},
         },
         tools=["hermes_mounted"],
         instruction="You are a helpful assistant. Use your tools.",
@@ -171,22 +203,22 @@ async def test_agent_calls_a_mounted_plugin_tool(tmp_path: Path):
     async with await Fabric().start_runtime(config, base_dir=tmp_path) as runtime:
         result = await runtime.invoke(
             input=(
-                "Call the hermes_mounted tool with word 'fabric' and reply with "
-                "the result text verbatim."
+                "Use tool_search to find hermes_mounted, then call it through "
+                "tool_call with word 'fabric'. Reply with the actual tool result."
             )
         )
 
     mapping = result.to_mapping()
     assert result["status"] == "succeeded", mapping
-    assert any("HERMES-MOUNTED-OK:fabric" in text for text in _tool_results(result)), (
-        mapping
+    _assert_discovered_tool_result(
+        result["output"]["messages"], "hermes_mounted", "HERMES-MOUNTED-OK:fabric"
     )
     home = Path(result["output"]["hermes_home"])
     assert not (home / "plugins" / "hermes-mounted").is_symlink(), mapping
     assert (mount / "plugin.yaml").is_file()
 
 
-# --- Agent-installed plugins (not supported) ------------------------------
+# --- Agent-installed plugins ------------------------------
 
 
 def _git_source(tmp_path: Path, name: str) -> str:
@@ -206,11 +238,9 @@ def _git_source(tmp_path: Path, name: str) -> str:
     return repo.as_uri()
 
 
-async def test_agent_plugin_install_fails_the_next_kept_start_clearly(tmp_path: Path):
-    import shutil
-
-    from nemo_fabric import Fabric
-    from nemo_fabric.errors import FabricRuntimeError
+@pytest.fixture
+async def installed_plugin_session(tmp_path: Path):
+    from nemo_fabric import Fabric, RunRequest
 
     source = _git_source(tmp_path, "hermes-installed")
     install = _config(
@@ -225,25 +255,72 @@ async def test_agent_plugin_install_fails_the_next_kept_start_clearly(tmp_path: 
     install.environment.env["PATH"] = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
 
     async with await Fabric().start_runtime(install, base_dir=tmp_path) as runtime:
-        first = await runtime.invoke(
+        original_runtime = runtime.runtime_id
+        session_ref = runtime.session_ref
+        assert session_ref is not None
+        request = RunRequest(
             input=(
                 "Run exactly this shell command with the terminal tool, then reply "
-                f"with its last line:\n\nhermes plugins install {source} --enable"
+                f"with its last line:\n\nhermes plugins install {source} --enable --yes-deps"
             )
         )
+        first = await runtime.invoke(request=request)
+        assert runtime.runtime_id != original_runtime, first.to_mapping()
+        assert runtime.session_ref == session_ref
+        assert first.request_id != request.request_id
 
     assert first["status"] == "succeeded", first.to_mapping()
     home = Path(first["output"]["hermes_home"])
     assert (home / "installs").is_dir(), first.to_mapping()
+    assert (home / "plugins" / "hermes-installed" / "plugin.yaml").is_file()
+    return install, home, session_ref, request.input
 
-    with pytest.raises(FabricRuntimeError) as caught:
-        async with await Fabric().start_runtime(install, base_dir=tmp_path):
-            pass
-    assert caught.value.code == "hermes_plugin_agent_installed_unsupported"
-    assert str(home / "installs") in str(caught.value)
 
-    # Removing the plugin environment, as the error says, lets the home start.
-    shutil.rmtree(home / "installs")
-    shutil.rmtree(home / "plugins" / "hermes-installed")
-    async with await Fabric().start_runtime(install, base_dir=tmp_path) as runtime:
-        assert runtime is not None
+async def test_agent_plugin_install_survives_cold_resume(
+    tmp_path: Path, installed_plugin_session
+):
+    from nemo_fabric import Fabric
+
+    install, _, session_ref, original_prompt = installed_plugin_session
+    install.tools.enabled = ["hermes_installed"]
+    install.harness.settings["tools"] = {"tool_search": {"enabled": "on"}}
+    async with await Fabric().start_runtime(
+        install, base_dir=tmp_path, session_ref=session_ref
+    ) as resumed:
+        assert resumed.session_ref == session_ref
+        observed = await resumed.invoke(
+            input=(
+                "Use tool_search to discover hermes_installed, then call that tool "
+                "through tool_call with word 'retained'. Report the new tool result. "
+                "Do not use terminal or answer from memory."
+            )
+        )
+        assert observed.status == "succeeded", observed.to_mapping()
+        messages = observed["output"]["messages"]
+        last_user = max(i for i, row in enumerate(messages) if row["role"] == "user")
+        assert any(
+            row["role"] == "user" and row["content"] == original_prompt
+            for row in messages[:last_user]
+        )
+        _assert_discovered_tool_result(
+            messages[last_user + 1 :],
+            "hermes_installed",
+            "HERMES-INSTALLED-OK:retained:1,234",
+        )
+
+
+async def test_agent_plugin_hook_runs_after_cold_resume(
+    tmp_path: Path, installed_plugin_session
+):
+    from nemo_fabric import Fabric
+
+    install, home, session_ref, _ = installed_plugin_session
+    marker = home / "hermes-installed-hook.txt"
+    install.tools.enabled = []
+    async with await Fabric().start_runtime(
+        install, base_dir=tmp_path, session_ref=session_ref
+    ) as resumed:
+        marker.unlink(missing_ok=True)
+        result = await resumed.invoke(input="Reply with the word ready.")
+        assert result.status == "succeeded", result.to_mapping()
+        assert marker.read_text() == "HERMES-INSTALLED-HOOK:1,234\n"

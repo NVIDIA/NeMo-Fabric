@@ -37,6 +37,9 @@ def invoke_runtime(
     plan_json: str,
     runtime_json: str,
     request_json: str,
+    *,
+    timeout_seconds: float | None = None,
+    deadline_millis: int | None = None,
 ) -> str: ...
 def invoke_openai_stream(
     plan_json: str,

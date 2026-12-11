@@ -74,7 +74,7 @@ async def test_relay_invocation_passes_fabric_request_id_to_hermes(
         lambda _config: [],
     )
 
-    await runtime.invoke(
+    result = await runtime.invoke(
         AgentRunRequest(input="hello"),
         RuntimeContext.from_mapping(
             {
@@ -94,3 +94,6 @@ async def test_relay_invocation_passes_fabric_request_id_to_hermes(
 
     assert task_ids == ["request-1"]
     assert events == ["turn", "finalize"]
+
+    assert result.status.value == "succeeded"
+    assert result.output["plugin_error"]["code"] == "hermes_plugin_state_unavailable"

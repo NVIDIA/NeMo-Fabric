@@ -22,7 +22,7 @@ from functools import wraps
 
 from nemo_fabric_adapter_contract.models import AgentConfig
 from nemo_fabric_adapters.hermes import configuration
-from nemo_fabric_adapters.hermes import telemetry
+from nemo_fabric_adapters.hermes import telemetry, plugins, plugin_environment
 
 LOGGER = logging.getLogger(__name__)
 
@@ -98,6 +98,18 @@ def configure_browser_attachment() -> None:
     web_server_chat._resolve_chat_argv = managed_chat
 
 
+def configure_plugin_guard(config: AgentConfig, *, manager: Any = None) -> None:
+    """Native interfaces do not participate in SDK session continuation."""
+    if manager is None:
+        from hermes_cli.plugins import get_plugin_manager
+
+        manager = get_plugin_manager()
+    plugins.install_tool_guard(
+        manager,
+        lambda name, args: plugins.validate_enabling_tool(config, None, name, args),
+    )
+
+
 def main() -> None:
     """Apply runtime-owned agent settings before entering the native CLI."""
     parser = argparse.ArgumentParser(add_help=False)
@@ -105,8 +117,15 @@ def main() -> None:
     options, arguments = parser.parse_known_args()
     config = AgentConfig.from_mapping(json.loads(options.fabric_config.read_text()))
 
-    import run_agent
+    plugins.sanitize_native_diagnostics()
+    plugin_environment.bootstrap()
+    configure_plugin_guard(config)
+
     from hermes_cli.config import load_config
+
+    home = options.fabric_config.parent.parent
+    with plugin_environment.guard_support_discovery(home):
+        import run_agent
 
     native_agent = run_agent.AIAgent
     signature = inspect.signature(native_agent)
@@ -130,8 +149,10 @@ def main() -> None:
     run_agent.AIAgent = ConfiguredAIAgent
     if arguments and arguments[0] in {"dashboard", "serve"}:
         configure_browser_attachment()
-    from hermes_cli.main import main as hermes_main
+    with plugin_environment.guard_support_discovery(home):
+        from hermes_cli.main import main as hermes_main
 
+    plugin_environment.verify_enabled_support(home)
     sys.argv = ["hermes", *arguments]
     hermes_main()
 

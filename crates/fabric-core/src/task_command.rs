@@ -33,6 +33,8 @@ pub(crate) enum TaskCommand {
         agent: String,
         runtime_id: String,
         request: Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        deadline_millis: Option<u64>,
     },
     Steer {
         agent: String,
@@ -87,6 +89,7 @@ mod tests {
             agent: "echo".to_string(),
             runtime_id: "runtime-task".to_string(),
             request: expected["request"].clone(),
+            deadline_millis: None,
         };
         assert_eq!(
             serde_json::to_value(command).expect("command JSON"),

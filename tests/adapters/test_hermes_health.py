@@ -73,6 +73,18 @@ async def test_hermes_health_uses_fresh_native_diagnostics(hermes_health, level)
     assert runtime._conversation_history is None
 
 
+async def test_hermes_ready_cannot_pass_when_the_native_plugin_config_is_missing(
+    hermes_health, tmp_path
+):
+    runtime, agent = hermes_health
+    runtime._hermes_home = tmp_path
+    runtime._hermes_config_path = tmp_path / "config.yaml"
+    result = await runtime.check("ready")
+    assert result["outcome"] == "unknown"
+    assert result["reason_code"] == "probe_error"
+    agent.run_conversation.assert_not_called()
+
+
 @pytest.mark.parametrize("level", ["live", "active", "ready"])
 @pytest.mark.parametrize("busy", [False, True])
 async def test_mixed_runtime_health_uses_sdk_activity(hermes_health, level, busy):
@@ -352,3 +364,37 @@ async def test_health_obtains_fresh_evidence_after_an_older_probe_fails(
     finally:
         release.set()
         await asyncio.gather(pending, checking, return_exceptions=True)
+
+
+async def test_readiness_observes_plugin_enablement_committed_during_diagnostics(
+    hermes_health, monkeypatch
+):
+    runtime, agent = hermes_health
+    entered, release = threading.Event(), threading.Event()
+    original = agent.get_activity_summary.return_value
+
+    def diagnostic():
+        entered.set()
+        assert release.wait(5)
+        return original
+
+    agent.get_activity_summary.side_effect = diagnostic
+    observed = [True]
+    monkeypatch.setattr(
+        runtime, "_observed_plugins", lambda: [{"enabled": True, "loaded": observed[0]}]
+    )
+    task = asyncio.create_task(runtime.check("ready"))
+    try:
+        async with asyncio.timeout(3):
+            while not entered.is_set():
+                await asyncio.sleep(0.01)
+        observed[0] = False
+    except BaseException:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+    finally:
+        release.set()
+    result = await task
+    assert (result["outcome"], result["reason_code"]) == ("failed", "health_failed")

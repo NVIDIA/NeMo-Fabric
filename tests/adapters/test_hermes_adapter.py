@@ -453,6 +453,8 @@ def test_write_hermes_relay_plugin_config_rejects_v2(
 def test_finalize_hermes_relay_session_uses_legacy_plugin_hook(monkeypatch):
     hermes_cli = ModuleType("hermes_cli")
     hermes_plugins = ModuleType("hermes_cli.plugins")
+    hermes_plugins.get_plugin_manager = MagicMock(return_value=MagicMock(_hooks={}))
+    hermes_plugins.collect_directory_manifests = lambda: []
     mock_invoke_hook = MagicMock()
     hermes_plugins.invoke_hook = mock_invoke_hook  # type: ignore[attr-defined]
 
@@ -944,6 +946,8 @@ async def test_runtime_start_discovers_mcp_tools_when_configured(
     hermes_config = ModuleType("hermes_cli.config")
     hermes_config.load_config = lambda: {}  # type: ignore[attr-defined]
     hermes_plugins = ModuleType("hermes_cli.plugins")
+    hermes_plugins.get_plugin_manager = MagicMock(return_value=MagicMock(_hooks={}))
+    hermes_plugins.collect_directory_manifests = lambda: []
     hermes_plugins.discover_plugins = lambda force=False: None  # type: ignore[attr-defined]
     hermes_plugins.invoke_hook = lambda *args, **kwargs: None  # type: ignore[attr-defined]
     hermes_state = ModuleType("hermes_state")
@@ -1505,6 +1509,8 @@ async def test_runtime_starts_when_mcp_servers_are_unavailable(
     hermes_config = ModuleType("hermes_cli.config")
     hermes_config.load_config = lambda: {}  # type: ignore[attr-defined]
     hermes_plugins = ModuleType("hermes_cli.plugins")
+    hermes_plugins.get_plugin_manager = MagicMock(return_value=MagicMock(_hooks={}))
+    hermes_plugins.collect_directory_manifests = lambda: []
     hermes_plugins.discover_plugins = lambda force=False: None  # type: ignore[attr-defined]
     hermes_state = ModuleType("hermes_state")
     hermes_state.SessionDB = MagicMock(spec=SessionDB)  # type: ignore[attr-defined]
@@ -1842,6 +1848,41 @@ def started_hermes_runtime_fixture(
     return runtime, mock_turn
 
 
+async def test_plugin_persistence_diagnostic_preserves_individual_status(
+    started_hermes_runtime, tmp_path, monkeypatch
+):
+    from hermes_cli import plugins as hermes_plugins
+
+    runtime, turn = started_hermes_runtime
+    runtime._hermes_home = tmp_path
+    (tmp_path / "config.yaml").write_text(
+        "plugins: {enabled: [fabric-runtime-support, example-broken]}\n"
+    )
+    manager = MagicMock()
+    manager.list_plugins.return_value = [
+        {"key": "fabric-runtime-support", "enabled": True},
+        {"key": "example-broken", "enabled": True, "error": "raw native diagnostic"},
+    ]
+    monkeypatch.setattr(hermes_plugins, "get_plugin_manager", lambda: manager)
+    runtime._plugin_validation_error = adapter.lifecycle.LifecycleError(
+        "hermes_plugin_persistence_required", "Retained state is required"
+    )
+    turn.return_value = ({"response": "still running", "completed": True}, "")
+    result = await runtime.invoke(
+        AgentRunRequest(input="continue"),
+        _runtime_context(runtime_id=runtime._runtime_id),
+    )
+
+    rows = {row["name"]: row for row in result.output["plugins"]}
+    assert rows["example-broken"]["error"]["code"] == "hermes_plugin_load_failed"
+    assert "error" not in rows["fabric-runtime-support"]
+    assert result.output["plugin_error"] == {
+        "code": "hermes_plugin_persistence_required",
+        "message": "Retained state is required",
+    }
+    assert "raw native diagnostic" not in str(result.output)
+
+
 @pytest.mark.parametrize(
     ("result_update", "expected_failed", "expected_error"),
     [
@@ -1994,6 +2035,8 @@ async def test_persistent_runtime_reuses_hermes_agent_session_and_history(
     hermes_config = ModuleType("hermes_cli.config")
     hermes_config.load_config = lambda: {}  # type: ignore[attr-defined]
     hermes_plugins = ModuleType("hermes_cli.plugins")
+    hermes_plugins.get_plugin_manager = MagicMock(return_value=MagicMock(_hooks={}))
+    hermes_plugins.collect_directory_manifests = lambda: []
     hermes_plugins.discover_plugins = lambda force=False: None  # type: ignore[attr-defined]
     hermes_plugins.invoke_hook = lambda *args, **kwargs: None  # type: ignore[attr-defined]
     hermes_state = ModuleType("hermes_state")
@@ -2093,6 +2136,7 @@ async def test_persistent_runtime_reuses_hermes_agent_session_and_history(
         platform="fabric",
         session_id="runtime-fabric-123",
         session_db=mock_session_db,
+        step_callback=runtime._inspect_tool_batch,
     )
     assert mock_ai_agent.run_conversation.call_count == 2
     first_call, second_call = mock_ai_agent.run_conversation.call_args_list
@@ -4097,6 +4141,41 @@ async def test_retained_runtime_requires_recovery_after_an_uncertain_turn(
     assert not native.recovery_required
 
 
+async def test_busy_invoke_takes_precedence_over_plugin_restart(
+    retained_hermes_runtime, monkeypatch
+):
+    runtime, turn, _ = retained_hermes_runtime
+    auth_started, release_auth = asyncio.Event(), asyncio.Event()
+    turn.return_value = ({"response": "first", "completed": True}, "")
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+
+    async def authenticate():
+        auth_started.set()
+        await release_auth.wait()
+
+    restart = MagicMock(return_value=None)
+    monkeypatch.setattr(runtime, "_authenticate_mcp_servers", authenticate)
+    monkeypatch.setattr(runtime, "_plugin_restart", restart)
+    invoke = asyncio.create_task(
+        runtime.invoke(AgentRunRequest(input="first"), context)
+    )
+    try:
+        await asyncio.wait_for(auth_started.wait(), 1)
+        restart.return_value = runtime._plugin_pause_result(
+            {"fingerprint": "0" * 64}, before_invocation=True
+        )
+        with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+            await runtime.invoke(AgentRunRequest(input="second"), context)
+        assert caught.value.code == "hermes_invocation_in_progress"
+        restart.assert_not_called()
+    finally:
+        release_auth.set()
+        first = await invoke
+    assert first.error.code == "hermes_plugin_restart_required"
+    restart.assert_called_once()
+    turn.assert_not_called()
+
+
 async def test_cancelled_turn_requires_recovery_only_after_worker_finishes(
     retained_hermes_runtime,
 ):
@@ -4489,3 +4568,54 @@ async def test_unused_steering_snapshot_expires_without_confirmation(
     async with asyncio.timeout(3):
         while observation.previous_uids is not None:
             await asyncio.sleep(0.01)
+
+
+@pytest.mark.usefixtures("mock_hermes_agent")
+async def test_cancelled_preparation_finishes_before_start_cleanup(
+    tmp_path, monkeypatch
+):
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    runtime = adapter.HermesRuntime()
+    original_stop = runtime.stop
+    cleanup_order = []
+
+    async def stop():
+        cleanup_order.append(finished.is_set())
+        await original_stop()
+
+    def prepare(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        finished.set()
+
+    monkeypatch.setattr(adapter.plugin_environment, "prepare", prepare)
+    monkeypatch.setattr(runtime, "stop", stop)
+    task = asyncio.create_task(
+        runtime.start(
+            {
+                "base_dir": str(tmp_path),
+                "config": _agent_config(
+                    {"models": {"default": {"provider": "openai", "model": "local"}}}
+                ),
+                "runtime_context": _runtime_context(
+                    artifact_root=str(tmp_path)
+                ).to_mapping(),
+            }
+        )
+    )
+    try:
+        async with asyncio.timeout(3):
+            while not entered.is_set():
+                if task.done():
+                    await task
+                await asyncio.sleep(0.01)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not cleanup_order
+    finally:
+        release.set()
+        if not task.done() and not task.cancelling():
+            task.cancel()
+        results = await asyncio.gather(task, return_exceptions=True)
+    assert isinstance(results[0], asyncio.CancelledError)
+    assert cleanup_order == [True], "cleanup overlapped plugin preparation"

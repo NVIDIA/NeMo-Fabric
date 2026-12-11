@@ -54,6 +54,7 @@ MESSAGES = {
     "platform_unsupported": "The command bridge requires a Unix platform.",
     "cleanup_unconfirmed": "Previous runtime cleanup is unconfirmed; replace the sandbox before restarting the server.",
     "runtime_busy": "A runtime operation is in progress; cleanup is unconfirmed.",
+    "invocation_deadline_elapsed": "The deadline expired before the invocation was dispatched.",
     "invalid_request": "The command request is invalid.",
     "interface_unsupported": "The requested local interface version is unsupported.",
     "wrong_agent": "The request does not identify this agent.",
@@ -138,7 +139,9 @@ class ProtocolError(ValueError):
         self.stage = stage
         self.unsupported = unsupported
         self.details = (
-            timeout_details(details) if code == "timeout" and stage == "invoke" else {}
+            timeout_details(details)
+            if code in ("timeout", "invocation_deadline_elapsed") and stage == "invoke"
+            else {}
         )
         message = MESSAGES[code]
         if isinstance(cause, str) and CAUSE.fullmatch(cause):
@@ -201,6 +204,13 @@ def validate_request(request: Any) -> str:
     allowed = required.copy()
     if operation == "start":
         allowed.add("session_ref")
+    if operation == "invoke":
+        allowed.add("deadline_millis")
+        if "deadline_millis" in request and (
+            type(request["deadline_millis"]) is not int
+            or not 0 < request["deadline_millis"] <= 2**53
+        ):
+            raise ProtocolError()
     if operation == "steer":
         allowed.add("timeout_seconds")
         allowed.add("deadline_monotonic")
@@ -371,7 +381,8 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
             raise invalid
         details = (
             timeout_details(error.get("details"))
-            if error["code"] == "timeout" and error["stage"] == "invoke"
+            if error["code"] in ("timeout", "invocation_deadline_elapsed")
+            and error["stage"] == "invoke"
             else {}
         )
         if details:

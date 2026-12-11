@@ -9,12 +9,13 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from copy import deepcopy
 from enum import Enum
-from typing import Any, Literal, Protocol
+from typing import Any, Callable, Literal, Protocol
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -52,7 +53,11 @@ _PI_STREAM_CORRELATION_MODE = "pi_turn_window"
 _INVOCATION_REJECTION_CODES = (
     "request_conflict",
     "invocation_pending",
+    "invocation_deadline_elapsed",
     "stream_replay_unsupported",
+    "result_unavailable",
+    "invalid_result_target",
+    "session_recovery_required",
 )
 
 
@@ -123,6 +128,11 @@ class Runtime:
         self._stream_finalizers_finished: set[str] = set()
         self._stream_cleanup_failed: set[str] = set()
         self._closing = False
+        self._automatic_plugin_resume = True
+        self._plugin_resume_attempts: set[tuple[str, str]] = set()
+        self._plugin_resume_lock = threading.Lock()
+        self._plugin_dispatch_lock = threading.Lock()
+        self._plugin_logical_requests: dict = {}
 
     @property
     def status(self) -> RuntimeStatus:
@@ -249,7 +259,16 @@ class Runtime:
         openai_stream_transport: Mapping[str, Any] | None = None,
         absorb_result: bool = True,
         invocation_claimed: bool = False,
+        allow_plugin_resume: bool = True,
+        deadline_millis: int | None = None,
+        timeout_seconds: float | None = None,
     ) -> RunResult:
+        cancelled = threading.Event()
+
+        def cancel() -> None:
+            with self._plugin_dispatch_lock:
+                cancelled.set()
+
         if not invocation_claimed:
             self._ensure_invocable()
             self._current_task = asyncio.current_task()
@@ -269,10 +288,74 @@ class Runtime:
                     runtime_json = json.dumps(self._runtime.to_mapping())
                     request_json = json.dumps(payload)
                     if openai_stream_transport is None:
+                        if (
+                            self._automatic_plugin_resume
+                            and deadline_millis is None
+                            and self._runtime.adapter_id == "nvidia.fabric.hermes"
+                        ):
+                            from nemo_fabric._plugin_resume import invoke_with_resume
+
+                            reservation = object()
+                            client = self._client
+
+                            def retire(*_args: Any) -> None:
+                                with client._runtime_records_lock:
+                                    client._record_stopped_runtime(self, replaced=True)
+                                    client._pending_runtime_starts.add(reservation)
+                                    client._evict_stopped_runtime_records()
+
+                            def adopt(plan, handle, *, cleanup_only=False) -> None:
+                                self._adopt_plugin_runtime(
+                                    plan,
+                                    handle,
+                                    cleanup_only=cleanup_only,
+                                    reservation=reservation,
+                                )
+
+                            try:
+                                native_result = invoke_with_resume(
+                                    native,
+                                    self._plan.to_mapping(),
+                                    self._runtime.to_mapping(),
+                                    payload,
+                                    on_replacement=adopt,
+                                    on_cleanup=lambda plan, handle: adopt(
+                                        plan, handle, cleanup_only=True
+                                    ),
+                                    on_stopped=retire,
+                                    attempted=self._plugin_resume_attempts,
+                                    logical_requests=self._plugin_logical_requests,
+                                    should_resume=lambda: (
+                                        allow_plugin_resume
+                                        and not self._closing
+                                        and not cancelled.is_set()
+                                    ),
+                                    replacement_lock=self._plugin_resume_lock,
+                                    dispatch_lock=self._plugin_dispatch_lock,
+                                    timeout_seconds=timeout_seconds,
+                                )
+                            finally:
+                                with client._runtime_records_lock:
+                                    if reservation in client._pending_runtime_starts:
+                                        client._pending_runtime_starts.remove(
+                                            reservation
+                                        )
+                                        self._status = RuntimeStatus.STOPPED
+                            return native_result
                         encoded = native.invoke_runtime(
                             plan_json,
                             runtime_json,
                             request_json,
+                            **(
+                                {"timeout_seconds": timeout_seconds}
+                                if timeout_seconds is not None
+                                else {}
+                            ),
+                            **(
+                                {"deadline_millis": deadline_millis}
+                                if deadline_millis is not None
+                                else {}
+                            ),
                         )
                     else:
                         encoded = native.invoke_openai_stream(
@@ -288,12 +371,14 @@ class Runtime:
                     self._current_stream is not None
                     and not self._current_stream._finalized
                 ):
-                    result = await _call_blocking(invoke)
+                    result = await _call_blocking(invoke, on_cancel=cancel)
                 else:
                     with ThreadPoolExecutor(
                         max_workers=1, thread_name_prefix="fabric-invoke"
                     ) as executor:
-                        result = await _call_blocking(invoke, executor=executor)
+                        result = await _call_blocking(
+                            invoke, executor=executor, on_cancel=cancel
+                        )
                 typed_result = RunResult.from_mapping(result)
             except asyncio.CancelledError:
                 if absorb_result and native_result is not None:
@@ -305,12 +390,13 @@ class Runtime:
 
                 def stop_after_cancel() -> Any:
                     nonlocal stopped
-                    result = json.loads(
-                        native.stop_runtime(
-                            json.dumps(self._plan.to_mapping()),
-                            json.dumps(self._runtime.to_mapping()),
+                    with self._plugin_resume_lock:
+                        result = json.loads(
+                            native.stop_runtime(
+                                json.dumps(self._plan.to_mapping()),
+                                json.dumps(self._runtime.to_mapping()),
+                            )
                         )
-                    )
                     stopped = True
                     return result
 
@@ -330,6 +416,7 @@ class Runtime:
                     self._status = RuntimeStatus.STOPPED
                 raise
             except FabricError as error:
+                self._client._attach_cleanup_runtime(error, self._plan)
                 if (
                     self._status is not RuntimeStatus.STOPPED
                     and error.code not in _INVOCATION_REJECTION_CODES
@@ -342,7 +429,9 @@ class Runtime:
                     and getattr(error, "code", None) not in _INVOCATION_REJECTION_CODES
                 ):
                     self._status = RuntimeStatus.FAILED
-                raise _runtime_error(error, stage="invoke") from error
+                failure = _runtime_error(error, stage="invoke")
+                self._client._attach_cleanup_runtime(failure, self._plan)
+                raise failure from error
             if absorb_result:
                 self._absorb(typed_result)
             return typed_result
@@ -452,6 +541,7 @@ class Runtime:
             result = await self._invoke_payload(
                 payload,
                 invocation_claimed=invocation_claimed,
+                allow_plugin_resume=not capture_records,
             )
         except BaseException as error:
             try:
@@ -808,12 +898,10 @@ class Runtime:
         native = self._client._require_native_module("resource_snapshot")
 
         def snapshot() -> Any:
-            return json.loads(
-                native.runtime_resource_snapshot(
-                    json.dumps(self._plan.to_mapping()),
-                    json.dumps(self._runtime.to_mapping()),
-                )
-            )
+            with self._client._runtime_records_lock:
+                plan_json = json.dumps(self._plan.to_mapping())
+                runtime_json = json.dumps(self._runtime.to_mapping())
+            return json.loads(native.runtime_resource_snapshot(plan_json, runtime_json))
 
         try:
             return RuntimeResourceSnapshot.from_mapping(await _call_blocking(snapshot))
@@ -853,26 +941,55 @@ class Runtime:
             raise FabricConfigError("The steer request is invalid.") from None
         native = self._client._require_native_module("steer")
         try:
+            with self._client._runtime_records_lock:
+                target = (
+                    self._runtime.agent_name,
+                    self._runtime.runtime_id,
+                    request_id,
+                )
             deadline = started + request.timeout_seconds
             if deadline_monotonic is not None:
                 deadline = min(deadline, deadline_monotonic)
 
             def dispatch() -> str:
+                nonlocal target
+                with self._client._runtime_records_lock:
+                    plan, handle = self._plan, self._runtime
+                    reference = handle.session_ref
+                    continuation = (
+                        self._plugin_logical_requests.get(
+                            (reference.session_id, request_id)
+                        )
+                        if reference is not None
+                        else None
+                    )
+                dispatched_request_id = (
+                    continuation["request_id"]
+                    if continuation is not None
+                    and continuation["runtime_id"] == handle.runtime_id
+                    else request_id
+                )
+                target = (handle.agent_name, handle.runtime_id, dispatched_request_id)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return json.dumps(
                         dict(
-                            agent_name=self._runtime.agent_name,
-                            runtime_id=self.runtime_id,
-                            request_id=request_id,
+                            agent_name=handle.agent_name,
+                            runtime_id=handle.runtime_id,
+                            request_id=dispatched_request_id,
                             invocation_id=None,
                             outcome="unknown",
                             reason_code="control_timeout",
                         )
                     )
-                bounded = request.model_copy(update={"timeout_seconds": remaining})
-                plan_json = json.dumps(self._plan.to_mapping())
-                runtime_json = json.dumps(self._runtime.to_mapping())
+                bounded = request.model_copy(
+                    update={
+                        "timeout_seconds": remaining,
+                        "request_id": dispatched_request_id,
+                    }
+                )
+                plan_json = json.dumps(plan.to_mapping())
+                runtime_json = json.dumps(handle.to_mapping())
                 request_json = bounded.model_dump_json()
                 # Read wall time first so a pause cannot extend the expiry.
                 deadline_millis = max(
@@ -894,20 +1011,18 @@ class Runtime:
             )
             if raw is None:
                 return SteerReport(
-                    agent_name=self._runtime.agent_name,
-                    runtime_id=self.runtime_id,
+                    agent_name=target[0],
+                    runtime_id=target[1],
                     request_id=request_id,
                     invocation_id=None,
                     outcome="unknown",
                     reason_code="control_unconfirmed",
                 )
             report = SteerReport.from_mapping(json.loads(raw))
-            if (report.agent_name, report.runtime_id, report.request_id) != (
-                self._runtime.agent_name,
-                self.runtime_id,
-                request_id,
-            ):
+            if (report.agent_name, report.runtime_id, report.request_id) != target:
                 raise ValueError("mismatched target")
+            if report.request_id != request_id:
+                return report.model_copy(update={"request_id": request_id})
             return report
         except FabricError:
             raise
@@ -944,7 +1059,8 @@ class Runtime:
         active_task = self._current_task
         if self._closing:
             raise FabricStateError("runtime shutdown is already in progress")
-        self._closing = True
+        with self._plugin_dispatch_lock:
+            self._closing = True
         stopped = False
         stop_error: BaseException | None = None
         try:
@@ -952,12 +1068,13 @@ class Runtime:
 
             def stop() -> Any:
                 nonlocal stopped
-                result = json.loads(
-                    native.stop_runtime(
-                        json.dumps(self._plan.to_mapping()),
-                        json.dumps(self._runtime.to_mapping()),
+                with self._plugin_resume_lock:
+                    result = json.loads(
+                        native.stop_runtime(
+                            json.dumps(self._plan.to_mapping()),
+                            json.dumps(self._runtime.to_mapping()),
+                        )
                     )
-                )
                 stopped = True
                 return result
 
@@ -985,7 +1102,8 @@ class Runtime:
         else:
             self._status = RuntimeStatus.STOPPED
         finally:
-            self._closing = False
+            with self._plugin_dispatch_lock:
+                self._closing = False
             self._client._record_stopped_runtime(self)
             try:
                 await self._deregister_requests()
@@ -1042,6 +1160,28 @@ class Runtime:
         messages = output.get("messages") if isinstance(output, Mapping) else None
         if isinstance(messages, Sequence) and not isinstance(messages, (str, bytes)):
             self._messages = deepcopy(list(messages))
+
+    def _adopt_plugin_runtime(
+        self,
+        plan: dict[str, Any],
+        runtime: dict[str, Any],
+        *,
+        cleanup_only: bool = False,
+        reservation: object | None = None,
+    ) -> None:
+        """Keep the existing SDK owner attached to its replacement lifecycle."""
+        next_plan = RunPlan.from_mapping(plan)
+        next_handle = RuntimeHandle.from_mapping(runtime)
+        with self._client._runtime_records_lock:
+            self._client._record_stopped_runtime(self, replaced=True)
+            self._plan = next_plan
+            self._runtime = next_handle
+            if cleanup_only:
+                self._status = RuntimeStatus.FAILED
+            self._client._runtimes[self.runtime_id] = self
+            if reservation is not None:
+                self._client._pending_runtime_starts.discard(reservation)
+            self._client._evict_stopped_runtime_records()
 
     async def __aenter__(self) -> "Runtime":
         return self
@@ -1144,11 +1284,19 @@ async def _run_native_lifecycle(
     plan: Mapping[str, Any],
     request: Mapping[str, Any],
 ) -> dict[str, Any]:
+    cancelled = threading.Event()
+    dispatch_lock = threading.Lock()
+
+    def cancel() -> None:
+        with dispatch_lock:
+            cancelled.set()
+
     observations = {"request_id": request.get("request_id")}
     cleanup_runtime_handle: dict[str, Any] | None = None
+    cleanup_runtime_plan = dict(plan)
 
     def run() -> dict[str, Any]:
-        nonlocal cleanup_runtime_handle
+        nonlocal cleanup_runtime_handle, cleanup_runtime_plan
         plan_json = json.dumps(dict(plan))
         try:
             runtime = json.loads(native.start_runtime(plan_json))
@@ -1167,19 +1315,91 @@ async def _run_native_lifecycle(
             raise failure from error
         observations["runtime_id"] = runtime.get("runtime_id")
         runtime_json = json.dumps(runtime)
+
+        def adopt_plugin_runtime(next_plan: dict, next_runtime: dict) -> None:
+            nonlocal plan_json, runtime_json, cleanup_runtime_plan
+            cleanup_runtime_plan = deepcopy(next_plan)
+            plan_json = json.dumps(next_plan)
+            runtime.clear()
+            runtime.update(next_runtime)
+            runtime_json = json.dumps(runtime)
+            observations["runtime_id"] = runtime.get("runtime_id")
+
         result: dict[str, Any] | None = None
         invoke_error: FabricError | None = None
+        submitted_request = dict(request)
+        submitted_runtime_id = None
         try:
             try:
-                if runtime.get("environment", {}).get("provider") == "local":
-                    native._begin_run_result(
-                        plan_json, runtime_json, json.dumps(dict(request))
+
+                def begin_result(
+                    next_plan: dict, next_runtime: dict, submitted: dict
+                ) -> None:
+                    nonlocal submitted_request, submitted_runtime_id
+                    submitted_request = submitted
+                    if next_runtime.get("environment", {}).get("provider") == "local":
+                        native._begin_run_result(
+                            json.dumps(next_plan),
+                            json.dumps(next_runtime),
+                            json.dumps(submitted),
+                        )
+                        submitted_runtime_id = next_runtime.get("runtime_id")
+
+                def finalize_pause(
+                    previous_plan: dict,
+                    previous_runtime: dict,
+                    pause: dict,
+                    events: list,
+                ) -> None:
+                    if (
+                        previous_runtime.get("environment", {}).get("provider")
+                        == "local"
+                    ):
+                        saved = deepcopy(pause)
+                        if events:
+                            saved.setdefault("events", []).extend(events)
+                        limits = (
+                            previous_plan.get("config", {})
+                            .get("runtime", {})
+                            .get("response_limits")
+                        )
+                        if limits is not None:
+                            saved = json.loads(
+                                native.finalize_run_result(
+                                    json.dumps(saved),
+                                    limits.get("max_response_bytes", 4 * 1024 * 1024),
+                                )
+                            )
+                        native._save_run_result(
+                            json.dumps(previous_plan),
+                            json.dumps(previous_runtime),
+                            json.dumps(saved),
+                        )
+                        pause.clear()
+                        pause.update(saved)
+
+                if runtime.get("adapter_id") == "nvidia.fabric.hermes":
+                    from nemo_fabric._plugin_resume import invoke_with_resume
+
+                    result = invoke_with_resume(
+                        native,
+                        dict(plan),
+                        runtime,
+                        dict(request),
+                        on_replacement=adopt_plugin_runtime,
+                        on_cleanup=adopt_plugin_runtime,
+                        before_invoke=begin_result,
+                        on_stopped=finalize_pause,
+                        should_resume=lambda: not cancelled.is_set(),
+                        dispatch_lock=dispatch_lock,
                     )
-                result = json.loads(
-                    native.invoke_runtime(
-                        plan_json, runtime_json, json.dumps(dict(request))
+                else:
+                    begin_result(dict(plan), runtime, dict(request))
+                    result = json.loads(
+                        native.invoke_runtime(
+                            plan_json, runtime_json, json.dumps(dict(request))
+                        )
                     )
-                )
             except FabricError as error:
                 invoke_error = error
                 raise
@@ -1213,6 +1433,14 @@ async def _run_native_lifecycle(
                             "metadata": stop_error.details,
                         }
                 stop_events = []
+            else:
+                if invoke_error is not None:
+                    for attribute in (
+                        "_fabric_cleanup_runtime_handle",
+                        "_fabric_cleanup_runtime_plan",
+                    ):
+                        if hasattr(invoke_error, attribute):
+                            delattr(invoke_error, attribute)
             if result is not None and isinstance(stop_events, list) and stop_events:
                 result.setdefault("events", []).extend(stop_events)
                 result_changed = True
@@ -1234,9 +1462,19 @@ async def _run_native_lifecycle(
                 observations["partial_result"] = result
                 if runtime.get("environment", {}).get("provider") == "local":
                     try:
-                        native._save_run_result(
-                            plan_json, runtime_json, json.dumps(result)
-                        )
+                        if result.get("runtime_id") == runtime.get("runtime_id"):
+                            native._save_run_result(
+                                plan_json, runtime_json, json.dumps(result)
+                            )
+                        elif runtime.get("runtime_id") == submitted_runtime_id:
+                            native._finish_failed_run_result(
+                                plan_json,
+                                runtime_json,
+                                json.dumps(submitted_request),
+                                json.dumps(
+                                    stop_events if isinstance(stop_events, list) else []
+                                ),
+                            )
                     except Exception as error:
                         failure = FabricRuntimeError(
                             "The final invocation result could not be saved.",
@@ -1261,7 +1499,7 @@ async def _run_native_lifecycle(
                         native._finish_failed_run_result(
                             plan_json,
                             runtime_json,
-                            json.dumps(dict(request)),
+                            json.dumps(submitted_request),
                             json.dumps(
                                 stop_events if isinstance(stop_events, list) else []
                             ),
@@ -1279,16 +1517,18 @@ async def _run_native_lifecycle(
                 _retain_runtime_evidence(invoke_error, observations)
 
     try:
-        return await _call_blocking(run)
+        return await _call_blocking(run, on_cancel=cancel)
     except asyncio.CancelledError as error:
         # _call_blocking waits for native cleanup before propagating cancellation.
         error._fabric_runtime_evidence = dict(observations)
         if cleanup_runtime_handle is not None:
             error._fabric_cleanup_runtime_handle = cleanup_runtime_handle
+            error._fabric_cleanup_runtime_plan = cleanup_runtime_plan
         raise
     except FabricError as error:
         if cleanup_runtime_handle is not None:
             error._fabric_cleanup_runtime_handle = cleanup_runtime_handle
+            error._fabric_cleanup_runtime_plan = cleanup_runtime_plan
         raise
     except Exception as error:
         raise _runtime_error(error, stage="run") from error
@@ -1315,7 +1555,10 @@ def _resource_snapshot_error(native: Any, error: Exception) -> FabricRuntimeErro
 
 
 async def _call_blocking(
-    func: Any, *, executor: ThreadPoolExecutor | None = None
+    func: Any,
+    *,
+    executor: ThreadPoolExecutor | None = None,
+    on_cancel: Callable[[], None] | None = None,
 ) -> Any:
     def call() -> tuple[Any, TimeoutError | None]:
         try:
@@ -1337,6 +1580,8 @@ async def _call_blocking(
             raise timeout_error
         return result
     except asyncio.CancelledError as cancelled:
+        if on_cancel is not None:
+            on_cancel()
         # Re-awaiting shield in a cancelled task can prevent the worker result
         # from becoming observable, so let the event loop finish it first.
         while not worker.done():

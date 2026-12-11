@@ -37,6 +37,7 @@ from nemo_fabric.runtime_server.health import (
     runtime_report,
     server_report,
 )
+from nemo_fabric.runtime import _run_request_payload
 
 MAX_STOPPED_RUNTIME_RECORDS = 128
 START_REJECTIONS = frozenset(
@@ -51,6 +52,14 @@ START_REJECTIONS = frozenset(
         "session_resume_unsupported",
     }
 )
+
+
+def _expired_invoke(deadline: int) -> ProtocolError:
+    return ProtocolError(
+        "invocation_deadline_elapsed",
+        "invoke",
+        details={"owner": "fabric_runtime", "deadline_millis": deadline},
+    )
 
 
 @dataclass
@@ -257,6 +266,9 @@ class RuntimeServer:
                         # one of two runtime objects; keep the start outcome
                         # uncertain and retain sandbox ownership.
                         raise ProtocolError("runtime_id_conflict", "start")
+                    # The caller owns replacement lifecycle IDs. Return the
+                    # ordinary adapter pause result over the existing transport.
+                    runtime._automatic_plugin_resume = False
                     owned = OwnedRuntime(runtime, request["agent"], "unknown")
                     if config.runtime.response_limits is not None:
                         owned.response_limit_bytes = response_transport_limit(
@@ -295,7 +307,19 @@ class RuntimeServer:
                     changed, effects, stage = None, "unknown", "stop"
                     await self._stop(owned)
                     return envelope(operation, result, changed=True)
-            async with owned.lock:
+            deadline = request.get("deadline_millis")
+            remaining = None
+            if deadline is not None:
+                remaining = (deadline - time.time_ns() // 1_000_000) / 1000
+                if remaining <= 0:
+                    raise _expired_invoke(deadline)
+            try:
+                async with asyncio.timeout(remaining):
+                    await owned.lock.acquire()
+            except TimeoutError:
+                assert deadline is not None
+                raise _expired_invoke(deadline) from None
+            try:
                 if self.shutting_down:
                     raise ProtocolError("host_stopping")
                 stage = "invoke"
@@ -313,9 +337,24 @@ class RuntimeServer:
                 else:
                     RunRequest(input=request["input"])
                     invoke_arguments = {"input": request["input"]}
-                changed, effects, stage = None, "unknown", "invoke"
-                result = (await owned.runtime.invoke(**invoke_arguments)).to_mapping()
+                if deadline is None:
+                    changed, effects, stage = None, "unknown", "invoke"
+                    invoked = await owned.runtime.invoke(**invoke_arguments)
+                else:
+                    payload = _run_request_payload(
+                        input=invoke_arguments.get("input"),
+                        request=invoke_arguments.get("request"),
+                    )
+                    if deadline <= time.time_ns() // 1_000_000:
+                        raise _expired_invoke(deadline)
+                    changed, effects, stage = None, "unknown", "invoke"
+                    invoked = await owned.runtime._invoke_payload(
+                        payload, deadline_millis=deadline
+                    )
+                result = invoked.to_mapping()
                 return envelope(operation, result, changed=None)
+            finally:
+                owned.lock.release()
         except Exception as error:
             if isinstance(error, FabricStateError) and error.code in (
                 "wrong_agent",
@@ -335,6 +374,17 @@ class RuntimeServer:
                         else "validation_failed"
                     )
                     error = ProtocolError(code, "validation")
+                elif (
+                    stage == "invoke"
+                    and isinstance(error, FabricRuntimeError)
+                    and error.code == "invocation_deadline_elapsed"
+                ):
+                    changed, effects = False, "none"
+                    error = (
+                        _expired_invoke(deadline)
+                        if deadline is not None
+                        else ProtocolError(error.code, stage)
+                    )
                 elif (
                     stage == "invoke"
                     and isinstance(error, FabricRuntimeError)

@@ -3,11 +3,12 @@
 
 """The command bridge preserves the public SDK's request and result payloads."""
 
+import asyncio
 import json
 import sys
 
 import pytest
-from nemo_fabric import RunRequest, RuntimeHandle
+from nemo_fabric import FabricRuntimeError, RunRequest, RuntimeHandle
 from nemo_fabric.runtime_server import cli, protocol
 
 
@@ -50,6 +51,134 @@ async def test_invoke_forwards_complete_sdk_request_without_translation(
     assert (
         response["result"] == mock_runtime.invoke.return_value.to_mapping.return_value
     )
+
+
+async def test_invoke_with_deadline_rejects_expired_requests_before_sdk_work(
+    host, host_request, mock_runtime, monkeypatch
+):
+    from nemo_fabric.runtime_server import state
+
+    monkeypatch.setattr(state.time, "time_ns", lambda: 10_000_000_000)
+    await host.handle(host_request("start"))
+    response = await host.handle(
+        host_request("invoke", input="review", deadline_millis=9_999)
+    )
+    assert response["error"]["code"] == "invocation_deadline_elapsed"
+    assert response["error"]["effects"] == "none"
+    assert response["changed"] is False
+    assert response["error"]["details"] == {
+        "owner": "fabric_runtime",
+        "deadline_millis": 9_999,
+    }
+    mock_runtime.invoke.assert_not_awaited()
+    mock_runtime._invoke_payload.assert_not_awaited()
+
+
+async def test_deadline_expires_while_waiting_for_an_active_turn(
+    host, host_request, mock_runtime, monkeypatch
+):
+    from nemo_fabric.runtime_server import state
+
+    monkeypatch.setattr(state.time, "time_ns", lambda: 10_000_000_000)
+    await host.handle(host_request("start"))
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = mock_runtime.invoke.return_value
+
+    async def active_turn(**_kwargs):
+        entered.set()
+        await release.wait()
+        return original
+
+    mock_runtime.invoke.side_effect = active_turn
+    active = asyncio.create_task(host.handle(host_request("invoke", input="active")))
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        response = await asyncio.wait_for(
+            host.handle(host_request("invoke", input="queued", deadline_millis=10_025)),
+            0.5,
+        )
+        assert response["changed"] is False
+        assert response["error"]["code"] == "invocation_deadline_elapsed"
+        assert response["error"]["effects"] == "none"
+        assert response["error"]["details"] == {
+            "owner": "fabric_runtime",
+            "deadline_millis": 10_025,
+        }
+        assert not active.done()
+        mock_runtime._invoke_payload.assert_not_awaited()
+    finally:
+        release.set()
+        result = await active
+    assert result["status"] == "succeeded"
+
+
+async def test_queued_invocation_deadline_reports_no_effects_and_keeps_runtime_usable(
+    host, host_request, mock_runtime, monkeypatch
+):
+    from nemo_fabric.runtime_server import state
+
+    monkeypatch.setattr(state.time, "time_ns", lambda: 10_000_000_000)
+    await host.handle(host_request("start"))
+    mock_runtime._invoke_payload.side_effect = FabricRuntimeError(
+        "expired before dispatch", stage="invoke", code="invocation_deadline_elapsed"
+    )
+
+    response = await host.handle(
+        host_request("invoke", input="queued", deadline_millis=10_500)
+    )
+    mock_runtime._invoke_payload.assert_awaited_once()
+    assert mock_runtime._invoke_payload.await_args.kwargs == {"deadline_millis": 10_500}
+    assert response["error"]["code"] == "invocation_deadline_elapsed"
+    assert response["error"]["effects"] == "none"
+    assert response["changed"] is False
+    follow_up = await host.handle(host_request("invoke", input="another request"))
+    assert follow_up["status"] == "succeeded"
+
+
+async def test_deadline_can_expire_during_payload_preparation(
+    host, host_request, mock_runtime, monkeypatch
+):
+    from nemo_fabric.runtime_server import state
+
+    now = 10_000_000_000
+    original = state._run_request_payload
+
+    def prepare(**kwargs):
+        nonlocal now
+        now += 15_000_000
+        return original(**kwargs)
+
+    monkeypatch.setattr(state.time, "time_ns", lambda: now)
+    monkeypatch.setattr(state, "_run_request_payload", prepare)
+    await host.handle(host_request("start"))
+    response = await host.handle(
+        host_request("invoke", input="review", deadline_millis=10_010)
+    )
+
+    assert response["error"]["code"] == "invocation_deadline_elapsed"
+    assert response["error"]["effects"] == "none"
+    mock_runtime._invoke_payload.assert_not_awaited()
+
+
+def test_invoke_cli_reads_deadline_separately_from_request(tmp_path):
+    payload = RunRequest(input="review", request_id="continuation").to_mapping()
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(payload))
+    command = cli.parse_command(
+        [
+            "invoke",
+            "--agent",
+            "researcher",
+            "--runtime-id",
+            "r",
+            "--request",
+            str(path),
+            "--deadline-millis",
+            "45600",
+        ]
+    )
+    assert command["request"] == payload
+    assert command["deadline_millis"] == 45_600
 
 
 @pytest.mark.parametrize(

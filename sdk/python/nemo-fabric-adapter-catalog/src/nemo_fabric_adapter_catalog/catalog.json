@@ -838,6 +838,181 @@
             "replace"
           ]
         },
+        "config_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "allOf": [
+            {
+              "if": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "harness": {
+                        "properties": {
+                          "settings": {
+                            "properties": {
+                              "plugins_enabled": {
+                                "minItems": 1,
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "plugins_enabled"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "settings"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "harness"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "harness": {
+                        "properties": {
+                          "settings": {
+                            "properties": {
+                              "plugins": {
+                                "properties": {
+                                  "bundled": {
+                                    "properties": {
+                                      "entries": {
+                                        "not": {
+                                          "additionalProperties": {
+                                            "not": {
+                                              "properties": {
+                                                "enabled": {
+                                                  "const": true
+                                                }
+                                              },
+                                              "required": [
+                                                "enabled"
+                                              ],
+                                              "type": "object"
+                                            }
+                                          }
+                                        },
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "entries"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "bundled"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "plugins"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "settings"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "harness"
+                    ]
+                  },
+                  {
+                    "properties": {
+                      "harness": {
+                        "properties": {
+                          "settings": {
+                            "properties": {
+                              "plugins": {
+                                "properties": {
+                                  "external": {
+                                    "properties": {
+                                      "entries": {
+                                        "not": {
+                                          "additionalProperties": {
+                                            "not": {
+                                              "properties": {
+                                                "enabled": {
+                                                  "const": true
+                                                }
+                                              },
+                                              "required": [
+                                                "enabled"
+                                              ],
+                                              "type": "object"
+                                            }
+                                          }
+                                        },
+                                        "type": "object"
+                                      }
+                                    },
+                                    "required": [
+                                      "entries"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "external"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "plugins"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "settings"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "harness"
+                    ]
+                  }
+                ]
+              },
+              "then": {
+                "properties": {
+                  "harness": {
+                    "properties": {
+                      "settings": {
+                        "properties": {
+                          "sdk": {
+                            "properties": {
+                              "enabled": {
+                                "const": true
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "runtime": {
+                    "properties": {
+                      "keep_state": {
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "keep_state"
+                    ]
+                  }
+                },
+                "required": [
+                  "runtime"
+                ]
+              }
+            }
+          ],
+          "type": "object"
+        },
         "contract_version": "fabric.adapter/v1alpha2",
         "extension_schemas": {
           "run_error": {
@@ -853,7 +1028,7 @@
         },
         "plugins": {
           "agent_installed": {
-            "supported": false
+            "supported": true
           },
           "bundled": {
             "supports_disable": true,
@@ -1081,10 +1256,15 @@
             },
             "plugins": {
               "additionalProperties": false,
-              "description": "Hermes plugins, translated to Hermes's native plugins section in config.yaml. A plugin id may appear in only one section. The other fields are Hermes's own plugin controls and are written as they are. Plugins the agent installs itself are not supported.",
+              "description": "Hermes plugins. Enablement, including plugins installed by the agent, requires runtime.keep_state, retained artifact storage, and the SDK cold-resume path. Fabric preserves agent-owned enable/disable choices. A plugin id may appear in only one section. auto_inspect is Fabric-owned; the other controls are translated to Hermes config.yaml. fabric-runtime-support is reserved for Fabric.",
               "properties": {
                 "auto_apply": {
                   "description": "Whether the update check applies Git plugin updates unattended. Hermes's default is false.",
+                  "type": "boolean"
+                },
+                "auto_inspect": {
+                  "default": true,
+                  "description": "Inspect committed plugin changes after completed tool batches and before SDK invocations. Cold resume only for a verified activation or dependency gap. false disables automatic inspection and plugin-triggered cold resume; startup validation and readiness checks still apply.",
                   "type": "boolean"
                 },
                 "auto_update_check_hours": {
@@ -1181,7 +1361,7 @@
             },
             "plugins_enabled": {
               "default": [],
-              "description": "Hermes plugin keys or names to turn on; prefer plugins.bundled or plugins.external. Start fails when an identifier is absent or did not load.",
+              "description": "Hermes plugin keys or names to turn on; prefer plugins.bundled or plugins.external. Requires runtime.keep_state, retained artifact storage, and SDK cold resume. Start fails when an identifier is absent or did not load.",
               "items": {
                 "minLength": 1,
                 "type": "string"
@@ -1234,7 +1414,7 @@
             },
             "startup_timeout_seconds": {
               "default": 60,
-              "description": "Time from the start of the runtime for every enabled interface to pass its health check, within NeMo Fabric's 90-second start limit.",
+              "description": "Health-check deadline when native interfaces are enabled. Includes SDK and MCP setup. Managed plugin package preparation has a separate allowance.",
               "exclusiveMinimum": 0,
               "maximum": 75,
               "type": "number"
@@ -1333,7 +1513,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "312e9d361f1dc3fdd369d231923b254e160267eb02c7288c0e90ea99df2805f7",
+      "sha256": "d4e605df43d35ce906a2a269f057ee2d1a7dce4f05208e0ba73b3fe484935fa6",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {
