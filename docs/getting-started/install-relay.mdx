@@ -103,7 +103,9 @@ removed `RelayOtlpConfig` model with `RelayOpenTelemetryConfig` and one or more
 
 Claude and Codex harness extras install their compatible CLI binary without
 the Relay Python package. Pi requires a separate CLI installation alongside
-the npm adapter. Claude and Codex require the `>=1.0,<1.1` range:
+the npm adapter. Claude and Codex require the `>=1.0,<1.1` range. Before you install this CLI,
+upgrade the Claude and Codex adapter packages to a NeMo Fabric release that
+supports Relay 1.0; earlier adapter releases reject CLI 1.0 at startup:
 
 ```bash
 pip install "nemo-relay-cli-bin>=1.0,<1.1"
