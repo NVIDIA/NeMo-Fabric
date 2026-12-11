@@ -144,6 +144,8 @@ navigation:
       path: ./integrations/harness/kiro.mdx
     - page: AWS Strands
       path: ./integrations/harness/strands.mdx
+    - page: Freehand
+      path: ./integrations/harness/freehand.mdx
     - page: mini-SWE-agent
       path: ./integrations/harness/mini-swe-agent.mdx
     - page: NOOA

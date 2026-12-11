@@ -46,6 +46,7 @@ schemas come from independently registered Adapter Target Descriptors.
 | [LangChain Deep Agents](python/deepagents/README.md) | `nvidia.fabric.langchain.deepagents` | `nemo-fabric-adapters-deepagents` | 3.11+ |
 | [Hermes Agent](python/hermes/README.md) | `nvidia.fabric.hermes` | `nemo-fabric-adapters-hermes` | 3.11-3.14 |
 | [mini-SWE-agent](python/mini-swe-agent/README.md) | `nvidia.fabric.mini-swe-agent` | `nemo-fabric-adapters-mini-swe-agent` | 3.11+ |
+| [Freehand](python/freehand/README.md) | `nvidia.fabric.freehand` | `nemo-fabric-adapters-freehand` | 3.11+; POSIX bash |
 | [NOOA](python/nooa/README.md) | `nvidia.fabric.nooa`, `nvidia.fabric.nooa.bench-agent` | `nemo-fabric-adapters-nooa` | 3.12-3.13 |
 | [OpenClaw](python/openclaw/README.md) | `nvidia.fabric.openclaw` | `nemo-fabric-adapters-openclaw` | 3.11+ |
 | [OpenHands](python/openhands/README.md) | `nvidia.fabric.openhands` | `nemo-fabric-adapters-openhands` | 3.11+; harness requires 3.12+ |
