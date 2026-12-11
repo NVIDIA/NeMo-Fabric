@@ -261,5 +261,59 @@ let inspection = inspect_adapter_config(config, &descriptor, target.as_ref(), tr
 
 - [SDK Contract Boundaries](contract-boundaries.mdx)
 
+## Steer or Cancel an Active Turn
+
+Use a [Hermes configuration](../integrations/harness/hermes/hermes-sdk.mdx) as `config`. Both methods select the original invocation using its `RunRequest.request_id`.
+
+Set `timeout_seconds` to a value greater than zero and at most 300. One deadline covers dispatch and acknowledgement. A lost reply leaves the outcome uncertain.
+
+A `rejected` report with `reason_code="target_inactive"` can mean the original request is still starting, after its request ID has been reserved. Retry with the original request ID while that invocation is still starting.
+
+An active `Runtime.invoke_openai_stream()` request reports `unsupported` with `reason_code="streaming_unsupported"`.
+
+### Steer an Active Turn
+
+Start the invocation in a task so the application can send a correction while Hermes works. Hermes controls the order of corrections.
+
+```python
+import asyncio
+
+from nemo_fabric import Fabric, RunRequest
+
+async def main():
+    fabric = Fabric()
+    async with await fabric.start_runtime(config) as runtime:
+        invocation = asyncio.create_task(
+            runtime.invoke(request=RunRequest(request_id="venue-1", input="Check venues for Monday."))
+        )
+        correction = await asyncio.to_thread(input, "Enter a correction, or press Enter to skip: ")
+        if correction:
+            report = await runtime.steer(request_id="venue-1", message=correction, timeout_seconds=3.0)
+            print(report.outcome)
+        result = await invocation
+
+asyncio.run(main())
+```
+
+For example, enter “Check Tuesday instead.” If the invocation finishes before the correction arrives, the report rejects the correction and the original result remains available.
+
+`SteerReport.outcome == "accepted"` means Hermes received the correction for processing. NeMo Fabric reports `applied` after observing the correction in the selected turn’s context. If the turn ends before Hermes uses an accepted correction, the adapter discards that correction.
+
+### Cancel an Active Turn
+
+Cancel an unfinished Hermes invocation while keeping the runtime and session available.
+
+```python
+report = await runtime.cancel(request_id="venue-1", timeout_seconds=3.0)
+```
+
+`CancelReport.outcome == "cancelled"` confirms a saved cancelled result. Within the configured response limits, the original `RunResult` has `status="cancelled"` and `error.code="turn_cancelled"`, with available history and output preserved. `pending` means the result is still outstanding. Repeated cancellation targets the original request. After its result is saved, a repeat reports `cancelled` for a cancelled result and `already_completed` for a succeeded or failed result, with `reason_code=null`.
+
+A `ready` value in `session_readiness` confirms that the session can accept a follow-up. `tool_effects` can remain `unknown` while abandoned tool workers continue. Hermes excludes those workers’ late results from subsequent turns.
+
+For a Hermes runtime with turn cancellation enabled, cancelling the Python task waiting for `Runtime.invoke()` leaves the original invocation running. The task raises `asyncio.CancelledError` after that invocation ends, so an active tool call can keep the task pending. The runtime retains the original result and remains available. Call `Runtime.cancel(request_id=...)` from another task to interrupt Hermes promptly.
+
+`Runtime.stop()` releases the runtime. When shutdown interrupts an active invocation, the saved `RunResult` has `status="cancelled"` and `error.code="interrupted"`.
+
 ## Next Steps
 - Review the examples in the GitHub repo [`examples/`](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples).

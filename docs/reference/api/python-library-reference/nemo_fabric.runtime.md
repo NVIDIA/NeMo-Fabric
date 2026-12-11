@@ -111,6 +111,19 @@ Return whether NVIDIA NeMo Relay ATOF streaming is enabled.
 ---
 
 
+### <kbd>method</kbd> `cancel`
+
+```python
+async def cancel(*, request_id: str, timeout_seconds: float = 3.0) -> CancelReport
+```
+
+Control one invocation while preserving the runtime and session.
+
+The request ID identifies the original invoke. One deadline covers routing and acknowledgement. A lost reply leaves the control outcome uncertain.
+
+---
+
+
 ### <kbd>method</kbd> `invoke`
 
 ```python
@@ -213,6 +226,24 @@ The snapshot covers the local adapter host process and its live descendants. It 
  - <b>`ResourceObservationUnsupportedError`</b>:  If the runtime's adapter  kind, environment provider, or operating system has no  resource reader.
  - <b>`FabricNativeUnavailableError`</b>:  If the native extension is missing.
  - <b>`FabricRuntimeError`</b>:  If the native snapshot call fails otherwise.
+
+---
+
+
+### <kbd>method</kbd> `steer`
+
+```python
+async def steer(
+    *,
+    request_id: str,
+    message: str,
+    timeout_seconds: float = 3.0,
+) -> SteerReport
+```
+
+Control one invocation while preserving the runtime and session.
+
+The request ID identifies the original invoke. One deadline covers routing and acknowledgement. A lost reply leaves the control outcome uncertain. An accepted correction may be discarded if the turn ends before consuming it.
 
 ---
 

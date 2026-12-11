@@ -218,3 +218,5 @@ and the `ResponseLimits` definition. The four positive integer fields are
 SDK-owned budgets, so they do not change `AgentRuntimeConfig` or the southbound
 adapter contract. See the [SDK guide](../docs/sdk/python.mdx#response-and-artifact-limits)
 for counting rules, defaults, and failure behavior.
+
+`sdk/steer-request` and `sdk/steer-report` describe `Runtime.steer()`. `sdk/cancel-request` and `sdk/cancel-report` describe `Runtime.cancel()`. Both reports require nullable `invocation_id` and `reason_code` fields. Steering outcomes `accepted` and `applied`, and cancellation outcomes `cancelled`, `pending`, and `already_completed`, require an invocation ID. Regenerate these snapshots from Rust with `just schemas`.
