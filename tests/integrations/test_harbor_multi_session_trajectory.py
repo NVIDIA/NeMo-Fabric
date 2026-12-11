@@ -616,3 +616,122 @@ def test_a_credential_hidden_by_json_escapes_is_caught_after_merging(trial: Tria
 
     assert not (trial.logs / "trajectory.json").exists()
     assert trial.atif_files() == sorted([first, second])
+
+
+def edit(path: Path, **fields: Any) -> None:
+    value = json.loads(path.read_text())
+    value.update(fields)
+    path.write_text(json.dumps(value))
+
+
+def add_turn_scope(path: Path, *, parent: str, turn_index: Any) -> None:
+    """Open the file with a Relay turn scope, as Relay does for Claude Code."""
+
+    value = json.loads(path.read_text())
+    value["extra"]["observed_events"].insert(
+        0,
+        {
+            "kind": "scope",
+            "scope_category": "start",
+            "name": "claude-code-turn",
+            "uuid": value["trajectory_id"],
+            "parent_uuid": parent,
+            "metadata": {"nemo_relay_scope_role": "turn", "turn_index": turn_index},
+        },
+    )
+    path.write_text(json.dumps(value))
+
+
+def assert_untouched(trial: Trial, first: Path, second: Path) -> None:
+    summary = json.loads((trial.logs / "telemetry-validation.json").read_text())
+    assert summary["trajectory"]["code"] == "trajectory_ambiguous"
+    assert not (trial.logs / "trajectory.json").exists()
+    assert trial.atif_files() == sorted([first, second])
+
+
+@pytest.mark.parametrize("form", ["sibling", "agent-relative", "trajectory-id"])
+def test_a_link_between_merged_turns_does_not_outlive_its_target(
+    trial: Trial, form: str
+):
+    first, second = claude_trial(trial)
+    ref = {
+        "sibling": second.name,
+        "agent-relative": second.relative_to(trial.logs).as_posix(),
+        "trajectory-id": "turn-2",
+    }[form]
+    edit(first, continued_trajectory_ref=ref)
+
+    verdict = trial.publish(retention="canonical")["trajectory"]
+
+    assert verdict["status"] == "valid"
+    removed = [item["path"] for item in verdict["merged"] if not item["retained"]]
+    assert removed == [str(first), str(second)]
+    merged = json.loads((trial.logs / "trajectory.json").read_text())
+    link = merged.get("continued_trajectory_ref")
+    assert link is None or not any(
+        (trial.logs / link).resolve() == Path(path).resolve() for path in removed
+    )
+    assert "continued_trajectory_ref" not in merged
+
+
+@pytest.mark.parametrize("location", ["agent-relative", "sibling"])
+def test_a_continuation_beyond_the_merged_turns_is_kept(trial: Trial, location: str):
+    first, second = claude_trial(trial)
+    if location == "agent-relative":
+        (trial.logs / "trajectory.cont-1.json").write_text("{}")
+    else:
+        (trial.directory / "trajectory.cont-1.json").write_text("{}")
+    edit(first, continued_trajectory_ref=second.name)
+    edit(second, continued_trajectory_ref="trajectory.cont-1.json")
+
+    trial.publish(retention="canonical")
+
+    merged = json.loads((trial.logs / "trajectory.json").read_text())
+    link = merged["continued_trajectory_ref"]
+    # Harbor resolves the link from the agent directory, where the merge lives.
+    assert (trial.logs / link).is_file()
+    assert (trial.logs / link).name == "trajectory.cont-1.json"
+
+
+@pytest.mark.parametrize("problem", ["leaves-mid-chain", "points-back", "canonical"])
+def test_continuation_links_that_cannot_be_placed_are_ambiguous(
+    trial: Trial, problem: str
+):
+    first, second = claude_trial(trial)
+    if problem == "leaves-mid-chain":
+        edit(first, continued_trajectory_ref="trajectory.cont-1.json")
+    elif problem == "points-back":
+        edit(second, continued_trajectory_ref=first.name)
+    else:
+        edit(second, continued_trajectory_ref="trajectory.json")
+
+    with pytest.raises(TelemetryValidationError):
+        trial.publish(retention="canonical")
+
+    assert_untouched(trial, first, second)
+
+
+def test_consecutive_relay_turns_of_one_session_instance_are_merged(trial: Trial):
+    first, second = claude_trial(trial)
+    add_turn_scope(first, parent="instance-1", turn_index=1)
+    add_turn_scope(second, parent="instance-1", turn_index=2)
+
+    verdict = trial.publish(retention="canonical")["trajectory"]
+
+    assert verdict["status"] == "valid"
+    assert verdict["steps"] == 5
+
+
+@pytest.mark.parametrize("problem", ["gap", "reversed", "instances", "partial"])
+def test_relay_turns_that_are_not_consecutive_are_ambiguous(trial: Trial, problem: str):
+    first, second = claude_trial(trial)
+    indexes = {"gap": (1, 3), "reversed": (2, 1)}.get(problem, (1, 2))
+    add_turn_scope(first, parent="instance-1", turn_index=indexes[0])
+    if problem != "partial":
+        parent = "instance-2" if problem == "instances" else "instance-1"
+        add_turn_scope(second, parent=parent, turn_index=indexes[1])
+
+    with pytest.raises(TelemetryValidationError):
+        trial.publish(retention="canonical")
+
+    assert_untouched(trial, first, second)

@@ -434,7 +434,7 @@ def _validate_atif(
             raise TelemetryValidationError(
                 f"cannot merge turns into {canonical}, which is one of the turns"
             )
-        merged, selected = _merge_turns(selected)
+        merged, selected = _merge_turns(selected, logs_dir, canonical)
         trajectory = _validate_atif_structure(merged, canonical)
         text = json.dumps(trajectory, indent=2)
         # Decoding can turn JSON escapes into text the input scan did not see.
@@ -550,7 +550,7 @@ def _step_count(trajectory: dict[str, Any]) -> int | None:
 
 
 def _merge_turns(
-    candidates: list[dict[str, Any]],
+    candidates: list[dict[str, Any]], logs_dir: Path, canonical: Path
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Join one Relay session's per-turn files into one trajectory, in turn order.
 
@@ -560,6 +560,9 @@ def _merge_turns(
     turns of one conversation, so they are reported as ambiguous. A turn spans
     its earliest to latest step timestamp: Relay can stamp a turn's closing
     step earlier than the step before it, so the last step is not its end.
+    Where Relay records turn lineage, the turns must also be consecutive turns
+    of one session instance, and continuation links between the merged files
+    are resolved so none points at a file the merge replaces.
     """
 
     def bounds(candidate: dict[str, Any]) -> tuple[datetime, datetime]:
@@ -587,6 +590,8 @@ def _merge_turns(
                 raise AmbiguousTrajectoryError(
                     f"ATIF files in session {current['session_id']} differ in {field}"
                 )
+    _check_turn_lineage(ordered)
+    continuation = _merge_continuation(ordered, logs_dir, canonical)
 
     steps: list[dict[str, Any]] = []
     for candidate in ordered:
@@ -595,9 +600,12 @@ def _merge_turns(
     merged: dict[str, Any] = {
         key: value
         for key, value in first.items()
-        if key not in {"steps", "extra", "subagent_trajectories"}
+        if key
+        not in {"steps", "extra", "subagent_trajectories", "continued_trajectory_ref"}
     }
     merged["steps"] = steps
+    if continuation is not None:
+        merged["continued_trajectory_ref"] = continuation
     subagents = _merge_subagents(ordered)
     if subagents:
         merged["subagent_trajectories"] = subagents
@@ -617,6 +625,116 @@ def _merge_turns(
     if extra is not None:
         merged["extra"] = extra
     return merged, ordered
+
+
+def _turn_scope(candidate: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the Relay turn scope that opens this file, if Relay recorded one."""
+
+    extra = candidate["trajectory"].get("extra")
+    events = extra.get("observed_events") if isinstance(extra, dict) else None
+    if not isinstance(events, list):
+        return None
+    starts = [
+        event
+        for event in events
+        if isinstance(event, dict)
+        and event.get("kind") == "scope"
+        and event.get("scope_category") == "start"
+        and isinstance(event.get("metadata"), dict)
+        and event["metadata"].get("nemo_relay_scope_role") == "turn"
+    ]
+    if not starts:
+        return None
+    if len(starts) > 1:
+        raise AmbiguousTrajectoryError(
+            f"ATIF file {candidate['path']} opens {len(starts)} Relay turns"
+        )
+    return starts[0]
+
+
+def _check_turn_lineage(ordered: list[dict[str, Any]]) -> None:
+    """Confirm, where Relay recorded it, that the files are consecutive turns."""
+
+    scopes = [_turn_scope(candidate) for candidate in ordered]
+    if all(scope is None for scope in scopes):
+        return
+    session = ordered[0]["session_id"]
+    if any(scope is None for scope in scopes):
+        raise AmbiguousTrajectoryError(
+            f"only some ATIF files in session {session} record a Relay turn"
+        )
+    parents = {scope.get("parent_uuid") for scope in scopes}  # type: ignore[union-attr]
+    if len(parents) != 1 or not isinstance(next(iter(parents)), str):
+        raise AmbiguousTrajectoryError(
+            f"ATIF files in session {session} are turns of different session instances"
+        )
+    indexes = [scope["metadata"].get("turn_index") for scope in scopes]  # type: ignore[index]
+    if not all(type(index) is int for index in indexes) or any(
+        later != earlier + 1 for earlier, later in zip(indexes, indexes[1:])
+    ):
+        raise AmbiguousTrajectoryError(
+            f"ATIF files in session {session} are not consecutive turns in time "
+            f"order (turn_index {indexes})"
+        )
+
+
+def _merge_continuation(
+    ordered: list[dict[str, Any]], logs_dir: Path, canonical: Path
+) -> str | None:
+    """Resolve continuation links so the merge keeps only one beyond its turns.
+
+    A link to the next merged turn is dropped, since that turn is now part of
+    the merged file. The last turn may continue into a file outside the merge.
+    Any other link cannot be placed in one trajectory, so it is ambiguous.
+    """
+
+    def resolves_to(candidate: dict[str, Any], ref: str, path: Path) -> bool:
+        target = path.resolve()
+        return any(
+            (base / ref).resolve() == target
+            for base in (logs_dir, candidate["path"].parent)
+        )
+
+    kept: str | None = None
+    for index, candidate in enumerate(ordered):
+        ref = candidate["trajectory"].get("continued_trajectory_ref")
+        if ref is None:
+            continue
+        path = candidate["path"]
+        if not isinstance(ref, str) or not ref:
+            raise AmbiguousTrajectoryError(
+                f"ATIF file {path} has an unusable continued_trajectory_ref"
+            )
+        following = ordered[index + 1] if index + 1 < len(ordered) else None
+        targets = [
+            other
+            for other in ordered
+            if ref == other["trajectory"].get("trajectory_id")
+            or resolves_to(candidate, ref, other["path"])
+        ]
+        if targets:
+            if targets != [following]:
+                raise AmbiguousTrajectoryError(
+                    f"ATIF file {path} continues to {ref}, which is not the next "
+                    "merged turn"
+                )
+            continue
+        if following is not None:
+            raise AmbiguousTrajectoryError(
+                f"ATIF file {path} continues to {ref}, outside the merged turns, "
+                f"but is followed by {following['path']}"
+            )
+        if resolves_to(candidate, ref, canonical):
+            raise AmbiguousTrajectoryError(
+                f"ATIF file {path} continues to {ref}, which the merge replaces"
+            )
+        kept = ref
+        local = path.parent / ref
+        if not (logs_dir / ref).exists() and local.exists():
+            # Harbor resolves the link from the agent directory, where the
+            # merged file lives, not from this turn's own directory.
+            kept = os.path.relpath(local, logs_dir).replace(os.sep, "/")
+    return kept
 
 
 def _merge_subagents(candidates: list[dict[str, Any]]) -> list[Any]:
