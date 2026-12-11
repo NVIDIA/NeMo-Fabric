@@ -1594,6 +1594,35 @@ def _row(plan: dict, adapter_id: str) -> dict:
 @pytest.mark.parametrize(
     ("telemetry", "configured", "expected"),
     [
+        ("relay", None, qualify.OPENCLAW_RELAY_PLUGIN),
+        ("relay", "/opt/custom/plugin", "/opt/custom/plugin"),
+        ("none", None, None),
+    ],
+)
+def test_openclaw_relay_rows_receive_the_installed_plugin_path(
+    qualification_plan, tmp_path, telemetry, configured, expected
+):
+    qualification_plan["bridge"] = "sdk"
+    row = _row(qualification_plan, "nvidia.fabric.openclaw")
+    row["telemetry"] = telemetry
+    if configured is not None:
+        row["harness_settings"]["relay_plugin_path"] = configured
+    command = qualify.harbor_command(
+        qualification_plan, row, "python", tmp_path, tmp_path, "trial"
+    )
+    sent = json.loads(
+        next(
+            arg.split("=", 1)[1]
+            for arg in command
+            if arg.startswith("fabric_harness_settings=")
+        )
+    )
+    assert sent.get("relay_plugin_path") == expected
+
+
+@pytest.mark.parametrize(
+    ("telemetry", "configured", "expected"),
+    [
         ("relay", None, qualify.PI_RELAY_EXTENSION),
         ("relay", "/opt/custom/pi-extension", "/opt/custom/pi-extension"),
         ("none", None, None),
@@ -1633,9 +1662,10 @@ def test_pi_relay_rows_receive_the_installed_extension_path(
     ("adapter_id", "telemetry", "trajectory", "expected"),
     [
         ("nvidia.fabric.codex", None, {"required": True}, "relay"),
-        ("nvidia.fabric.openclaw", None, {"required": True}, "none"),
+        ("nvidia.fabric.openclaw", None, {"required": True}, "relay"),
+        ("nvidia.fabric.droid", None, {"required": True}, "none"),
         ("nvidia.fabric.codex", "none", None, "none"),
-        ("nvidia.fabric.openclaw", "relay", None, "relay"),
+        ("nvidia.fabric.droid", "relay", None, "relay"),
     ],
 )
 def test_effective_telemetry_follows_bridge_selection(
@@ -1650,10 +1680,14 @@ def test_effective_telemetry_follows_bridge_selection(
 def test_relay_rows_install_adapter_relay_dependencies(qualification_plan, relay):
     deepagents = _row(qualification_plan, "nvidia.fabric.langchain.deepagents")
     pi = _row(qualification_plan, "nvidia.fabric.pi")
-    for row in (deepagents, pi):
+    openclaw = _row(qualification_plan, "nvidia.fabric.openclaw")
+    for row in (deepagents, pi, openclaw):
         row["telemetry"] = "relay" if relay else "none"
     deepagents_file = adapter_dockerfile(qualification_plan, deepagents, "base:exact")
     pi_file = adapter_dockerfile(qualification_plan, pi, "base:exact")
+    openclaw_file = adapter_dockerfile(qualification_plan, openclaw, "base:exact")
+    assert "openclaw@2026.9.34" in openclaw_file
+    assert ("nemo-relay-openclaw@0.11.3" in openclaw_file) is relay
     assert ("nemo-fabric-adapters-deepagents[full]" in deepagents_file) is relay
     assert ("nemo-fabric-adapters-deepagents[harness]" in deepagents_file) is not relay
     assert ('"nemo-relay-cli-bin==0.11.3"' in pi_file) is relay

@@ -518,6 +518,7 @@
         "ready"
       ]
     },
-    "session_resume": true
+    "session_resume": true,
+    "steering": true
   }
 }

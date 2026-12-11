@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from contextlib import redirect_stdout
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from typing import Protocol
 from typing import TextIO
@@ -407,6 +407,10 @@ class _HostState:
     failed: bool = False
     generation: int = 0
     stopping: bool = False
+    active_context: RuntimeContext | None = None
+    active_result: asyncio.Future | None = None
+    active_stream: bool = False
+    last_invocation_id: str | None = None
     health: health_transport._HealthServer | None = None
     execution: dict[str, Any] | None = None
 
@@ -415,6 +419,10 @@ class _HostState:
         self.runtime_id = None
         self.failed = False
         self.execution = None
+        self.active_context = None
+        self.active_result = None
+        self.active_stream = False
+        self.last_invocation_id = None
 
 
 def _error(
@@ -600,7 +608,9 @@ async def _handle_start(
         state.execution = None if report is None else report.to_mapping()
         check = getattr(candidate, "check", None)
         directory = os.environ.get("FABRIC_HOME")
-        if directory is not None and callable(check):
+        if directory is not None and (
+            callable(check) or callable(getattr(candidate, "steer", None))
+        ):
 
             async def observe(level: str) -> dict[str, Any]:
                 generation = state.generation
@@ -611,7 +621,11 @@ async def _handle_start(
                         **health_transport.unobserved_health("endpoint_unavailable"),
                         "outcome": "failed",
                     }
-                result = await check(level)
+                result = (
+                    await check(level)
+                    if callable(check)
+                    else health_transport.unobserved_health("unsupported_level")
+                )
                 if (
                     state.generation != generation
                     or state.stopping
@@ -627,7 +641,12 @@ async def _handle_start(
 
             try:
                 state.health = await health_transport.serve_health(
-                    message_runtime_id, directory, observe
+                    message_runtime_id,
+                    directory,
+                    observe,
+                    control=lambda request: _control_invocation(
+                        state, "steer", request
+                    ),
                 )
             except Exception:
                 raise LifecycleError(
@@ -654,6 +673,86 @@ async def _handle_start(
     return _response("start", output=output)
 
 
+async def _control_invocation(state, operation, request):
+    """Check identity and signal on the host event loop before another invoke can start."""
+    context, done = state.active_context, state.active_result
+    result = {"outcome": "rejected", "reason_code": "target_inactive"}
+
+    if (
+        operation == "steer"
+        and not state.stopping
+        and not state.failed
+        and request.get("runtime_id") == state.runtime_id
+    ):
+        if context is None or request.get("invocation_id") != context.invocation_id:
+            return {
+                **result,
+                "reason_code": "target_completed"
+                if request.get("invocation_id") == state.last_invocation_id
+                else "target_inactive",
+            }
+        if (
+            state.active_stream
+            and request.get("invocation_id") == context.invocation_id
+        ):
+            return {
+                **result,
+                "outcome": "unsupported",
+                "reason_code": "streaming_unsupported",
+            }
+    if (
+        operation != "steer"
+        or state.stopping
+        or state.failed
+        or context is None
+        or done is None
+        or done.done()
+        or request.get("runtime_id") != state.runtime_id
+        or request.get("invocation_id") != context.invocation_id
+    ):
+        return result
+    callback = getattr(state.runtime, operation, None)
+    if not callable(callback):
+        return {
+            **result,
+            "outcome": "unsupported",
+            "reason_code": "unsupported_adapter",
+        }
+    # Give the control worker its own deadline without changing the active turn context.
+    budget = request["timeout_seconds"]
+    expires = min(
+        int((time.time() + budget) * 1000),
+        request.get("deadline_millis", (1 << 64) - 1),
+    )
+    if expires <= time.time() * 1000:
+        return result
+    context = replace(context, deadline_millis=expires)
+    try:
+        loop = asyncio.get_running_loop()
+        # Reserve time for the signed reply after observing native context.
+        reply_margin = max(0.05, 4 * getattr(loop, "_clock_resolution", 0.0))
+        deadline = loop.time() + max(0.0, expires / 1000 - time.time() - reply_margin)
+        async with asyncio.timeout_at(deadline):
+            accepted = await callback(context, request["message"])
+        if not accepted:
+            return result
+        confirm = getattr(state.runtime, "steer_applied", None)
+        remaining = deadline - loop.time()
+        if callable(confirm) and remaining > 0:
+            try:
+                applied = await asyncio.wait_for(
+                    confirm(context, request["message"]), remaining
+                )
+                if applied is True:
+                    return {"outcome": "applied", "reason_code": None}
+            except Exception:
+                # Native acceptance remains known when observation is unavailable.
+                pass
+        return {"outcome": "accepted", "reason_code": None}
+    except Exception:
+        return {**result, "outcome": "unknown", "reason_code": "control_unconfirmed"}
+
+
 async def _handle_invoke(
     state: _HostState,
     runtime: AdapterRuntime,
@@ -665,12 +764,24 @@ async def _handle_invoke(
             "Lifecycle runtime cannot accept another invocation",
         )
     request, context = _typed_invocation(payload)
-    with _invocation_environment(payload):
-        result = await _adapter_call(
-            "invoke",
-            lambda: runtime.invoke(request, context),
-        )
-    return _response("invoke", output=_typed_result(result))
+    state.active_context = context
+    done = asyncio.get_running_loop().create_future()
+    state.active_result = done
+    try:
+        with _invocation_environment(payload):
+            result = await _adapter_call(
+                "invoke", lambda: runtime.invoke(request, context)
+            )
+        output = _typed_result(result)
+        done.set_result(output)
+        return _response("invoke", output=output)
+    finally:
+        if not done.done():
+            done.set_result(None)
+        if state.active_result is done:
+            state.last_invocation_id = context.invocation_id
+            state.active_context = None
+            state.active_result = None
 
 
 async def _handle_invoke_openai_stream(
@@ -691,26 +802,33 @@ async def _handle_invoke_openai_stream(
         )
     writer, adapter_payload = await _OpenAIStreamWriter.connect(payload)
     request, context = _typed_invocation(adapter_payload)
-    adapter_error: BaseException | None = None
-    output: Any = None
+    state.active_context = context
+    state.active_stream = True
     try:
-        with _invocation_environment(adapter_payload):
-            output = await _adapter_call(
-                "invoke_openai_stream",
-                lambda: invoke(request, context, writer.emit),
-            )
-    except BaseException as error:
-        adapter_error = error
-    try:
-        await writer.finish()
-    except BaseException as finish_error:
+        adapter_error: BaseException | None = None
+        output: Any = None
+        try:
+            with _invocation_environment(adapter_payload):
+                output = await _adapter_call(
+                    "invoke_openai_stream",
+                    lambda: invoke(request, context, writer.emit),
+                )
+        except BaseException as error:
+            adapter_error = error
+        try:
+            await writer.finish()
+        except BaseException as finish_error:
+            if adapter_error is not None:
+                traceback.print_exception(finish_error, file=sys.stderr)
+                raise adapter_error from finish_error
+            raise
         if adapter_error is not None:
-            traceback.print_exception(finish_error, file=sys.stderr)
-            raise adapter_error from finish_error
-        raise
-    if adapter_error is not None:
-        raise adapter_error
-    return _response("invoke_openai_stream", output=_typed_result(output))
+            raise adapter_error
+        return _response("invoke_openai_stream", output=_typed_result(output))
+    finally:
+        state.last_invocation_id = context.invocation_id
+        state.active_context = None
+        state.active_stream = False
 
 
 def _typed_invocation(

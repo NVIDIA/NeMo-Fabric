@@ -9,6 +9,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from copy import deepcopy
@@ -31,6 +32,7 @@ from nemo_fabric.errors import (
 )
 from nemo_fabric.models import RunRequest
 from nemo_fabric.openai_streaming import OpenAIInvokeStream
+from nemo_fabric.steer import SteerReport, SteerRequest
 from nemo_fabric.streaming import InvokeStream
 from nemo_fabric.types import (
     ErrorInfo,
@@ -820,6 +822,102 @@ class Runtime:
         except Exception as error:
             raise _resource_snapshot_error(native, error) from error
 
+    async def steer(
+        self, *, request_id: str, message: str, timeout_seconds: float = 3.0
+    ) -> SteerReport:
+        """Control one invocation while preserving the runtime and session.
+
+        The request ID identifies the original invoke. One deadline covers routing
+        and acknowledgement. A lost reply leaves the control outcome uncertain.
+        An accepted correction may be discarded if the turn ends before consuming it.
+        """
+        return await self._steer(
+            request_id=request_id, message=message, timeout_seconds=timeout_seconds
+        )
+
+    async def _steer(
+        self,
+        *,
+        request_id: str,
+        message: str,
+        timeout_seconds: float,
+        deadline_monotonic: float | None = None,
+    ) -> SteerReport:
+        started = time.monotonic()
+
+        try:
+            request = SteerRequest(
+                request_id=request_id, message=message, timeout_seconds=timeout_seconds
+            )
+        except ValueError:
+            raise FabricConfigError("The steer request is invalid.") from None
+        native = self._client._require_native_module("steer")
+        try:
+            deadline = started + request.timeout_seconds
+            if deadline_monotonic is not None:
+                deadline = min(deadline, deadline_monotonic)
+
+            def dispatch() -> str:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return json.dumps(
+                        dict(
+                            agent_name=self._runtime.agent_name,
+                            runtime_id=self.runtime_id,
+                            request_id=request_id,
+                            invocation_id=None,
+                            outcome="unknown",
+                            reason_code="control_timeout",
+                        )
+                    )
+                bounded = request.model_copy(update={"timeout_seconds": remaining})
+                plan_json = json.dumps(self._plan.to_mapping())
+                runtime_json = json.dumps(self._runtime.to_mapping())
+                request_json = bounded.model_dump_json()
+                # Read wall time first so a pause cannot extend the expiry.
+                deadline_millis = max(
+                    0, int((time.time() + deadline - time.monotonic()) * 1000)
+                )
+                return native.steer_runtime(
+                    plan_json,
+                    runtime_json,
+                    request_json,
+                    deadline_millis,
+                )
+
+            raw = (
+                dispatch()
+                if deadline <= time.monotonic()
+                else await _call_control(
+                    dispatch, deadline=deadline, thread_name_prefix="fabric-steer"
+                )
+            )
+            if raw is None:
+                return SteerReport(
+                    agent_name=self._runtime.agent_name,
+                    runtime_id=self.runtime_id,
+                    request_id=request_id,
+                    invocation_id=None,
+                    outcome="unknown",
+                    reason_code="control_unconfirmed",
+                )
+            report = SteerReport.from_mapping(json.loads(raw))
+            if (report.agent_name, report.runtime_id, report.request_id) != (
+                self._runtime.agent_name,
+                self.runtime_id,
+                request_id,
+            ):
+                raise ValueError("mismatched target")
+            return report
+        except FabricError:
+            raise
+        except Exception:
+            raise FabricRuntimeError(
+                "The steer operation did not return a valid report.",
+                stage="steer",
+                code="steer_failed",
+            ) from None
+
     async def stop(self) -> None:
         """Stop the runtime, interrupting an active buffered invocation if needed.
 
@@ -1251,3 +1349,20 @@ async def _call_blocking(
         except BaseException:
             pass
         raise cancelled
+
+
+async def _call_control(func: Any, *, deadline: float, thread_name_prefix: str) -> Any:
+    """Bound the caller's wait while native dispatch retains its own expiry checks."""
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=thread_name_prefix)
+    try:
+        worker = asyncio.get_running_loop().run_in_executor(executor, func)
+        # Observe late exceptions without logging control payloads or blocking callers.
+        worker.add_done_callback(
+            lambda done: None if done.cancelled() else done.exception()
+        )
+        done, _ = await asyncio.wait(
+            {worker}, timeout=max(0.0, deadline - time.monotonic())
+        )
+        return worker.result() if done and time.monotonic() < deadline else None
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)

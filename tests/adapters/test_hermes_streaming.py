@@ -6,7 +6,7 @@
 import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from nemo_fabric_adapter_contract.models import AgentConfig
@@ -38,7 +38,8 @@ async def test_relay_invocation_passes_fabric_request_id_to_hermes(
     )
     runtime._model_config = runtime._agent_config.models["default"]
     runtime._runtime_id = "runtime-1"
-    runtime._agent = SimpleNamespace(
+    runtime._agent = MagicMock(
+        spec=["session_id", "model", "platform", "clear_interrupt"],
         session_id="runtime-1",
         model="test-model",
         platform="fabric",

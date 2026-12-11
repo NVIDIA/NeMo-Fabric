@@ -42,9 +42,11 @@ async def health_channel_fixture(tmp_path):
 
 @pytest.fixture(name="health_exchange")
 def health_exchange_fixture():
-    async def exchange(endpoint, *, changes=None, envelope_changes=None):
+    async def exchange(endpoint, *, changes=None, envelope_changes=None, request=None):
         payload = json.dumps(
-            {
+            request
+            if request is not None
+            else {
                 "runtime_id": "service-1",
                 "level": "live",
                 "timeout_seconds": 1,
@@ -517,3 +519,74 @@ async def test_health_cleanup_failure_does_not_skip_runtime_cleanup(
             output_stream=io.StringIO(),
         )
     health_runtime.stop.assert_awaited_once_with()
+
+
+async def test_waiting_controls_preserve_health_capacity(
+    tmp_path, monkeypatch, health_exchange
+):
+    import time
+
+    monkeypatch.setattr(health, "_MAX_CONTROL_REQUESTS", 1, raising=False)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def control(request):
+        entered.set()
+        await release.wait()
+        return {"outcome": "accepted", "reason_code": None}
+
+    probe = AsyncMock(return_value=health.unobserved_health("probe_error"))
+    server = await health.serve_health("service-1", tmp_path, probe, control=control)
+    endpoint = json.loads((tmp_path / "health.endpoint.json").read_text())
+    request = dict(
+        operation="steer",
+        runtime_id="service-1",
+        invocation_id="i",
+        timeout_seconds=60,
+        deadline_millis=int((time.time() + 60) * 1000),
+        message="Tuesday",
+    )
+    pending = asyncio.create_task(health_exchange(endpoint, request=request))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        rejected = await health_exchange(endpoint, request=request)
+        assert rejected == {"outcome": "rejected", "reason_code": "control_busy"}
+        assert await health_exchange(endpoint) == probe.return_value
+        probe.assert_awaited_once()
+        release.set()
+        assert (await pending)["outcome"] == "accepted"
+    finally:
+        release.set()
+        await asyncio.gather(pending, return_exceptions=True)
+        await server.close()
+
+
+async def test_control_endpoint_is_available_without_health_hook(
+    tmp_path, health_runtime, health_exchange
+):
+    import time
+
+    os.environ["FABRIC_HOME"] = str(tmp_path)
+    del health_runtime.check
+    health_runtime.steer = AsyncMock(return_value=True)
+    state = lifecycle._HostState()
+    await lifecycle._handle_start(state, lambda: health_runtime, {}, "service-1", None)
+    try:
+        assert state.health is not None
+        endpoint = json.loads((tmp_path / "health.endpoint.json").read_text())
+        observation = await health_exchange(endpoint)
+        assert observation["outcome"] == "unknown"
+        assert observation["reason_code"] == "unsupported_level"
+        request = dict(
+            operation="steer",
+            runtime_id="service-1",
+            invocation_id="i",
+            timeout_seconds=3,
+            deadline_millis=int((time.time() + 3) * 1000),
+            message="Tuesday",
+        )
+        assert (await health_exchange(endpoint, request=request))[
+            "reason_code"
+        ] == "target_inactive"
+    finally:
+        if state.health is not None:
+            await state.health.close()

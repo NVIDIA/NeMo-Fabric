@@ -727,16 +727,21 @@ def make_plan(args: argparse.Namespace) -> dict:
 
 PI_RELAY_VERSION = "0.11.3"
 PI_RELAY_EXTENSION = "/opt/nemo-relay/crates/cli/assets/pi-extension"
+OPENCLAW_RELAY_VERSION = "0.11.3"
+OPENCLAW_RELAY_PLUGIN = "/opt/nemo-relay-openclaw/node_modules/nemo-relay-openclaw"
 
 
 def harness_settings(row: dict) -> dict:
-    """Row settings plus the Relay extension path Pi needs when Relay is active.
+    """Row settings plus the Relay path Pi or OpenClaw needs when Relay is active.
 
     An explicitly configured path is kept.
     """
     settings = dict(row["harness_settings"])
-    if row["adapter_id"] == "nvidia.fabric.pi" and effective_telemetry(row) == "relay":
-        settings.setdefault("relay_extension_path", PI_RELAY_EXTENSION)
+    if effective_telemetry(row) == "relay":
+        if row["adapter_id"] == "nvidia.fabric.pi":
+            settings.setdefault("relay_extension_path", PI_RELAY_EXTENSION)
+        elif row["adapter_id"] == "nvidia.fabric.openclaw":
+            settings.setdefault("relay_plugin_path", OPENCLAW_RELAY_PLUGIN)
     return settings
 
 

@@ -307,7 +307,9 @@ def test_write_hermes_relay_plugin_config_passes_through_v4(
     }
 
     plugin_config = telemetry.load_hermes_relay_plugin_config((0, 11, 0))
-    plugin_config_path = telemetry.write_hermes_relay_plugin_config(plugin_config, payload)
+    plugin_config_path = telemetry.write_hermes_relay_plugin_config(
+        plugin_config, payload
+    )
 
     assert plugin_config_path == tmp_path / "relay-config" / "plugins.toml"
     with plugin_config_path.open("rb") as stream:
@@ -4141,3 +4143,349 @@ def test_oauth_api_resolves_against_installed_hermes():
         assert callable(getattr(api, name)), name
     # A server name Hermes has never connected is reported as not ready.
     assert api.server_ready("fabric-test-unknown-server") is False
+
+
+async def test_steer_closes_native_admission_before_result_finalization(
+    started_hermes_runtime, monkeypatch
+):
+    runtime, turn = started_hermes_runtime
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+    entered, release = threading.Event(), threading.Event()
+
+    def finalize(_session_id):
+        entered.set()
+        assert release.wait(5)
+
+    runtime._relay_plugin_config = {"enabled": True}
+    monkeypatch.setattr(adapter.telemetry, "finalize_hermes_relay_session", finalize)
+    runtime._agent.redirect = MagicMock(return_value=True)
+    turn.return_value = ({"completed": True, "messages": []}, "")
+    invocation = asyncio.create_task(
+        runtime.invoke(AgentRunRequest(input="Monday"), context)
+    )
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert await runtime.steer(context, "Tuesday") is False
+        runtime._agent.redirect.assert_not_called()
+    finally:
+        release.set()
+        await invocation
+    runtime._agent.clear_interrupt.assert_called_once_with(hard_cancel=True)
+
+
+async def test_steer_expired_gate_wait_cannot_dispatch_later(
+    started_hermes_runtime, monkeypatch
+):
+    runtime, turn = started_hermes_runtime
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+    runtime._control_invocation_id = context.invocation_id
+    entered, finished = threading.Event(), threading.Event()
+    original = asyncio.to_thread
+
+    async def tracked_dispatch(func):
+        def tracked():
+            entered.set()
+            try:
+                return func()
+            finally:
+                finished.set()
+
+        return await original(tracked)
+
+    monkeypatch.setattr(adapter.asyncio, "to_thread", tracked_dispatch)
+    runtime._turn_control_lock.acquire()
+    task = asyncio.create_task(runtime.steer(context, "Tuesday"))
+    try:
+        async with asyncio.timeout(2):
+            while not entered.is_set():
+                await asyncio.sleep(0.001)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        runtime._turn_control_lock.release()
+    async with asyncio.timeout(2):
+        while not finished.is_set():
+            await asyncio.sleep(0.001)
+    runtime._agent.redirect.assert_not_called()
+
+
+async def test_steer_worker_rejects_expired_deadline_before_native_dispatch(
+    started_hermes_runtime,
+):
+    import time
+    from dataclasses import replace
+
+    runtime, _ = started_hermes_runtime
+    context = replace(
+        _runtime_context(runtime_id=runtime._runtime_id),
+        deadline_millis=int(time.time() * 1000) + 100,
+    )
+    runtime._control_invocation_id = context.invocation_id
+    runtime._turn_control_lock.acquire()
+    task = asyncio.create_task(runtime.steer(context, "Tuesday"))
+    try:
+        await asyncio.sleep(0)
+        # Keep the event loop from processing timeout cancellation while the deadline passes.
+        time.sleep(0.15)
+    finally:
+        runtime._turn_control_lock.release()
+    assert await task is False
+    runtime._agent.redirect.assert_not_called()
+
+
+@pytest.fixture(name="steer_scan_checkpoint")
+def steer_scan_checkpoint_fixture(monkeypatch):
+    def checkpoint(observation):
+        first_scan = threading.Event()
+        first_result = []
+        original = observation.observe
+
+        def observe(messages, message):
+            result = original(messages, message)
+            if not first_result:
+                first_result.append(result)
+                first_scan.set()
+            return result
+
+        monkeypatch.setattr(observation, "observe", observe)
+
+        async def wait():
+            assert await asyncio.to_thread(first_scan.wait, 2), (
+                "context scan did not run"
+            )
+            assert first_result[0] is False
+
+        return wait
+
+    return checkpoint
+
+
+async def test_steer_confirms_new_context_not_old_history(
+    started_hermes_runtime, steer_scan_checkpoint
+):
+    import time
+    from dataclasses import replace
+
+    runtime, _ = started_hermes_runtime
+    context = replace(
+        _runtime_context(runtime_id=runtime._runtime_id),
+        deadline_millis=int(time.time() * 1000) + 5000,
+    )
+    runtime._control_invocation_id = context.invocation_id
+    old = {
+        "role": "user",
+        "content": "Tuesday",
+        "message_uid": "old",
+        "api_content": "[Context from the interrupted assistant response]\nTuesday",
+    }
+    runtime._agent._session_messages = [old]
+    runtime._agent.redirect = MagicMock(return_value=True)
+    assert await runtime.steer(context, "Tuesday")
+    wait_for_scan = steer_scan_checkpoint(runtime._steer_observations["Tuesday"])
+    confirmation = asyncio.create_task(runtime.steer_applied(context, "Tuesday"))
+    try:
+        await wait_for_scan()
+        assert not confirmation.done()
+        runtime._agent._session_messages.append({**old, "message_uid": "new"})
+        assert await asyncio.wait_for(confirmation, 2)
+    finally:
+        confirmation.cancel()
+        await asyncio.gather(confirmation, return_exceptions=True)
+
+
+@pytest.mark.parametrize("other", ["Tuesday", "Tuesday at noon", "Check Tuesday"])
+async def test_steer_ambiguous_submissions_do_not_confirm_each_other(
+    started_hermes_runtime, other
+):
+    runtime, _ = started_hermes_runtime
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+    runtime._control_invocation_id = context.invocation_id
+    runtime._agent._session_messages = []
+    runtime._agent.redirect = MagicMock(return_value=True)
+    assert await runtime.steer(context, "Tuesday")
+    assert await runtime.steer(context, other)
+    runtime._agent._session_messages.append(
+        {
+            "role": "user",
+            "content": "Tuesday",
+            "message_uid": "first-only",
+            "api_content": "[Context from the interrupted assistant response]\nTuesday",
+        }
+    )
+    assert not await runtime.steer_applied(context, "Tuesday")
+    assert not await runtime.steer_applied(context, other)
+
+
+async def test_steer_context_from_later_invocation_cannot_confirm(
+    started_hermes_runtime,
+):
+    runtime, _ = started_hermes_runtime
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+    runtime._control_invocation_id = context.invocation_id
+    runtime._agent._session_messages = []
+    runtime._agent.redirect = MagicMock(return_value=True)
+    assert await runtime.steer(context, "Tuesday")
+    runtime._control_invocation_id = "later-invocation"
+    runtime._agent._session_messages.append(
+        {
+            "role": "user",
+            "content": "Tuesday",
+            "message_uid": "later",
+            "api_content": "[Context from the interrupted assistant response]\nTuesday",
+        }
+    )
+    assert not await runtime.steer_applied(context, "Tuesday")
+
+
+async def test_old_steer_observer_cannot_use_a_completed_new_turn(
+    started_hermes_runtime,
+    steer_scan_checkpoint,
+):
+    from dataclasses import replace
+
+    runtime, _ = started_hermes_runtime
+    original = _runtime_context(runtime_id=runtime._runtime_id)
+    runtime._control_invocation_id = original.invocation_id
+    runtime._agent._session_messages = []
+    runtime._agent.redirect = MagicMock(return_value=True)
+    assert await runtime.steer(original, "Tuesday")
+    wait_for_scan = steer_scan_checkpoint(runtime._steer_observations["Tuesday"])
+    confirmation = asyncio.create_task(runtime.steer_applied(original, "Tuesday"))
+    try:
+        await wait_for_scan()
+        newer = replace(original, invocation_id="new-turn")
+        runtime._control_invocation_id = newer.invocation_id
+        runtime._steer_observations.clear()
+        assert await runtime.steer(newer, "Tuesday")
+        runtime._agent._session_messages.append(
+            {
+                "role": "user",
+                "content": "Tuesday",
+                "message_uid": "new-turn-guidance",
+                "api_content": "[Context from the interrupted assistant response]\nTuesday",
+            }
+        )
+        runtime._control_invocation_id = None
+        assert not await asyncio.wait_for(confirmation, 2)
+        assert await runtime.steer_applied(newer, "Tuesday")
+    finally:
+        confirmation.cancel()
+        await asyncio.gather(confirmation, return_exceptions=True)
+
+
+async def test_sequential_identical_steers_require_distinct_context_rows(
+    started_hermes_runtime, steer_scan_checkpoint
+):
+    import time
+    from dataclasses import replace
+
+    runtime, _ = started_hermes_runtime
+    context = replace(
+        _runtime_context(runtime_id=runtime._runtime_id),
+        deadline_millis=int(time.time() * 1000) + 5000,
+    )
+    runtime._control_invocation_id = context.invocation_id
+    runtime._agent._session_messages = []
+    runtime._agent.redirect = MagicMock(return_value=True)
+    row = {
+        "role": "user",
+        "content": "Tuesday",
+        "message_uid": "first",
+        "api_content": "[Context from the interrupted assistant response]\nTuesday",
+    }
+    assert await runtime.steer(context, "Tuesday")
+    runtime._agent._session_messages.append(row)
+    assert await runtime.steer_applied(context, "Tuesday")
+    assert await runtime.steer(context, "Tuesday")
+    wait_for_scan = steer_scan_checkpoint(runtime._steer_observations["Tuesday"])
+    confirmation = asyncio.create_task(runtime.steer_applied(context, "Tuesday"))
+    try:
+        await wait_for_scan()
+        assert not confirmation.done()
+        runtime._agent._session_messages.append({**row, "message_uid": "second"})
+        assert await asyncio.wait_for(confirmation, 2)
+    finally:
+        confirmation.cancel()
+        await asyncio.gather(confirmation, return_exceptions=True)
+
+
+async def test_multiline_steering_cannot_match_two_other_submissions(
+    started_hermes_runtime,
+):
+    runtime, _ = started_hermes_runtime
+    context = _runtime_context(runtime_id=runtime._runtime_id)
+    runtime._control_invocation_id = context.invocation_id
+    runtime._agent._session_messages = []
+    runtime._agent.redirect = MagicMock(return_value=True)
+    for text in ("Monday\nTuesday", "Wednesday\nThursday", "Tuesday\nWednesday"):
+        assert await runtime.steer(context, text)
+    runtime._agent._session_messages.append(
+        {
+            "role": "user",
+            "display_kind": "steer",
+            "message_uid": "first-two-only",
+            "content": "[OUT-OF-BAND USER MESSAGE — native guidance]\n"
+            "Monday\nTuesday\nWednesday\nThursday\n[/OUT-OF-BAND USER MESSAGE]",
+        }
+    )
+    assert not await runtime.steer_applied(context, "Tuesday\nWednesday")
+
+
+async def test_steer_expiring_during_context_capture_is_not_dispatched(
+    started_hermes_runtime, monkeypatch
+):
+    from types import SimpleNamespace
+    from dataclasses import replace
+
+    runtime, _ = started_hermes_runtime
+    clock = [10.0]
+    monkeypatch.setattr(
+        adapter,
+        "time",
+        SimpleNamespace(time=lambda: 1000.0, monotonic=lambda: clock[0]),
+    )
+    context = replace(
+        _runtime_context(runtime_id=runtime._runtime_id),
+        deadline_millis=1001000,
+    )
+    runtime._control_invocation_id = context.invocation_id
+    runtime._agent._session_messages = []
+    runtime._agent.redirect = MagicMock(return_value=True)
+    original = adapter.ContextObservation.capture
+
+    captures = []
+
+    def capture(messages):
+        captures.append(True)
+        clock[0] = 12.0
+        return original(messages)
+
+    monkeypatch.setattr(adapter.ContextObservation, "capture", capture)
+    assert not await runtime.steer(context, "Tuesday")
+    assert captures == [True]
+    runtime._agent.redirect.assert_not_called()
+
+
+async def test_unused_steering_snapshot_expires_without_confirmation(
+    started_hermes_runtime,
+):
+    import time
+    from dataclasses import replace
+
+    runtime, _ = started_hermes_runtime
+    context = replace(
+        _runtime_context(runtime_id=runtime._runtime_id),
+        deadline_millis=int(time.time() * 1000) + 1000,
+    )
+    runtime._control_invocation_id = context.invocation_id
+    runtime._agent._session_messages = [
+        {"role": "user", "message_uid": str(i), "content": "history"}
+        for i in range(1000)
+    ]
+    runtime._agent.redirect = MagicMock(return_value=True)
+    assert await runtime.steer(context, "Tuesday")
+    observation = runtime._steer_observations["Tuesday"]
+    async with asyncio.timeout(3):
+        while observation.previous_uids is not None:
+            await asyncio.sleep(0.01)
