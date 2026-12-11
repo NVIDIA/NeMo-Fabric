@@ -22,6 +22,7 @@ from examples.code_review_agent import cline_config
 from examples.code_review_agent import codex_config
 from examples.code_review_agent import deepagents_config
 from examples.code_review_agent import droid_config
+from examples.code_review_agent import freehand_config
 from examples.code_review_agent import hermes_config
 from examples.code_review_agent import kilo_config
 from examples.code_review_agent import kiro_config
@@ -52,6 +53,7 @@ def test_variant_builders_return_independent_complete_configs():
     cline = cline_config()
     deepagents = deepagents_config()
     droid = droid_config()
+    freehand = freehand_config()
     nooa = nooa_config()
     openclaw = openclaw_config()
     openhands = openhands_config()
@@ -68,6 +70,7 @@ def test_variant_builders_return_independent_complete_configs():
         cline,
         deepagents,
         droid,
+        freehand,
         nooa,
         openclaw,
         openhands,
@@ -299,6 +302,7 @@ def test_variants_plan_from_complete_configs():
         claude_config(),
         cline_config(),
         deepagents_config(),
+        freehand_config(),
         openclaw_config(),
         openhands_config(),
         pi_config(),
@@ -332,6 +336,7 @@ def test_example_entrypoint_plans_without_starting_a_runtime():
         ("claude", "nvidia.fabric.claude"),
         ("cline", "nvidia.fabric.cline"),
         ("deepagents", "nvidia.fabric.langchain.deepagents"),
+        ("freehand", "nvidia.fabric.freehand"),
         ("nooa", "nvidia.fabric.nooa"),
         ("openclaw", "nvidia.fabric.openclaw"),
         ("openhands", "nvidia.fabric.openhands"),
@@ -346,7 +351,8 @@ def test_example_entrypoint_plans_without_starting_a_runtime():
         )
         for variant, adapter_id in variants
         for relay_enabled in (False, True)
-        if variant not in {"cline", "kilo", "kiro", "openclaw", "openhands", "qwen"}
+        if variant
+        not in {"cline", "kilo", "kiro", "openclaw", "openhands", "qwen", "freehand"}
         or not relay_enabled
     )
 
@@ -1122,3 +1128,58 @@ def test_strands_variant_projects_read_only_harness_tools():
     assert agent_config["instructions"]["system"]["mode"] == "append"
     assert agent_config.get("tools") is None
     assert agent_config.get("skills") is None
+
+
+def test_freehand_cli_no_auth_is_explicit_in_execution_plan():
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "examples.code_review_agent",
+            "--variant",
+            "freehand",
+            "--model",
+            "fixture-model",
+            "--base-url",
+            "http://model.example:8000/v1",
+            "--model-auth",
+            "none",
+            "--plan",
+        ],
+        cwd=BASE_DIR.parents[1],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr
+    model = json.loads(completed.stdout)["agent_config"]["models"]["default"]
+    assert model["settings"] == {"auth": "none"}
+    assert model.get("api_key_env") is None
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--variant", "hermes", "--model-auth", "none"],
+        [
+            "--variant",
+            "freehand",
+            "--model-auth",
+            "none",
+            "--api-key-env",
+            "MODEL_API_KEY",
+        ],
+    ],
+)
+def test_model_auth_cli_rejects_unrelated_harnesses_and_conflicting_credentials(
+    options,
+):
+    completed = subprocess.run(
+        [sys.executable, "-m", "examples.code_review_agent", *options, "--plan"],
+        cwd=BASE_DIR.parents[1],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 2
+    assert "error:" in completed.stderr

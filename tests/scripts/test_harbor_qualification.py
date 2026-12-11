@@ -75,6 +75,8 @@ def test_plan_uses_complete_catalog_and_distinguishes_prerequisites(qualificatio
     assert rows["nvidia.fabric.kiro"]["api_key_env"] == "KIRO_API_KEY"
     assert "BYOM is unsupported" in rows["nvidia.fabric.kiro"]["reason"]
     assert rows["nvidia.fabric.remote-agent"]["reason"]
+    assert rows["nvidia.fabric.freehand"]["action"] == "blocked"
+    assert "select --bridge sdk" in rows["nvidia.fabric.freehand"]["reason"]
     assert rows["nvidia.fabric.pi"]["capabilities"]["mcp"] == "untested"
 
 
@@ -98,7 +100,9 @@ def workflow_row_fixture(qualification_plan):
 @pytest.mark.usefixtures("clean_qualification_checkout")
 def test_workflow_selection_keeps_the_full_catalog(qualification_plan, workflow_row):
     qualify.validate_plan(qualification_plan)
-    assert len(qualification_plan["adapters"]) == 18
+    assert len(qualification_plan["adapters"]) == len(
+        qualify.load(qualify.ROOT / qualify.CATALOG)["adapters"]
+    )
     assert workflow_row["action"] == "run"
     assert "nvidia.nooa.coding-agent" in workflow_row["registered_targets"]
 
@@ -206,7 +210,7 @@ def test_workflow_command_payload_and_report_agree(
     )
     assert selected["workflow_target_id"] == workflow_row["workflow_target_id"]
     assert selected["workflow_settings"] == {}
-    assert len(report["adapters"]) == 18
+    assert len(report["adapters"]) == len(qualification_plan["adapters"])
 
 
 @pytest.mark.parametrize(
@@ -1585,6 +1589,81 @@ def test_trial_finalizes_cleanup_scrubbing_and_report(
         assert any(f["category"] == "cancelled" for f in result["failures"])
     artifact = next(output.glob("*/artifact.txt"))
     assert "private-test-credential" not in artifact.read_text()
+
+
+@pytest.mark.usefixtures("clean_qualification_checkout")
+def test_freehand_sdk_plan_preserves_no_auth_and_harness_identity(qualification_plan):
+    args = argparse.Namespace(
+        task=Path(qualification_plan["task"]["path"]),
+        mode="source",
+        version=qualification_plan["version"],
+        harbor_version="0.24.0",
+        bridge="sdk",
+        model="fixture-model",
+        base_url="http://127.0.0.1:8000/v1",
+        api_key_env=None,
+        endpoint_kind="chat-completions",
+        trusted_http_host=[],
+        estimated_cost_usd=0,
+        cost_basis="Existing local inference",
+        timeout=60,
+    )
+    plan = qualify.make_plan(args)
+    qualify.validate_plan(plan)
+    row = next(
+        row for row in plan["adapters"] if row["adapter_id"] == "nvidia.fabric.freehand"
+    )
+    assert row["action"] == "run"
+    assert row["model_provider"] == "openai-chat"
+    assert row["model_settings"] == {"auth": "none"}
+    expected = {"packages": {"freehand-ai": "0.1.2", "task-library": "1.0"}}
+    assert not qualify.unchanged_install(
+        expected, {"packages": {"freehand-ai": "0.1.3", "task-library": "1.0"}}
+    )
+    assert qualify.unchanged_install(
+        expected, {"packages": {"freehand-ai": "0.1.2", "task-library": "2.0"}}
+    )
+
+
+@pytest.mark.parametrize(
+    "base_url,endpoint_kind,api_key_env,action,provider",
+    [
+        (None, "chat-completions", "MODEL_API_KEY", "blocked", "openai-chat"),
+        (
+            "https://example.test",
+            "anthropic-messages",
+            "MODEL_API_KEY",
+            "run",
+            "anthropic",
+        ),
+        ("https://example.test", "anthropic-messages", None, "blocked", "anthropic"),
+    ],
+)
+def test_freehand_qualification_endpoint_selection(
+    qualification_plan, base_url, endpoint_kind, api_key_env, action, provider
+):
+    args = argparse.Namespace(
+        task=Path(qualification_plan["task"]["path"]),
+        mode="source",
+        version=qualification_plan["version"],
+        harbor_version="0.24.0",
+        bridge="sdk",
+        model="fixture",
+        base_url=base_url,
+        api_key_env=api_key_env,
+        endpoint_kind=endpoint_kind,
+        trusted_http_host=[],
+        estimated_cost_usd=0,
+        cost_basis="local",
+        timeout=60,
+    )
+    row = next(
+        row
+        for row in qualify.make_plan(args)["adapters"]
+        if row["adapter_id"] == "nvidia.fabric.freehand"
+    )
+    assert row["action"] == action
+    assert row["model_provider"] == provider
 
 
 def _row(plan: dict, adapter_id: str) -> dict:

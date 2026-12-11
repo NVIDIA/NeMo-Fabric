@@ -803,6 +803,757 @@
       "sha256": "0c44210e0ba4e58a173b6ed1e38ecb4d518d84a4dd5c68449a7155463c591c73",
       "source": "adapters/typescript/droid/droid.fabric-adapter.json"
     },
+    "nvidia.fabric.freehand": {
+      "descriptor": {
+        "adapter_id": "nvidia.fabric.freehand",
+        "adapter_kind": "python",
+        "capabilities": {
+          "cancellation": false,
+          "service": false,
+          "session_resume": false,
+          "streaming": false,
+          "updates": false
+        },
+        "config": {
+          "accepts": [
+            "models",
+            "models.base_url",
+            "models.temperature",
+            "models.top_p",
+            "models.max_tokens",
+            "instructions.system",
+            "runtime.max_turns",
+            "skills",
+            "mcp",
+            "tools.enabled",
+            "tools.blocked"
+          ],
+          "system_instruction_modes": [
+            "replace",
+            "append"
+          ]
+        },
+        "config_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "mcp": {
+              "properties": {
+                "servers": {
+                  "additionalProperties": {
+                    "allOf": [
+                      {
+                        "else": {
+                          "properties": {
+                            "custom_headers": {
+                              "maxProperties": 0
+                            }
+                          }
+                        },
+                        "if": {
+                          "properties": {
+                            "transport": {
+                              "enum": [
+                                "http",
+                                "streamable-http"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "transport"
+                          ]
+                        },
+                        "then": {
+                          "allOf": [
+                            {
+                              "if": {
+                                "properties": {
+                                  "custom_headers": {
+                                    "minProperties": 1
+                                  }
+                                },
+                                "required": [
+                                  "custom_headers"
+                                ]
+                              },
+                              "then": {
+                                "properties": {
+                                  "url": {
+                                    "pattern": "(^([hH][tT][tT][pP][sS]://|[hH][tT][tT][pP]://((([A-Za-z0-9-]+\\.)*[lL][oO][cC][aA][lL][hH][oO][sS][tT])|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?([/?#]|$)))|(^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$)"
+                                  }
+                                }
+                              }
+                            }
+                          ],
+                          "properties": {
+                            "args": {
+                              "maxItems": 0
+                            },
+                            "url": {
+                              "pattern": "(^[hH][tT][tT][pP][sS]?://)|(^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$)"
+                            }
+                          }
+                        }
+                      }
+                    ],
+                    "properties": {
+                      "transport": {
+                        "enum": [
+                          "stdio",
+                          "http",
+                          "streamable-http"
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            "models": {
+              "maxProperties": 1,
+              "minProperties": 1,
+              "type": "object"
+            },
+            "tools": {
+              "properties": {
+                "blocked": {
+                  "items": {
+                    "const": "bash"
+                  },
+                  "type": "array"
+                },
+                "enabled": {
+                  "items": {
+                    "const": "bash"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "models"
+          ],
+          "type": "object"
+        },
+        "contract_version": "fabric.adapter/v1alpha2",
+        "extension_schemas": {
+          "run_error": {
+            "additionalProperties": false,
+            "properties": {
+              "deadline_millis": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "native_status": {
+                "type": "string"
+              },
+              "owner": {
+                "const": "fabric_runtime"
+              }
+            },
+            "type": "object"
+          },
+          "run_result": {
+            "additionalProperties": false,
+            "properties": {
+              "native_artifact_errors": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "model_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "provider": {
+                    "const": "openai-chat"
+                  }
+                },
+                "required": [
+                  "provider"
+                ]
+              },
+              "then": {
+                "required": [
+                  "base_url"
+                ]
+              }
+            },
+            {
+              "else": {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "temperature"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "top_p"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "if": {
+                "properties": {
+                  "provider": {
+                    "const": "openai-chat"
+                  }
+                },
+                "required": [
+                  "provider"
+                ]
+              }
+            },
+            {
+              "else": {
+                "properties": {
+                  "base_url": {
+                    "pattern": "(^([hH][tT][tT][pP][sS]://|[hH][tT][tT][pP]://((([A-Za-z0-9-]+\\.)*[lL][oO][cC][aA][lL][hH][oO][sS][tT])|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?([/?#]|$)))|(^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$)"
+                  }
+                },
+                "required": [
+                  "api_key_env"
+                ]
+              },
+              "if": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "auth": {
+                        "const": "none"
+                      }
+                    },
+                    "required": [
+                      "auth"
+                    ]
+                  }
+                },
+                "required": [
+                  "settings"
+                ]
+              },
+              "then": {
+                "required": [
+                  "base_url"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "provider": {
+                    "const": "anthropic"
+                  }
+                },
+                "required": [
+                  "provider"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "auth": {
+                        "const": "api_key"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "else": {
+                "properties": {
+                  "settings": {
+                    "not": {
+                      "required": [
+                        "service_tier"
+                      ]
+                    }
+                  }
+                }
+              },
+              "if": {
+                "properties": {
+                  "provider": {
+                    "const": "openai-responses"
+                  }
+                },
+                "required": [
+                  "provider"
+                ]
+              }
+            },
+            {
+              "else": {
+                "properties": {
+                  "settings": {
+                    "not": {
+                      "required": [
+                        "request_extra"
+                      ]
+                    }
+                  }
+                }
+              },
+              "if": {
+                "properties": {
+                  "provider": {
+                    "const": "openai-chat"
+                  }
+                },
+                "required": [
+                  "provider"
+                ]
+              }
+            },
+            {
+              "if": {
+                "required": [
+                  "temperature"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "request_extra": {
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "temperature"
+                              ]
+                            }
+                          ],
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "required": [
+                  "top_p"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "request_extra": {
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "top_p"
+                              ]
+                            }
+                          ],
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "required": [
+                  "max_tokens"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "request_extra": {
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "max_tokens"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "max_completion_tokens"
+                              ]
+                            }
+                          ],
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "settings": {
+                    "required": [
+                      "reasoning_effort"
+                    ]
+                  }
+                },
+                "required": [
+                  "settings"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "settings": {
+                    "properties": {
+                      "request_extra": {
+                        "not": {
+                          "anyOf": [
+                            {
+                              "required": [
+                                "reasoning_effort"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "reasoning"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "thinking"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "enable_thinking"
+                              ]
+                            }
+                          ],
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "properties": {
+            "api_key_env": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "base_url": {
+              "minLength": 1,
+              "pattern": "(^[hH][tT][tT][pP][sS]?://)|(^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$)",
+              "type": "string"
+            },
+            "max_tokens": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "model": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "provider": {
+              "enum": [
+                "openai-responses",
+                "openai-chat",
+                "anthropic"
+              ],
+              "type": "string"
+            },
+            "settings": {
+              "additionalProperties": false,
+              "properties": {
+                "auth": {
+                  "enum": [
+                    "api_key",
+                    "none"
+                  ]
+                },
+                "context_window": {
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "reasoning_effort": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "request_extra": {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "model"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "messages"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "tools"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "stream"
+                        ]
+                      }
+                    ],
+                    "type": "object"
+                  },
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "service_tier": {
+                  "minLength": 1,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "stream": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "temperature": {
+              "maximum": 2,
+              "minimum": 0,
+              "type": "number"
+            },
+            "top_p": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "provider",
+            "model"
+          ],
+          "type": "object"
+        },
+        "requirements": {
+          "binaries": [
+            "bash"
+          ]
+        },
+        "runner": {
+          "module": "nemo_fabric_adapters.freehand.adapter"
+        },
+        "settings_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "bash_timeout_s": {
+              "maximum": 86400,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "capture_native_artifacts": {
+              "default": false,
+              "type": "boolean"
+            },
+            "compaction": {
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "keep_recent_tokens": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "model_overrides": {
+                  "additionalProperties": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "keep_recent_tokens": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "reserve_tokens": {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "threshold_tokens": {
+                        "maximum": 9007199254740991,
+                        "minimum": 1,
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "propertyNames": {
+                    "pattern": "/"
+                  },
+                  "type": "object"
+                },
+                "reserve_tokens": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "threshold_tokens": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "native_artifact_max_bytes": {
+              "default": 67108864,
+              "description": "Maximum total bytes copied per invocation; affects optional evidence export only.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "native_artifact_timeout_s": {
+              "default": 10,
+              "description": "Time budget for optional evidence export, also bounded by the remaining invocation deadline.",
+              "minimum": 0,
+              "type": "number"
+            },
+            "request_max_retries": {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "retry_budget_s": {
+              "minimum": 0,
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "shell_environment_policy": {
+              "additionalProperties": false,
+              "properties": {
+                "exclude": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "ignore_default_excludes": {
+                  "type": "boolean"
+                },
+                "include_only": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "inherit": {
+                  "enum": [
+                    "all",
+                    "core",
+                    "none"
+                  ]
+                },
+                "set": {
+                  "additionalProperties": {
+                    "pattern": "^[^\\u0000]*$",
+                    "type": "string"
+                  },
+                  "propertyNames": {
+                    "minLength": 1,
+                    "not": {
+                      "enum": [
+                        "FREEHAND_HOME",
+                        "FREEHAND_SESSION"
+                      ]
+                    },
+                    "pattern": "^[^=\\u0000]+$"
+                  },
+                  "type": "object"
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "stream_idle_timeout_ms": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "stream_max_retries": {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tool_output_max_chars": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "unbounded_connection_retries": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "telemetry": {
+          "providers": {}
+        }
+      },
+      "ecosystem": "python",
+      "package": {
+        "name": "nemo-fabric-adapters-freehand",
+        "version": "0.8.0"
+      },
+      "sha256": "10c88d43c83846b9e5fa4518f9c6a3eadb9bafa8222feb165864f652f79debb8",
+      "source": "adapters/python/freehand/freehand.fabric-adapter.json"
+    },
     "nvidia.fabric.hermes": {
       "descriptor": {
         "adapter_id": "nvidia.fabric.hermes",

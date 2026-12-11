@@ -1,0 +1,156 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Compatibility boundary for the pinned Freehand 0.1.2 runtime."""
+
+from __future__ import annotations
+
+import math
+import os
+
+from freehand.runtime.agent import Agent
+from freehand.runtime.providers import Anthropic, Chat, Responses
+from freehand.runtime import providers
+
+from nemo_fabric_adapters.freehand.transport import (
+    protect_anthropic_client,
+    protect_opener,
+)
+
+
+_native_opener = getattr(
+    providers, "_fabric_native_opener", providers._abortable_opener
+)
+providers._fabric_native_opener = _native_opener
+
+
+def _credential_safe_opener(tracker):
+    # Preserve FreeHand's socket tracking/cancellation. The pinned release has
+    # no opener option, so attach the policies at its existing transport hook.
+    return protect_opener(_native_opener(tracker))
+
+
+providers._abortable_opener = _credential_safe_opener
+
+_native_anthropic_client = getattr(
+    providers, "_fabric_anthropic_client", providers.anthropic_client
+)
+providers._fabric_anthropic_client = _native_anthropic_client
+
+
+def _credential_safe_anthropic_client(api_key, base_url, *args, **kwargs):
+    return protect_anthropic_client(
+        _native_anthropic_client(api_key, base_url, *args, **kwargs), base_url
+    )
+
+
+providers.anthropic_client = _credential_safe_anthropic_client
+
+
+class ObservedChat(Chat):
+    def body(self, agent):
+        body = super().body(agent)
+        if not body["tools"]:
+            body.pop("tools")
+        return body
+
+    @staticmethod
+    def usage(value):
+        # Freehand substitutes zero for absent Chat Completions counters. Keep
+        # missing observations distinct from genuine zero before accounting.
+        result = Chat.usage(value)
+        if type(value.get("prompt_tokens")) is not int:
+            result["input_tokens"] = None
+        if type(value.get("completion_tokens")) is not int:
+            result["output_tokens"] = None
+        details = value.get("prompt_tokens_details") or {}
+        if (
+            type(details.get("cached_tokens")) is not int
+            and type(value.get("prompt_cache_hit_tokens")) is not int
+        ):
+            result["input_tokens_details"]["cached_tokens"] = None
+        return result
+
+
+class FabricResponses(Responses):
+    def body(self, agent, plan):
+        body = super().body(agent, plan)
+        if not body["tools"]:
+            body.pop("tools")
+        return body
+
+
+class FabricAnthropic(Anthropic):
+    def params(self, agent):
+        params = super().params(agent)
+        if not params["tools"]:
+            params.pop("tools")
+        return params
+
+
+class FabricAgent(Agent):
+    """Retain native context while observing only invocation-local usage."""
+
+    @property
+    def tools(self):
+        return super().tools if getattr(self, "bash_enabled", True) else []
+
+    def tool_bash(self, args, k):
+        if not getattr(self, "bash_enabled", True):
+            return "bash: blocked by Fabric tool policy"
+        return super().tool_bash(args, k)
+
+    def reset_usage(self):
+        self.usage_totals = {
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "cost_usd": 0.0,
+        }
+        self.usage_known = dict.fromkeys(self.usage_totals, True)
+        self.observed_calls = 0
+
+    def start(self):
+        resumed = super().start()
+        if self.provider.name == "openai-chat":
+            self.provider = ObservedChat()
+        elif self.provider.name == "openai-responses":
+            self.provider = FabricResponses()
+        elif self.provider.name == "anthropic":
+            self.provider = FabricAnthropic()
+        self.reset_usage()
+        return resumed
+
+    def credentials(self, force_refresh=False):
+        if self.cfg["auth"] == "none":
+            return None, "none"
+        # API-key mode must never fall back to the user's saved sign-in/keys.
+        key = os.environ.get(self.cfg["api_key_env"])
+        if not key:
+            raise RuntimeError("The configured model credential is unavailable")
+        return key, "api_key"
+
+    def account(self, response):
+        usage = response.get("usage") or {}
+        values = {
+            "input_tokens": usage.get("input_tokens"),
+            "cached_input_tokens": (usage.get("input_tokens_details") or {}).get(
+                "cached_tokens"
+            ),
+            "output_tokens": usage.get("output_tokens"),
+            # Only provider-reported cost is normalized. Native price-table
+            # calculations remain available to Freehand's own status meter.
+            "cost_usd": usage.get("cost_usd"),
+        }
+        for name, value in values.items():
+            valid = (
+                type(value) in (int, float)
+                if name == "cost_usd"
+                else type(value) is int
+            )
+            if not valid or value < 0 or not math.isfinite(value):
+                self.usage_known[name] = False
+            else:
+                self.usage_totals[name] += value
+        self.observed_calls += 1
+        super().account(response)

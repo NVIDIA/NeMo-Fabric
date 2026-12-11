@@ -23,6 +23,7 @@ from nemo_fabric import RelayObservabilityConfig
 from nemo_fabric import RelayOpenTelemetryConfig
 from nemo_fabric import RelayOpenTelemetryEndpointConfig
 from nemo_fabric import RuntimeConfig
+from nemo_fabric import SkillConfig
 from nemo_fabric import TelemetryConfig
 from nemo_fabric import ToolsConfig
 from nemo_fabric import WorkflowConfig
@@ -89,6 +90,48 @@ def base_config() -> FabricConfig:
     )
     config.add_skill_path(SKILL_PATH)
     return config
+
+
+def freehand_config() -> FabricConfig:
+    """Return the buffered Freehand variant with explicit phase-two configuration."""
+    return FabricConfig(
+        metadata=MetadataConfig(name="code-review-agent"),
+        harness=HarnessConfig(
+            adapter_id="nvidia.fabric.freehand",
+            resolution="preinstalled",
+            settings={
+                "capture_native_artifacts": True,
+                "bash_timeout_s": 30,
+                "tool_output_max_chars": 16000,
+                "request_max_retries": 1,
+                "retry_budget_s": 5,
+            },
+        ),
+        models={
+            "default": ModelConfig(
+                provider="openai-chat",
+                model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+                base_url="https://integrate.api.nvidia.com/v1",
+                api_key_env="NVIDIA_API_KEY",
+                max_tokens=4096,
+                temperature=0.2,
+                top_p=0.9,
+            )
+        },
+        instructions=InstructionsConfig(
+            system=InstructionConfig(
+                mode="append",
+                content=CODE_REVIEW_INSTRUCTION
+                + " Do not modify files. Report only evidenced defects against documented requirements.",
+            )
+        ),
+        skills=SkillConfig(paths=[SKILL_PATH]),
+        tools=ToolsConfig(enabled=["bash"]),
+        runtime=RuntimeConfig(
+            max_turns=20, timeout_seconds=120, artifacts="./artifacts"
+        ),
+        environment=EnvironmentConfig(provider="local", workspace=WORKSPACE),
+    )
 
 
 def hermes_config() -> FabricConfig:

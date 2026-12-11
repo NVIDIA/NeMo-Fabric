@@ -414,7 +414,12 @@ def test_harbor_calculator_documents_explicit_cli_commands():
     ):
         assert swebench.count(value) == 2
     assert swebench.count("fabric_config_target=/opt/nemo-fabric-config") == 4
-    assert swebench.count("fabric_python=/opt/nemo-fabric-venv/bin/python") == 6
+    assert (
+        swebench.split("\n## Freehand\n", 1)[0].count(
+            "fabric_python=/opt/nemo-fabric-venv/bin/python"
+        )
+        == 6
+    )
     assert "--job-name django-13741-opencode-install" not in swebench
     assert "--job-name django-13741-opencode" not in swebench
     assert (

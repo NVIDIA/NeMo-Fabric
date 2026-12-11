@@ -1,0 +1,4 @@
+**
+!tests/
+!tests/fixtures/
+!tests/fixtures/freehand_openshell.py
