@@ -123,60 +123,21 @@ The recorded SHA-256 covers the task-side `trajectory.json` before Harbor's
 final credential scrub. Harbor may change the archived file's bytes when it
 scrubs, so compare the digest with the task-side file rather than the archive.
 
-### Several Relay Files In One Trial
-
-Relay writes one ATIF file per turn, and some harnesses finalize more than one
-session in a trial. The task runner groups the files by ATIF `session_id`:
-
-- **One session, several turns.** For example, a Claude Code background
-  command whose completion arrives as a new turn. The turns are merged into one
-  trajectory in time order, with steps renumbered from 1. A `final_metrics`
-  total is summed only when every turn reports it; otherwise it stays unknown.
-  The verdict lists each source file under `merged`, and `source` is `null`.
-  Under `"canonical"` retention, each merged source is removed after the
-  merged file is verified; one that cannot be removed stays in place with
-  `retained: true` in its `merged` entry, and its artifact reference is kept.
-  A `continued_trajectory_ref` from one merged turn to the next is dropped,
-  since that turn is now in the merged file; one from the last turn to a file
-  outside the merge is kept, rewritten if needed to resolve from the agent
-  directory.
-- **Several sessions, one declared by the adapter.** Sessions found only after
-  shutdown, such as Hermes's post-task skill review, are left in place and
-  listed under `excluded` with reason `not_attributed_to_invocation`.
-- **Anything else** fails with `trajectory_ambiguous`. This covers several
-  sessions without exactly one declared, and, when a session's turns are
-  merged, turns from different agents or with a step that lacks a valid
-  timestamp. Each merged turn spans its earliest to latest step timestamp,
-  and the turns' spans must not overlap; steps within one turn need not be
-  in time order, because Relay can stamp a turn's closing step before the
-  step that precedes it. A session in a single file is not checked for
-  timestamps. Merging is also ambiguous when a turn's
-  `continued_trajectory_ref` points to a merged turn other than the next one,
-  or leaves the merge before the last turn, and, where Relay records turn
-  scopes, when the files are not consecutive turns (`turn_index`) of one
-  session instance in time order.
-
 ### Trajectory Retention
 
-`fabric_trajectory.retention` controls the promoted trajectory's source. The
-default, `"diagnostic"`, copies the validated Relay ATIF to `trajectory.json`
-and keeps the Relay file. `"canonical"` moves it instead, so the promoted
-trajectory is not stored twice: the runner renames the source into place (or
-copies, syncs and swaps it in across devices), checks the canonical file's
-sha256 against the validated source, and removes the source only after the
-hashes match. Any failure to place or verify the canonical file keeps the
-source and reports `trajectory_promotion_failed`, which a required trajectory
-raises like any other `trajectory_*` code. Two cases still leave other ATIF
-files in the trial without a failure: excluded sessions always stay in place,
-and if the canonical file verifies but a source cannot be removed, the
-trajectory is valid and that source is reported as retained (`source.retained`,
-or `retained` in its `merged` entry). The verdict
-records `source.retained` and a `relocated` map, and the host applies that map
-to the artifact references in `metadata.fabric.artifacts`. The `RunResult`
-file keeps the paths the runtime emitted. Choose `"diagnostic"` when debugging
-Relay output. Canonical retention requires a task runner from the same
-release; the host omits the field in diagnostic mode so older runners still
-accept the payload.
+`fabric_trajectory.retention` sets where the promoted trajectory is kept.
+
+| Value | `agent/trajectory.json` | Relay ATIF files under `agent/fabric-artifacts` |
+| --- | --- | --- |
+| `"diagnostic"` (default) | Copy of the validated trajectory | Kept |
+| `"canonical"` | The only copy | Removed once `trajectory.json` is verified |
+
+When Relay writes the invocation's session as several files, one per turn,
+`trajectory.json` holds them merged. Sessions the adapter did not attribute to
+the invocation, such as Hermes's post-task skill review, are not promoted and
+stay under `agent/fabric-artifacts` in both modes. Use `"diagnostic"` when
+debugging Relay output. Canonical retention requires a task runner from the
+same release.
 
 ## Native Resource Stats
 
