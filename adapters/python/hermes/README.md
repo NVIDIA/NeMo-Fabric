@@ -275,14 +275,4 @@ Add descriptor fields only when NeMo Fabric core or the SDK actually uses them.
 
 ## Cancel an Active Turn Through NeMo Fabric
 
-Cancel an unfinished Hermes invocation while keeping the runtime and session available. Use the original request ID to select the invocation.
-
-```python
-report = await runtime.cancel(request_id="venue-1", timeout_seconds=3.0)
-```
-
-`CancelReport.outcome == "cancelled"` confirms the original Hermes result reports interruption with `completed=false`. The original `RunResult.status` is `cancelled`, with available history and output preserved. `pending` means the result is outstanding; `already_completed` means the request finished before cancellation. Repeated cancellation reads the original outcome and leaves later invocations alone.
-
-`session_readiness` describes whether a follow-up is confirmed safe; `tool_effects` can remain `unknown` because Hermes can abandon a tool worker whose external effects continue. NeMo Fabric preserves Hermes’s interruption behavior and excludes abandoned workers’ late results from subsequent turns.
-
-The timeout must be greater than 0 and at most 300 seconds. One deadline covers dispatch and acknowledgement. A lost reply leaves the outcome uncertain. Other adapters report `unsupported` until they implement this capability.
+Use `Runtime.cancel()` with the original request ID to interrupt an active Hermes invocation. Refer to the [Python SDK guide](../../../docs/sdk/python.mdx#cancel-an-active-turn) for an example and report outcomes.

@@ -219,4 +219,4 @@ SDK-owned budgets, so they do not change `AgentRuntimeConfig` or the southbound
 adapter contract. See the [SDK guide](../docs/sdk/python.mdx#response-and-artifact-limits)
 for counting rules, defaults, and failure behavior.
 
-`sdk/cancel-request` (stored under `sdk/`) and `sdk/cancel-report` describe `Runtime.cancel()`. The report always includes nullable `invocation_id` and `reason_code`; successful target resolution is required for confirmed outcomes. Regenerate these snapshots from the Rust source with `just schemas`.
+`sdk/cancel-request` and `sdk/cancel-report` describe `Runtime.cancel()`. The report requires nullable `invocation_id` and `reason_code` fields. The `cancelled`, `pending`, and `already_completed` outcomes require an invocation ID. Regenerate these snapshots from the Rust source with `just schemas`.

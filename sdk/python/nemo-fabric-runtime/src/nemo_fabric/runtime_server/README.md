@@ -85,7 +85,7 @@ A confirmed stop covers processes that remain in Fabric’s owned host tree. Pro
 
 ## Transport And Failure Behavior
 
-Completed commands except serve write exactly one newline-terminated JSON response to stdout. Logs use stderr. A completed SDK call exits 0; command or transport failure or unsupported behavior exits 1. A completed invoke can return a failed `RunResult` with partial or null output and artifacts, just as the SDK does. Inspect `result.status` and `result.error` for the invocation outcome; command diagnostics remain in the envelope's separate `error` field. Requests are bounded to 512 KiB. Invocation result budgets follow `runtime.response_limits.max_response_bytes` (4 MiB by default); the bridge adds framing allowance separately and uses the configured transport allowance for each runtime. Lifecycle calls have a 320-second transport deadline. Invocation calls have no implicit transport deadline: the task SDK enforces the configured `runtime.timeout_seconds`, and an omitted or null value disables the total invocation deadline. A native invocation deadline is reported as `timeout`; checks default to three seconds, and incomplete input has a ten-second deadline. The caller also bounds OpenShell execution and startup polling.
+Completed commands except serve write exactly one newline-terminated JSON response to stdout. Logs use stderr. A completed SDK call exits 0. Command or transport failure or unsupported behavior exits 1. A completed invoke can return a failed `RunResult` with partial or null output and artifacts, just as the SDK does. Inspect `result.status` and `result.error` for the invocation outcome. Command diagnostics remain in the envelope's separate `error` field. Requests are bounded to 512 KiB, with an additional 16 KiB for `cancel` control requests. Invocation result budgets follow `runtime.response_limits.max_response_bytes` (4 MiB by default). The bridge adds framing allowance separately and uses the configured transport allowance for each runtime. Lifecycle calls have a 320-second transport deadline. Invocation calls have no implicit transport deadline: the task SDK enforces the configured `runtime.timeout_seconds`, and an omitted or null value disables the total invocation deadline. A native invocation deadline is reported as `timeout`. Checks default to three seconds, and incomplete input has a ten-second deadline. The caller also bounds OpenShell execution and startup polling.
 
 A timeout or missing, malformed, truncated, or oversized response leaves dispatched effects unknown. Errors use fixed diagnostics with `effects: none`, `applied`, or `unknown`. Routine errors exclude prompts, configuration values, and raw exceptions. When a start, invoke, or stop fails with an SDK or adapter error code, such as `openclaw_gateway_start_timeout`, the message ends with `Cause: <code>.`; only a lowercase identifier of at most 64 characters is included, never the error's message. Invocation results preserve normalized SDK results, including failed results with null output, and may contain user data. Calls are never replayed after an uncertain outcome.
 
@@ -144,7 +144,9 @@ Dispatched invocations that end in a host crash, host timeout, or invalid adapte
 ## Cancel a Selected Invocation
 
 ```bash
-fabric-agent-ctl cancel --agent researcher --runtime-id RUNTIME_ID --request-id ORIGINAL_REQUEST_ID --timeout-seconds 3
+fabric-agent-ctl cancel --agent researcher --runtime-id RUNTIME_ID --request - --timeout-seconds 3 <<'JSON'
+{"request_id":"ORIGINAL_REQUEST_ID"}
+JSON
 ```
 
-The bridge calls `Runtime.cancel()` inside the sandbox while the original invoke continues. The response places `CancelReport` in `result`; inspect `result.outcome` for the control outcome. The original invocation keeps its identity and result. A timeout or lost response leaves the outcome uncertain.
+The command calls `Runtime.cancel()` inside the sandbox and returns `CancelReport` in `result`. Inspect `result.outcome` for the control outcome. Use `--request FILE` or `--request -` to pass long request IDs in JSON.

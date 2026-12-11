@@ -27,7 +27,7 @@ The model defines the following fields:
 
 | Field | Type | Required | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `request_id` | `str` | Yes | — | `MinLen(min_length=1), _PydanticGeneralMetadata(pattern='^[^\\u0000]*[^\\s\\u0000][^\\u0000]*$')` | — |
+| `request_id` | `str` | Yes | — | `MinLen(min_length=1), _PydanticGeneralMetadata(pattern='^[\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*[^\\u0000\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000][^\\u0000]*$')` | — |
 | `timeout_seconds` | `float` | No | `3.0` | `Gt(gt=0), Le(le=300)` | — |
 
 ---
