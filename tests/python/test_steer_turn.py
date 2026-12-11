@@ -8,7 +8,7 @@ import json
 from unittest.mock import MagicMock
 
 import pytest
-from test_runtime import _runtime_wrapper
+from test_runtime import _plan, _runtime, _runtime_wrapper
 from nemo_fabric.runtime_server import cli, protocol
 
 
@@ -57,6 +57,104 @@ async def test_steer_sdk_bypasses_invoke_and_preserves_target():
     native.stop_runtime.assert_not_called()
     args = native.steer_runtime.call_args.args
     assert json.loads(args[2])["request_id"] == "venue-1"
+
+
+@pytest.mark.parametrize("replace_during", ["serialization", "reply", "unconfirmed"])
+async def test_steer_keeps_target_when_hermes_replaces_runtime(monkeypatch, replace_during):
+    from nemo_fabric import runtime as runtime_module
+
+    native = MagicMock()
+    runtime = _runtime_wrapper(native)
+    expected_plan = runtime._plan.to_mapping()
+    expected_handle = runtime.handle.to_mapping()
+    replacement_plan = {**expected_plan, "base_dir": "./replacement"}
+    replacement_handle = _runtime("runtime-2")
+
+    def replace():
+        runtime._adopt_plugin_runtime(replacement_plan, replacement_handle)
+
+    if replace_during == "serialization":
+
+        def serialize():
+            replace()
+            return expected_plan
+
+        monkeypatch.setattr(runtime._plan, "to_mapping", serialize)
+
+    def steer(plan_json, handle_json, *_):
+        assert json.loads(plan_json) == expected_plan
+        assert json.loads(handle_json) == expected_handle
+        if replace_during != "serialization":
+            replace()
+        return json.dumps(
+            dict(
+                agent_name="demo",
+                runtime_id="runtime-1",
+                request_id="q",
+                invocation_id="i",
+                outcome="accepted",
+                reason_code=None,
+            )
+        )
+
+    if replace_during == "unconfirmed":
+
+        async def drop_reply(dispatch, **_):
+            dispatch()
+            return None
+
+        monkeypatch.setattr(runtime_module, "_call_control", drop_reply)
+
+    native.steer_runtime.side_effect = steer
+    report = await runtime.steer(request_id="q", message="Check Tuesday instead.")
+    assert runtime.runtime_id == "runtime-2"
+    assert report.runtime_id == "runtime-1"
+    assert report.request_id == "q"
+    if replace_during == "unconfirmed":
+        assert report.reason_code == "control_unconfirmed"
+    else:
+        assert report.outcome == "accepted"
+
+
+@pytest.mark.parametrize("owner", ["runtime-1", "runtime-2"])
+async def test_steer_routes_original_request_to_current_hermes_continuation(owner):
+    native = MagicMock()
+    runtime = _runtime_wrapper(native)
+    handle = _runtime("runtime-2")
+    handle["adapter_id"] = "nvidia.fabric.hermes"
+    handle["session_ref"] = {
+        "schema_version": "fabric.session_ref/v1alpha1",
+        "adapter_id": "nvidia.fabric.hermes",
+        "session_id": "session-1",
+    }
+    runtime._adopt_plugin_runtime(_plan(), handle)
+    private_request_id = "continuation-id"
+    runtime._plugin_logical_requests[("session-1", "q")] = {
+        "runtime_id": owner,
+        "request_id": private_request_id,
+    }
+    expected = private_request_id if owner == runtime.runtime_id else "q"
+
+    def steer(_plan_json, handle_json, request_json, _deadline):
+        assert json.loads(handle_json)["runtime_id"] == "runtime-2"
+        assert json.loads(request_json)["request_id"] == expected
+        return json.dumps(
+            dict(
+                agent_name="demo",
+                runtime_id="runtime-2",
+                request_id=expected,
+                invocation_id="i",
+                outcome="applied",
+                reason_code=None,
+            )
+        )
+
+    native.steer_runtime.side_effect = steer
+    report = await runtime.steer(request_id="q", message="Check Tuesday instead.")
+    assert report.request_id == "q"
+    assert report.runtime_id == "runtime-2"
+    assert report.invocation_id == "i"
+    assert report.outcome == "applied"
 
 
 @pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan"), True])

@@ -933,6 +933,20 @@ class Runtime:
             raise FabricConfigError("The steer request is invalid.") from None
         native = self._client._require_native_module("steer")
         try:
+            with self._client._runtime_records_lock:
+                plan, handle = self._plan, self._runtime
+                reference = handle.session_ref
+                continuation = (
+                    self._plugin_logical_requests.get((reference.session_id, request_id))
+                    if reference is not None
+                    else None
+                )
+            dispatched_request_id = (
+                continuation["request_id"]
+                if continuation is not None
+                and continuation["runtime_id"] == handle.runtime_id
+                else request_id
+            )
             deadline = started + request.timeout_seconds
             if deadline_monotonic is not None:
                 deadline = min(deadline, deadline_monotonic)
@@ -942,17 +956,22 @@ class Runtime:
                 if remaining <= 0:
                     return json.dumps(
                         dict(
-                            agent_name=self._runtime.agent_name,
-                            runtime_id=self.runtime_id,
-                            request_id=request_id,
+                            agent_name=handle.agent_name,
+                            runtime_id=handle.runtime_id,
+                            request_id=dispatched_request_id,
                             invocation_id=None,
                             outcome="unknown",
                             reason_code="control_timeout",
                         )
                     )
-                bounded = request.model_copy(update={"timeout_seconds": remaining})
-                plan_json = json.dumps(self._plan.to_mapping())
-                runtime_json = json.dumps(self._runtime.to_mapping())
+                bounded = request.model_copy(
+                    update={
+                        "timeout_seconds": remaining,
+                        "request_id": dispatched_request_id,
+                    }
+                )
+                plan_json = json.dumps(plan.to_mapping())
+                runtime_json = json.dumps(handle.to_mapping())
                 request_json = bounded.model_dump_json()
                 # Read wall time first so a pause cannot extend the expiry.
                 deadline_millis = max(
@@ -974,8 +993,8 @@ class Runtime:
             )
             if raw is None:
                 return SteerReport(
-                    agent_name=self._runtime.agent_name,
-                    runtime_id=self.runtime_id,
+                    agent_name=handle.agent_name,
+                    runtime_id=handle.runtime_id,
                     request_id=request_id,
                     invocation_id=None,
                     outcome="unknown",
@@ -983,11 +1002,13 @@ class Runtime:
                 )
             report = SteerReport.from_mapping(json.loads(raw))
             if (report.agent_name, report.runtime_id, report.request_id) != (
-                self._runtime.agent_name,
-                self.runtime_id,
-                request_id,
+                handle.agent_name,
+                handle.runtime_id,
+                dispatched_request_id,
             ):
                 raise ValueError("mismatched target")
+            if dispatched_request_id != request_id:
+                return report.model_copy(update={"request_id": request_id})
             return report
         except FabricError:
             raise
