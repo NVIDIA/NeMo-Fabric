@@ -52,9 +52,13 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+      # Review events can run this PR's workflow before it exists on main.
+      # Bootstrap only: once deployed, missing policy/test files must fail.
       - name: Test approval policy
+        if: hashFiles('.github/workflows/dependency-approval.yml') != ''
         run: node --test tests/scripts/dependency_approval.test.mjs
       - name: Check dependency sign-off
+        if: hashFiles('.github/workflows/dependency-approval.yml') != ''
         env:
           GH_TOKEN: ${{ github.token }}
           DEPENDENCY_APPROVAL_TOKEN: ${{ secrets.DEPENDENCY_APPROVAL_TOKEN }}
