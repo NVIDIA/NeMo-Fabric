@@ -12,7 +12,6 @@ import types
 import typing
 from collections.abc import Callable
 from collections.abc import Iterator
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import pytest
@@ -38,8 +37,8 @@ def deadline_millis_fixture():
 @pytest.fixture(name="requires_harbor", scope="session")
 def requires_harbor_fixture():
     try:
-        version("harbor")
-    except PackageNotFoundError:
+        import harbor  # noqa: F401
+    except ModuleNotFoundError:
         pytest.skip("Harbor is not installed")
 
 

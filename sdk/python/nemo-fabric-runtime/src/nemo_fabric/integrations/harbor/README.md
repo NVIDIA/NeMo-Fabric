@@ -134,20 +134,19 @@ scrubs, so compare the digest with the task-side file rather than the archive.
 
 ### Trajectory Retention
 
-`fabric_trajectory.retention` controls the promoted trajectory's source. The
-default, `"diagnostic"`, copies the validated Relay ATIF to `trajectory.json`
-and keeps the Relay file. `"canonical"` moves it instead, so the trial keeps
-one ATIF file: the runner renames the source into place (or copies, syncs and
-swaps it in across devices), checks the canonical file's sha256 against the
-validated source, and removes the source only after the hashes match. Any
-failure keeps the source and reports `trajectory_promotion_failed`, which a
-required trajectory raises like any other `trajectory_*` code. The verdict
-records `source.retained` and a `relocated` map, and the host applies that map
-to the artifact references in `metadata.fabric.artifacts`. The `RunResult`
-file keeps the paths the runtime emitted. Choose `"diagnostic"` when debugging
-Relay output. Canonical retention requires a task runner from the same
-release; the host omits the field in diagnostic mode so older runners still
-accept the payload.
+`fabric_trajectory.retention` sets where the promoted trajectory is kept.
+
+| Value | `agent/trajectory.json` | Relay ATIF files under `agent/fabric-artifacts` |
+| --- | --- | --- |
+| `"diagnostic"` (default) | Copy of the validated trajectory | Kept |
+| `"canonical"` | The only copy | Removed once `trajectory.json` is verified |
+
+When Relay writes the invocation's session as several files, one per turn,
+`trajectory.json` holds them merged. Sessions the adapter did not attribute to
+the invocation, such as Hermes's post-task skill review, are not promoted and
+stay under `agent/fabric-artifacts` in both modes. Use `"diagnostic"` when
+debugging Relay output. Canonical retention requires a task runner from the
+same release.
 
 ## Native Resource Stats
 

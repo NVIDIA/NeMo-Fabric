@@ -351,12 +351,6 @@ def test_relocation_rewrites_only_the_atif_reference():
         {"retention": "diagnostic"},
         {"source": {"path": RELAY_SOURCE, "retained": True}},
         {"relocated": [{"from": RELAY_SOURCE, "to": "/etc/passwd"}]},
-        {
-            "relocated": [
-                {"from": RELAY_SOURCE, "to": "/logs/agent/trajectory.json"},
-                {"from": "/logs/agent/x.json", "to": "/logs/agent/trajectory.json"},
-            ]
-        },
     ],
 )
 def test_relocation_ignores_untrusted_or_stale_maps(changes):
@@ -434,3 +428,26 @@ def test_promotion_failure_is_unscored_with_its_own_code(tmp_path: Path):
     assert evidence["code"] == "trajectory_promotion_failed"
     assert context.n_input_tokens == 20
     assert context.cost_usd == 0.25
+
+
+def test_relocation_ignores_moves_for_unrecorded_sources():
+    from nemo_fabric.integrations.harbor.fabric_agent import (
+        _apply_trajectory_relocation,
+    )
+
+    fabric, summary = relocation_case(
+        relocated=[
+            {"from": RELAY_SOURCE, "to": "/logs/agent/trajectory.json"},
+            {"from": "/logs/agent/x.json", "to": "/logs/agent/trajectory.json"},
+        ]
+    )
+    fabric["artifacts"]["artifacts"].append(
+        {"name": "x", "kind": "atif", "path": "/logs/agent/x.json"}
+    )
+    _apply_trajectory_relocation(fabric, summary)
+
+    assert paths(fabric) == [
+        "/logs/agent/trajectory.json",
+        RELAY_SOURCE,
+        "/logs/agent/x.json",
+    ]

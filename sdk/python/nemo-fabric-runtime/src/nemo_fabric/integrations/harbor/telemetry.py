@@ -17,7 +17,9 @@ from pathlib import Path
 from pathlib import PurePosixPath
 from typing import Any
 from typing import Literal
+from uuid import NAMESPACE_URL
 from uuid import UUID
+from uuid import uuid5
 
 from nemo_fabric import RunResult
 
@@ -27,7 +29,7 @@ class TelemetryValidationError(ValueError):
 
 
 class AmbiguousTrajectoryError(TelemetryValidationError):
-    """Raised when a run emits more than one ATIF trajectory."""
+    """Raised when a run's ATIF files cannot be reduced to one task session."""
 
 
 class TrajectoryPromotionError(TelemetryValidationError):
@@ -131,6 +133,8 @@ def validate_telemetry(
         for artifact in artifacts
         if artifact.kind == "atif"
     ]
+    # The adapter attributes the trajectories it declares to this invocation.
+    declared = set(atif_paths)
     if runtime_stopped:
         atif_paths = sorted(
             set(atif_paths).union(_finalized_relay_atif_paths(result, logs_dir))
@@ -158,7 +162,7 @@ def validate_telemetry(
             "kinds": None,
             "error": atof_error,
         }
-    summary["atif"] = _validate_atif(atif_paths, logs_dir, retention)
+    summary["atif"] = _validate_atif(atif_paths, logs_dir, retention, declared)
     summary["status"] = (
         "not_emitted" if not atof_artifacts and not atif_paths else "succeeded"
     )
@@ -192,6 +196,8 @@ def _trajectory_verdict(atif: dict[str, Any], atof: dict[str, Any]) -> dict[str,
         "schema_version": atif["schema_version"],
         "session_id": atif["session_id"],
         "steps": atif["steps"],
+        "merged": atif["merged"],
+        "excluded": atif["excluded"],
     }
 
 
@@ -379,56 +385,481 @@ def _validate_atif(
     paths: list[Path],
     logs_dir: Path,
     retention: TrajectoryRetention = "diagnostic",
+    declared: set[Path] | None = None,
 ) -> dict[str, Any]:
-    if len(paths) > 1:
-        raise AmbiguousTrajectoryError(
-            f"expected at most one ATIF artifact, found {len(paths)}"
-        )
+    """Select one Relay session, validate it, and promote it to ``trajectory.json``.
+
+    Relay writes one ATIF file per turn, so a session can span several files;
+    those are merged in turn order. When the trial holds several sessions,
+    the one the adapter declared for this invocation wins, and sessions found
+    only after shutdown are excluded and recorded. Anything else is ambiguous.
+    """
+
     if not paths:
         return {"files": [], "promoted": None}
+    candidates = [_load_atif(path) for path in paths]
+    sessions: dict[str, list[dict[str, Any]]] = {}
+    for candidate in candidates:
+        sessions.setdefault(candidate["session_id"], []).append(candidate)
+    selected, excluded = _select_session(
+        list(sessions.values()), paths if declared is None else declared
+    )
+    # Excluded sessions are only identified; the selected one is validated.
+    for candidate in selected:
+        _validate_atif_structure(candidate["trajectory"], candidate["path"])
 
-    path = paths[0]
-    if not path.is_file():
-        raise TelemetryValidationError(f"ATIF artifact does not exist: {path}")
-
-    data = path.read_bytes()
-    text = data.decode("utf-8")
-    _reject_obvious_secrets(text, path)
-    trajectory = _validate_atif_structure(json.loads(text), path)
-    session_id = trajectory.get("session_id")
     canonical = logs_dir / "trajectory.json"
-    source = {
-        "path": str(path),
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "bytes": len(data),
-        "retained": True,
-    }
     relocated: list[dict[str, str]] = []
-    if path.resolve() != canonical.resolve():
+    if len(selected) == 1:
+        candidate = selected[0]
+        path = candidate["path"]
+        trajectory = candidate["trajectory"]
+        sources = [_source_record(candidate, retained=True)]
+        if path.resolve() != canonical.resolve():
+            if retention == "canonical":
+                if _move_to_canonical(path, canonical, candidate["sha256"]):
+                    sources[0]["retained"] = False
+                    relocated.append(
+                        {
+                            "from": _task_path(path, logs_dir),
+                            "to": _task_path(canonical, logs_dir),
+                        }
+                    )
+            else:
+                shutil.copyfile(path, canonical)
+    else:
+        if any(
+            candidate["path"].resolve() == canonical.resolve() for candidate in selected
+        ):
+            raise TelemetryValidationError(
+                f"cannot merge turns into {canonical}, which is one of the turns"
+            )
+        merged, selected = _merge_turns(selected, logs_dir, canonical)
+        trajectory = _validate_atif_structure(merged, canonical)
+        text = json.dumps(trajectory, indent=2)
+        # Decoding can turn JSON escapes into text the input scan did not see.
+        _reject_obvious_secrets(text, canonical)
+        _write_canonical(canonical, text.encode("utf-8"))
+        sources = [_source_record(candidate, retained=True) for candidate in selected]
         if retention == "canonical":
-            if _move_to_canonical(path, canonical, source["sha256"]):
+            for candidate, source in zip(selected, sources, strict=True):
+                try:
+                    candidate["path"].unlink()
+                except OSError:
+                    continue
                 source["retained"] = False
                 relocated.append(
                     {
-                        "from": _task_path(path, logs_dir),
+                        "from": _task_path(candidate["path"], logs_dir),
                         "to": _task_path(canonical, logs_dir),
                     }
                 )
-        else:
-            shutil.copyfile(path, canonical)
     return {
-        "files": [str(path)],
+        "files": [str(path) for path in paths],
         "promoted": str(canonical),
         "retention": retention,
-        "source": source,
+        "source": sources[0] if len(sources) == 1 else None,
+        "merged": (
+            [
+                {**source, "steps": len(candidate["trajectory"]["steps"])}
+                for candidate, source in zip(selected, sources, strict=True)
+            ]
+            if len(sources) > 1
+            else []
+        ),
+        "excluded": excluded,
         "relocated": relocated,
         "validator": "fabric_structural",
         "schema_version": trajectory["schema_version"],
-        "session_id": session_id,
+        "session_id": trajectory["session_id"],
         "agent": trajectory["agent"]["name"],
         "steps": len(trajectory["steps"]),
         "final_metrics": trajectory.get("final_metrics"),
     }
+
+
+def _load_atif(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        raise TelemetryValidationError(f"ATIF artifact does not exist: {path}")
+    data = path.read_bytes()
+    text = data.decode("utf-8")
+    _reject_obvious_secrets(text, path)
+    trajectory = json.loads(text)
+    session_id = trajectory.get("session_id") if isinstance(trajectory, dict) else None
+    if not isinstance(session_id, str) or not session_id:
+        # A file whose session cannot be identified cannot be attributed.
+        raise TelemetryValidationError(
+            f"ATIF session_id must be a non-empty string: {path}"
+        )
+    return {
+        "path": path,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "bytes": len(data),
+        "session_id": session_id,
+        "trajectory": trajectory,
+    }
+
+
+def _source_record(candidate: dict[str, Any], *, retained: bool) -> dict[str, Any]:
+    return {
+        "path": str(candidate["path"]),
+        "sha256": candidate["sha256"],
+        "bytes": candidate["bytes"],
+        "retained": retained,
+    }
+
+
+def _select_session(
+    sessions: list[list[dict[str, Any]]], declared: set[Path] | list[Path]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Pick the invocation's session; record the others or report ambiguity."""
+
+    if len(sessions) == 1:
+        return sessions[0], []
+    attributed = [
+        session
+        for session in sessions
+        if any(candidate["path"] in declared for candidate in session)
+    ]
+    if len(attributed) != 1:
+        found = sorted(session[0]["session_id"] for session in sessions)
+        raise AmbiguousTrajectoryError(
+            f"expected at most one ATIF session, found {len(sessions)} "
+            f"({', '.join(found)}); the adapter attributed {len(attributed)} "
+            "to this invocation"
+        )
+    # A session the adapter did not declare was finalized only at shutdown,
+    # such as Hermes's post-task skill review; it holds none of the task.
+    excluded = [
+        {
+            **_source_record(candidate, retained=True),
+            "session_id": candidate["session_id"],
+            "steps": _step_count(candidate["trajectory"]),
+            "reason": "not_attributed_to_invocation",
+        }
+        for session in sessions
+        if session is not attributed[0]
+        for candidate in session
+    ]
+    return attributed[0], excluded
+
+
+def _step_count(trajectory: dict[str, Any]) -> int | None:
+    steps = trajectory.get("steps")
+    return len(steps) if isinstance(steps, list) else None
+
+
+def _merge_turns(
+    candidates: list[dict[str, Any]], logs_dir: Path, canonical: Path
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Join one Relay session's per-turn files into one trajectory, in turn order.
+
+    Returns the trajectory and the candidates in the order they were joined.
+
+    Turns must not overlap in time; overlapping or unordered files are not
+    turns of one conversation, so they are reported as ambiguous. A turn spans
+    its earliest to latest step timestamp: Relay can stamp a turn's closing
+    step earlier than the step before it, so the last step is not its end.
+    Where Relay records turn lineage, the turns must also be consecutive turns
+    of one session instance, and continuation links between the merged files
+    are resolved so none points at a file the merge replaces.
+    """
+
+    def bounds(candidate: dict[str, Any]) -> tuple[datetime, datetime]:
+        try:
+            times = [_step_time(step) for step in candidate["trajectory"]["steps"]]
+        except (KeyError, TypeError, ValueError) as error:
+            raise AmbiguousTrajectoryError(
+                f"cannot order the turns of ATIF session {candidate['session_id']}: "
+                f"{candidate['path']} has steps without valid timestamps"
+            ) from error
+        return min(times), max(times)
+
+    spans = {id(candidate): bounds(candidate) for candidate in candidates}
+    ordered = sorted(candidates, key=lambda candidate: spans[id(candidate)][0])
+    first = ordered[0]["trajectory"]
+    for previous, current in zip(ordered, ordered[1:]):
+        if spans[id(current)][0] <= spans[id(previous)][1]:
+            raise AmbiguousTrajectoryError(
+                f"ATIF files {previous['path']} and {current['path']} overlap in "
+                f"session {current['session_id']}"
+            )
+        trajectory = current["trajectory"]
+        for field in ("schema_version", "agent"):
+            if trajectory[field] != first[field]:
+                raise AmbiguousTrajectoryError(
+                    f"ATIF files in session {current['session_id']} differ in {field}"
+                )
+    _check_turn_lineage(ordered)
+    continuation = _merge_continuation(ordered, logs_dir, canonical)
+
+    steps: list[dict[str, Any]] = []
+    for candidate in ordered:
+        for step in candidate["trajectory"]["steps"]:
+            steps.append({**step, "step_id": len(steps) + 1})
+    merged: dict[str, Any] = {
+        key: value
+        for key, value in first.items()
+        if key
+        not in {"steps", "extra", "subagent_trajectories", "continued_trajectory_ref"}
+    }
+    merged["steps"] = steps
+    if continuation is not None:
+        merged["continued_trajectory_ref"] = continuation
+    subagents = _merge_subagents(ordered)
+    if subagents:
+        merged["subagent_trajectories"] = subagents
+    trajectory_ids = [
+        candidate["trajectory"].get("trajectory_id") for candidate in ordered
+    ]
+    if all(isinstance(value, str) for value in trajectory_ids):
+        merged["trajectory_id"] = str(
+            uuid5(NAMESPACE_URL, "nemo-fabric:atif-merge:" + "|".join(trajectory_ids))
+        )
+    merged["final_metrics"] = _merge_final_metrics(
+        [candidate["trajectory"] for candidate in ordered], len(steps)
+    )
+    extra = _merge_extra(
+        [candidate["trajectory"].get("extra") for candidate in ordered]
+    )
+    if extra is not None:
+        merged["extra"] = extra
+    return merged, ordered
+
+
+def _turn_scope(candidate: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the Relay turn scope that opens this file, if Relay recorded one."""
+
+    extra = candidate["trajectory"].get("extra")
+    events = extra.get("observed_events") if isinstance(extra, dict) else None
+    if not isinstance(events, list):
+        return None
+    starts = [
+        event
+        for event in events
+        if isinstance(event, dict)
+        and event.get("kind") == "scope"
+        and event.get("scope_category") == "start"
+        and isinstance(event.get("metadata"), dict)
+        and event["metadata"].get("nemo_relay_scope_role") == "turn"
+    ]
+    if not starts:
+        return None
+    if len(starts) > 1:
+        raise AmbiguousTrajectoryError(
+            f"ATIF file {candidate['path']} opens {len(starts)} Relay turns"
+        )
+    return starts[0]
+
+
+def _check_turn_lineage(ordered: list[dict[str, Any]]) -> None:
+    """Confirm, where Relay recorded it, that the files are consecutive turns."""
+
+    scopes = [_turn_scope(candidate) for candidate in ordered]
+    if all(scope is None for scope in scopes):
+        return
+    session = ordered[0]["session_id"]
+    if any(scope is None for scope in scopes):
+        raise AmbiguousTrajectoryError(
+            f"only some ATIF files in session {session} record a Relay turn"
+        )
+    parents = {scope.get("parent_uuid") for scope in scopes}  # type: ignore[union-attr]
+    if len(parents) != 1 or not isinstance(next(iter(parents)), str):
+        raise AmbiguousTrajectoryError(
+            f"ATIF files in session {session} are turns of different session instances"
+        )
+    indexes = [scope["metadata"].get("turn_index") for scope in scopes]  # type: ignore[index]
+    if not all(type(index) is int for index in indexes) or any(
+        later != earlier + 1 for earlier, later in zip(indexes, indexes[1:])
+    ):
+        raise AmbiguousTrajectoryError(
+            f"ATIF files in session {session} are not consecutive turns in time "
+            f"order (turn_index {indexes})"
+        )
+
+
+def _merge_continuation(
+    ordered: list[dict[str, Any]], logs_dir: Path, canonical: Path
+) -> str | None:
+    """Resolve continuation links so the merge keeps only one beyond its turns.
+
+    A link to the next merged turn is dropped, since that turn is now part of
+    the merged file. The last turn may continue into a file outside the merge.
+    Any other link cannot be placed in one trajectory, so it is ambiguous.
+    """
+
+    def resolves_to(candidate: dict[str, Any], ref: str, path: Path) -> bool:
+        target = path.resolve()
+        return any(
+            (base / ref).resolve() == target
+            for base in (logs_dir, candidate["path"].parent)
+        )
+
+    kept: str | None = None
+    for index, candidate in enumerate(ordered):
+        ref = candidate["trajectory"].get("continued_trajectory_ref")
+        if ref is None:
+            continue
+        path = candidate["path"]
+        if not isinstance(ref, str) or not ref:
+            raise AmbiguousTrajectoryError(
+                f"ATIF file {path} has an unusable continued_trajectory_ref"
+            )
+        following = ordered[index + 1] if index + 1 < len(ordered) else None
+        targets = [
+            other
+            for other in ordered
+            if ref == other["trajectory"].get("trajectory_id")
+            or resolves_to(candidate, ref, other["path"])
+        ]
+        if targets:
+            if targets != [following]:
+                raise AmbiguousTrajectoryError(
+                    f"ATIF file {path} continues to {ref}, which is not the next "
+                    "merged turn"
+                )
+            continue
+        if following is not None:
+            raise AmbiguousTrajectoryError(
+                f"ATIF file {path} continues to {ref}, outside the merged turns, "
+                f"but is followed by {following['path']}"
+            )
+        if resolves_to(candidate, ref, canonical):
+            raise AmbiguousTrajectoryError(
+                f"ATIF file {path} continues to {ref}, which the merge replaces"
+            )
+        kept = ref
+        local = path.parent / ref
+        if not (logs_dir / ref).exists() and local.exists():
+            # Harbor resolves the link from the agent directory, where the
+            # merged file lives, not from this turn's own directory.
+            kept = os.path.relpath(local, logs_dir).replace(os.sep, "/")
+    return kept
+
+
+def _merge_subagents(candidates: list[dict[str, Any]]) -> list[Any]:
+    """Keep every turn's embedded subagent trajectories, in turn order.
+
+    Steps reference subagents by ``trajectory_id``, so each one must survive
+    the merge. The same subagent repeated across turns is kept once; two
+    different subagents with one ``trajectory_id`` cannot both be referenced.
+    """
+
+    merged: list[Any] = []
+    by_id: dict[str, Any] = {}
+    for candidate in candidates:
+        subagents = candidate["trajectory"].get("subagent_trajectories")
+        if subagents is None:
+            continue
+        if not isinstance(subagents, list):
+            raise TelemetryValidationError(
+                f"ATIF subagent_trajectories must be an array: {candidate['path']}"
+            )
+        for subagent in subagents:
+            identifier = (
+                subagent.get("trajectory_id") if isinstance(subagent, dict) else None
+            )
+            if not isinstance(identifier, str) or not identifier:
+                raise TelemetryValidationError(
+                    f"ATIF embedded subagent needs a trajectory_id: {candidate['path']}"
+                )
+            if identifier in by_id:
+                if by_id[identifier] != subagent:
+                    raise AmbiguousTrajectoryError(
+                        f"turns of session {candidate['session_id']} embed different "
+                        f"subagent trajectories with trajectory_id {identifier}"
+                    )
+                continue
+            by_id[identifier] = subagent
+            merged.append(subagent)
+    return merged
+
+
+def _step_time(step: dict[str, Any]) -> datetime:
+    raw = step["timestamp"]
+    if not isinstance(raw, str):
+        raise ValueError("timestamp is not a string")
+    value = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if value.tzinfo is None:
+        raise ValueError("timestamp lacks a timezone")
+    return value
+
+
+def _merge_final_metrics(
+    trajectories: list[dict[str, Any]], steps: int
+) -> dict[str, Any] | None:
+    """Sum totals that every turn reports; an unreported total stays unknown."""
+
+    metrics = [trajectory.get("final_metrics") for trajectory in trajectories]
+    if not all(isinstance(value, dict) for value in metrics):
+        return None
+    merged: dict[str, Any] = {}
+    for field in (
+        "total_prompt_tokens",
+        "total_completion_tokens",
+        "total_cached_tokens",
+        "total_cost_usd",
+    ):
+        values = [value.get(field) for value in metrics]
+        if all(
+            isinstance(value, int | float) and not isinstance(value, bool)
+            for value in values
+        ):
+            merged[field] = sum(values)
+    merged["total_steps"] = steps
+    return merged
+
+
+def _merge_extra(extras: list[Any]) -> dict[str, Any] | None:
+    """Concatenate observed events and keep other fields every turn agrees on."""
+
+    tables = [extra if isinstance(extra, dict) else {} for extra in extras]
+    merged: dict[str, Any] = {}
+    events = [table.get("observed_events") for table in tables]
+    if any(isinstance(value, list) for value in events):
+        merged["observed_events"] = [
+            event for value in events if isinstance(value, list) for event in value
+        ]
+    for key in tables[0]:
+        if key == "observed_events" or not all(key in table for table in tables):
+            continue
+        values = [table[key] for table in tables]
+        if all(value == values[0] for value in values):
+            merged[key] = values[0]
+    return merged or None
+
+
+def _write_canonical(canonical: Path, data: bytes) -> None:
+    """Write a merged trajectory atomically and verify it before use."""
+
+    temporary = canonical.with_name(f".{canonical.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("wb") as writer:
+            writer.write(data)
+            writer.flush()
+            os.fsync(writer.fileno())
+        os.replace(temporary, canonical)
+    except OSError as error:
+        raise TrajectoryPromotionError(
+            f"could not write the merged trajectory to {canonical}: {error}"
+            + _remove_quietly(temporary)
+        ) from error
+    verified, detail = _verify(canonical, hashlib.sha256(data).hexdigest())
+    if not verified:
+        raise TrajectoryPromotionError(
+            f"merged trajectory {canonical} could not be verified{detail}"
+            + _remove_quietly(canonical)
+        )
+
+
+def _remove_quietly(path: Path) -> str:
+    """Remove a partial file; describe a failure instead of raising it."""
+
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as error:
+        return f"; it could not be removed: {error}"
+    return ""
 
 
 def _move_to_canonical(source: Path, canonical: Path, sha256: str) -> bool:
