@@ -815,7 +815,8 @@
               "ready"
             ]
           },
-          "session_resume": true
+          "session_resume": true,
+          "steering": true
         },
         "config": {
           "accepts": [
@@ -1332,7 +1333,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "3873209d1c07c9047400f5eaeba7dd974f0ec398c55cd3cd5321239fe25fc776",
+      "sha256": "312e9d361f1dc3fdd369d231923b254e160267eb02c7288c0e90ea99df2805f7",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {

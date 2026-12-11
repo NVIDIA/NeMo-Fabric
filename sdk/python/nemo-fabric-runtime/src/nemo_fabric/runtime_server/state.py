@@ -41,6 +41,7 @@ from nemo_fabric.runtime_server.health import (
 MAX_STOPPED_RUNTIME_RECORDS = 128
 START_REJECTIONS = frozenset(
     {
+        "invocation_storage_unavailable",
         "state_in_use",
         "session_not_found",
         "session_incompatible",
@@ -163,6 +164,28 @@ class RuntimeServer:
                 return envelope(
                     operation, result.to_mapping() if result is not None else None
                 )
+            if operation == "steer":
+                if self.shutting_down:
+                    raise ProtocolError("host_stopping")
+                owned = self._owned(request)
+                stage = "steer"
+                if owned.runtime is None or owned.state != "running":
+                    raise ProtocolError("runtime_unavailable", stage)
+                timeout = request.get("timeout_seconds", 3.0)
+                if "deadline_monotonic" in request:
+                    timeout = min(
+                        timeout, request["deadline_monotonic"] - time.monotonic()
+                    )
+                if timeout <= 0:
+                    raise ProtocolError("steer_failed", stage)
+                changed, effects = None, "unknown"
+                report = await owned.runtime._steer(
+                    request_id=request["request_id"],
+                    message=request["message"],
+                    timeout_seconds=timeout,
+                    deadline_monotonic=request.get("deadline_monotonic"),
+                )
+                return envelope(operation, report.to_mapping(), changed=None)
             if operation == "status":
                 owned = self._owned(request)
                 stage = "status"

@@ -13,6 +13,17 @@ import pytest
     [
         ["stop", "--agent", "review", "--runtime-id", "runtime-1"],
         ["check"],
+        [
+            "steer",
+            "--agent",
+            "review",
+            "--runtime-id",
+            "runtime-1",
+            "--request-id",
+            "q",
+            "--message",
+            "Tuesday",
+        ],
         ["status", "--agent", "review", "--runtime-id", "runtime-1"],
     ],
 )
