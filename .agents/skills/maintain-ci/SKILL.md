@@ -77,12 +77,21 @@ reliability, or reproducibility.
 
 ## Validation
 
-The pre-commit CI job audits every maintained Python project with
+The separate, nonblocking dependency-audits CI job audits every maintained Python project with
 `just audit-python` (`uv audit --locked`, including optional and development
 dependencies), and the full Rust feature graph with
 `bash scripts/lint/check_cargo_dependencies.sh` (`cargo deny ... check advisories`).
-Use the uv and cargo-deny versions pinned in `ci_check.yml`. Findings fail CI;
-do not add suppressions merely to enable a new gate. Python/Rust license and
+Use uv 0.13.4 and cargo-deny 0.19.1, pinned in `ci_check.yml`.
+Audit failures remain visible in the job logs and summary but do not block other
+checks while the existing advisory baseline is remediated. Remove the job-level
+`continue-on-error` only after baseline remediation; do not add suppressions
+merely to enable a new gate.
+
+Local audit hooks use the manual stage so ordinary commits do not require these
+tools. Install the pinned uv and cargo-deny versions before running
+`pre-commit run --hook-stage manual uv-audit --all-files` or
+`pre-commit run --hook-stage manual cargo-deny --all-files`.
+The direct audit commands still return nonzero on findings or scanner errors. Python/Rust license and
 attribution checks remain separate in the existing `attributions-python`,
 `attributions-rust`, and `license-diff` hooks.
 

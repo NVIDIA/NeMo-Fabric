@@ -92,3 +92,22 @@ def test_rust_audit_clears_git_context_and_preserves_failure(tmp_path, exit_code
         "advisories",
     ]
     assert all(value is None for value in recorded["git"].values())
+
+
+def test_rust_audit_stops_when_git_context_cannot_be_enumerated(tmp_path):
+    git = tmp_path / "git"
+    git.write_text("#!/usr/bin/env bash\nexit 42\n")
+    git.chmod(0o755)
+    marker = tmp_path / "cargo-ran"
+    cargo = tmp_path / "cargo"
+    cargo.write_text(f'#!/usr/bin/env bash\ntouch "{marker}"\n')
+    cargo.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "scripts/lint/check_cargo_dependencies.sh"],
+        cwd=ROOT,
+        env=dict(os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}"),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 42
+    assert not marker.exists()
