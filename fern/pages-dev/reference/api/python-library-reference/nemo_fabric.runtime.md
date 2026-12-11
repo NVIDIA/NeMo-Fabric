@@ -111,6 +111,19 @@ Return whether NVIDIA NeMo Relay ATOF streaming is enabled.
 ---
 
 
+### <kbd>method</kbd> `cancel`
+
+```python
+async def cancel(*, request_id: str, timeout_seconds: float = 3.0) -> CancelReport
+```
+
+Control one invocation while preserving the runtime and session.
+
+The request ID identifies the original invoke. One deadline covers routing and acknowledgement. A lost reply leaves the control outcome uncertain.
+
+---
+
+
 ### <kbd>method</kbd> `invoke`
 
 ```python
