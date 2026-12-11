@@ -2,14 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import json
 import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 import types
 import typing
+import venv
 from collections.abc import Callable
 from collections.abc import Iterator
 from pathlib import Path
@@ -45,19 +48,44 @@ def requires_hermes_agent_fixture():
         pytest.skip("Hermes Agent is not installed")
 
 
+@pytest.fixture(name="python_adapter_environment")
+def python_adapter_environment_fixture(tmp_path) -> Callable[[Path], Path]:
+    """Register fixture sources in a separate Python environment."""
+    environment = tmp_path / "adapter-python"
+    venv.EnvBuilder(with_pip=False, symlinks=os.name != "nt").create(environment)
+    python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site_packages = Path(
+        subprocess.check_output(
+            [
+                str(python),
+                "-I",
+                "-c",
+                "import sysconfig; print(sysconfig.get_path('purelib'))",
+            ],
+            text=True,
+        ).strip()
+    )
+    parent_site = sysconfig.get_path("purelib")
+    paths = [f"import site; site.addsitedir({parent_site!r})"]
+
+    def register(source: Path) -> Path:
+        paths.append(str(source.resolve()))
+        (site_packages / "fabric_test_sources.pth").write_text("\n".join(paths) + "\n")
+        return python
+
+    return register
+
+
 @pytest.fixture(name="deepagents_extension")
 def deepagents_extension_fixture(monkeypatch) -> str:
     """Make the custom tool and middleware fixture package importable.
 
-    The package is added to ``sys.path`` for in-process adapter tests and to
-    ``PYTHONPATH`` for adapters started in a separate host process. Returns the
-    package name.
+    The package is added to ``sys.path`` for in-process adapter tests.
+    Subprocess tests register the source with ``python_adapter_environment``.
+    Returns the package name.
     """
     source = CUR_DIR / "fixtures" / "deepagents_extension" / "src"
     monkeypatch.syspath_prepend(str(source))
-    os.environ["PYTHONPATH"] = os.pathsep.join(
-        filter(None, [str(source), os.environ.get("PYTHONPATH")])
-    )
     return "fabric_test_extension"
 
 
@@ -153,9 +181,17 @@ def _copy_agent_dir(src_dir: Path, tmp_path: Path, agent_name: str) -> Path:
 def hermes_shim_agent_dir_fixture(
     hermes_shim_agent_dir_src: Path,
     tmp_path: Path,
+    python_adapter_environment,
 ) -> Path:
     """Creates a temporary copy of the Hermes shim agent directory."""
-    return _copy_agent_dir(hermes_shim_agent_dir_src, tmp_path, "hermes-shim-agent")
+    root = _copy_agent_dir(hermes_shim_agent_dir_src, tmp_path, "hermes-shim-agent")
+    adapter = root / "adapters/hermes-shim"
+    descriptor_path = adapter / "hermes-shim.fabric-adapter.json"
+    descriptor = json.loads(descriptor_path.read_text())
+    descriptor["runner"]["python"] = str(python_adapter_environment(adapter / "src"))
+    descriptor["runner"].pop("env")
+    descriptor_path.write_text(json.dumps(descriptor))
+    return root
 
 
 @pytest.fixture(name="code_review_agent_dir")

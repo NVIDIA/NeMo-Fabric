@@ -24,7 +24,7 @@ EXAMPLE_ADAPTER = ROOT / "examples/openshell_echo/adapter"
 
 
 @pytest.fixture
-def sdk_example_environment(tmp_path, monkeypatch):
+def sdk_example_environment(tmp_path, monkeypatch, python_adapter_environment):
     task = tmp_path / "task"
     task.mkdir()
     shutil.copyfile(EXAMPLE_ADAPTER / "echo_adapter.py", task / "echo_adapter.py")
@@ -33,9 +33,8 @@ def sdk_example_environment(tmp_path, monkeypatch):
     )
     descriptor["runner"] = {
         "module": "echo_adapter",
-        "python": sys.executable,
+        "python": str(python_adapter_environment(task)),
         "cwd": str(task),
-        "env": {"PYTHONPATH": str(task)},
     }
     (task / "echo.fabric-adapter.json").write_text(json.dumps(descriptor))
     workspace = task / "workspace"

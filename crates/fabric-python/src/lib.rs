@@ -781,6 +781,7 @@ fn query_python_data_path_with_timeout(
     timeout: Duration,
 ) -> Result<String, String> {
     let mut child = Command::new(python)
+        .arg("-I")
         .arg("-c")
         .arg(PYTHON_DATA_PATH_SCRIPT)
         .stdout(Stdio::piped())
@@ -853,6 +854,33 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime};
 
     use super::query_python_data_path_with_timeout;
+
+    #[test]
+    fn python_data_path_query_uses_isolated_startup() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "fabric-python-startup-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&test_dir).unwrap();
+        let python = test_dir.join("python");
+        fs::write(
+            &python,
+            "#!/bin/sh\n[ \"$1\" = \"-I\" ] || exit 1\nprintf '\"/fixture/data\"\\n'\n",
+        )
+        .unwrap();
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = query_python_data_path_with_timeout(
+            &python,
+            "test interpreter",
+            Duration::from_secs(1),
+        );
+        fs::remove_dir_all(test_dir).unwrap();
+        assert_eq!(result.unwrap(), "/fixture/data");
+    }
 
     #[test]
     fn python_data_path_query_times_out() {

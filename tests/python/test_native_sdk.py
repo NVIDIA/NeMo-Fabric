@@ -314,7 +314,12 @@ def test_runner_real_inner_deadline_preserves_failure_evidence(
 async def test_adapter_python_selects_python_adapter_interpreter(
     hermes_shim_agent_dir: Path,
 ):
-    os.environ["ADAPTER_PYTHON"] = sys.executable
+    descriptor_path = next(
+        hermes_shim_agent_dir.glob("adapters/*/*.fabric-adapter.json")
+    )
+    descriptor = json.loads(descriptor_path.read_text())
+    os.environ["ADAPTER_PYTHON"] = descriptor["runner"].pop("python")
+    descriptor_path.write_text(json.dumps(descriptor))
 
     result = await Fabric().run(
         hermes_shim_config(),

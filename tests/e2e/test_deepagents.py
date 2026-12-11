@@ -855,7 +855,13 @@ def _custom_code_config(api_server: str, tmp_path: Path, extension: str):
     ids=["native", "relay", "blocked"],
 )
 async def test_custom_tools_and_middleware(
-    api_server, tmp_path, deepagents_extension, relay, blocked, request
+    api_server,
+    tmp_path,
+    deepagents_extension,
+    relay,
+    blocked,
+    request,
+    python_adapter_environment,
 ):
     """Run installed custom tools and middleware through the full Fabric lifecycle."""
     pytest.importorskip("deepagents")
@@ -876,6 +882,11 @@ async def test_custom_tools_and_middleware(
     )
     scenario_response.raise_for_status()
     config = _custom_code_config(api_server, tmp_path, deepagents_extension)
+    os.environ["ADAPTER_PYTHON"] = str(
+        python_adapter_environment(
+            Path(__file__).resolve().parents[1] / "fixtures/deepagents_extension/src"
+        )
+    )
     if blocked:
         config.tools.blocked = ["convert_units"]
     if relay:
