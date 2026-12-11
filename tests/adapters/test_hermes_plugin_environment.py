@@ -377,11 +377,11 @@ def test_an_enabled_plugin_load_error_does_not_trigger_restart(tmp_path, monkeyp
     pytest.importorskip("run_agent")
     from hermes_cli import plugins as native_plugins
     from hermes_cli import plugins_loader
+    from hermes_cli.plugins_manifest import PluginManifest
     from nemo_fabric_adapters.hermes import plugin_environment
 
     (tmp_path / "config.yaml").write_text("plugins: {enabled: [broken]}\n")
-    manifest = MagicMock(name="manifest")
-    manifest.name = "broken"
+    manifest = PluginManifest(name="broken")
     manager = MagicMock()
     manager.list_plugins.return_value = [
         {"name": "broken", "key": "broken", "enabled": True, "error": "bad code"}
@@ -399,6 +399,36 @@ def test_an_enabled_plugin_load_error_does_not_trigger_restart(tmp_path, monkeyp
     assert plugin_environment.inspect_state(tmp_path)["restart_required"] is False
 
 
+def test_exact_manifest_key_wins_over_a_duplicate_bare_name(tmp_path, monkeypatch):
+    pytest.importorskip("run_agent")
+    from hermes_cli import plugins as native_plugins, plugins_loader
+    from hermes_cli.plugins_manifest import PluginManifest
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    (tmp_path / "config.yaml").write_text("plugins: {enabled: [formatter]}\n")
+    exact = PluginManifest(name="formatter", version="1")
+    categorized = PluginManifest(name="formatter", version="2", key="extras/formatter")
+    manager = MagicMock()
+    manager.list_plugins.return_value = [
+        {"name": "formatter", "key": "formatter", "enabled": True, "version": "1"},
+        {
+            "name": "formatter",
+            "key": "extras/formatter",
+            "enabled": False,
+            "version": "2",
+        },
+    ]
+    manager._plugins = {"formatter": MagicMock(manifest=exact)}
+    monkeypatch.setattr(native_plugins, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(
+        native_plugins, "collect_directory_manifests", lambda: [exact, categorized]
+    )
+    monkeypatch.setattr(
+        plugins_loader, "missing_python_dependencies", lambda _item: [], raising=False
+    )
+    assert not plugin_environment.inspect_state(tmp_path)["restart_required"]
+
+
 def test_resolver_child_output_does_not_reach_adapter_diagnostics(
     monkeypatch, capfd, tmp_path
 ):
@@ -409,13 +439,23 @@ def test_resolver_child_output_does_not_reach_adapter_diagnostics(
 
     def resolver_child(argv, **kwargs):
         return run(
-            [sys.executable, "-c", "import os; os.write(2, b'private-package-source')"],
+            [
+                sys.executable,
+                "-c",
+                "import os; os.write(1, b'private-stdout'); os.write(2, b'private-stderr')",
+            ],
             **kwargs,
         )
 
-    monkeypatch.setattr(plugin_environment.subprocess, "run", resolver_child)
+    child = MagicMock(side_effect=resolver_child)
+    monkeypatch.setattr(plugin_environment.subprocess, "run", child)
     plugin_environment._sync_environment(tmp_path)
-    assert "private-package-source" not in capfd.readouterr().err
+    child.assert_called_once()
+    captured = capfd.readouterr()
+    assert all(
+        marker not in captured.out + captured.err
+        for marker in ("private-stdout", "private-stderr")
+    )
 
 
 def test_tool_refusal_survives_native_rediscovery(plugin_config, plugin_context):
@@ -460,12 +500,11 @@ def test_native_host_rejects_late_plugin_enablement_without_sdk_resume(plugin_co
 def test_updated_loaded_plugin_requires_activation(tmp_path, monkeypatch):
     pytest.importorskip("run_agent")
     from hermes_cli import plugins as native_plugins, plugins_loader
+    from hermes_cli.plugins_manifest import PluginManifest
     from nemo_fabric_adapters.hermes import plugin_environment
 
     (tmp_path / "config.yaml").write_text("plugins: {enabled: [updated]}\n")
-    manifest = MagicMock()
-    manifest.name = "updated"
-    manifest.version = "2.0"
+    manifest = PluginManifest(name="updated", version="2.0")
     manager = MagicMock()
     manager.list_plugins.return_value = [
         {
@@ -554,6 +593,51 @@ def test_plugin_ownership_recovers_interrupted_publication(
     assert "owned" not in resumed.get("plugins", {}).get("enabled", [])
 
 
+def test_first_managed_write_recovers_shadowed_agent_alias(
+    tmp_path, plugin_config, monkeypatch
+):
+    folder = tmp_path / "plugins/browser-firecrawl"
+    folder.mkdir(parents=True)
+    (folder / "plugin.yaml").write_text("name: firecrawl\n")
+    (folder.parent / ".install-metadata.json").write_text(
+        json.dumps({"browser-firecrawl": {"source": "inert-fixture"}})
+    )
+    (tmp_path / "config.yaml").write_text("plugins: {enabled: [browser-firecrawl]}\n")
+    manifest = MagicMock()
+    manifest.name = "firecrawl"
+    monkeypatch.setattr(
+        plugins, "_directory_manifest_winners", lambda: {"browser/firecrawl": manifest}
+    )
+
+    plugin_config.harness.settings = {
+        "plugins": {"bundled": {"entries": {"browser/firecrawl": {"enabled": False}}}}
+    }
+    original = plugins.os.replace
+    with monkeypatch.context() as interrupted:
+
+        def replace(source, target):
+            if Path(target).name == plugins.SETTINGS_RECORD:
+                raise OSError("ownership publication interrupted")
+            return original(source, target)
+
+        interrupted.setattr(plugins.os, "replace", replace)
+        with pytest.raises(OSError, match="ownership publication interrupted"):
+            configuration.write_hermes_config(
+                plugin_config, tmp_path, workspace=str(tmp_path)
+            )
+    assert not (tmp_path / plugins.SETTINGS_RECORD).exists()
+    assert plugins.read_native_section(tmp_path)["disabled"] == ["browser/firecrawl"]
+    legacy_filter = MagicMock(wraps=plugins._legacy_agent_choices)
+    monkeypatch.setattr(plugins, "_legacy_agent_choices", legacy_filter)
+    configuration.write_hermes_config(plugin_config, tmp_path, workspace=str(tmp_path))
+    legacy_filter.assert_not_called()
+    plugin_config.harness.settings = {}
+    _, recovered = configuration.write_hermes_config(
+        plugin_config, tmp_path, workspace=str(tmp_path)
+    )
+    assert recovered["plugins"]["enabled"] == ["browser-firecrawl"]
+
+
 @pytest.mark.parametrize("manifest", ["plugin.yaml", "plugin.json"])
 def test_legacy_selection_is_removed_but_verified_agent_install_survives(
     tmp_path, plugin_config, manifest
@@ -616,9 +700,9 @@ def test_support_preparation_can_retry_after_a_support_file_write_fails(
     plugin_environment.prepare(home, relay_enabled=False)
     support = home / "plugins" / plugins.SUPPORT_PLUGIN / "plugin.yaml"
     assert f"name: {plugins.SUPPORT_PLUGIN}" in support.read_text()
-    assert plugins.SUPPORT_PLUGIN in plugins.effective_enabled(
-        plugins.read_native_section(home)
-    )
+    committed = plugins.read_native_section(home)
+    assert plugins.SUPPORT_PLUGIN in committed.get("enabled", [])
+    assert plugins.SUPPORT_PLUGIN not in committed.get("disabled", [])
     api.sync_venv.assert_not_called()
 
 
@@ -733,12 +817,16 @@ def test_retained_config_read_failures_have_a_structured_code(
     tmp_path, monkeypatch, failure
 ):
     path = tmp_path / "config.yaml"
-    path.write_bytes(b"\xff")
-    if failure == "read":
+    failed_read = MagicMock()
+    if failure == "utf8":
+        path.write_bytes(b"\xff")
+    else:
+        path.write_text("plugins: {enabled: [test-plugin]}\n")
         original = Path.read_text
 
         def read(selected, *args, **kwargs):
             if selected == path:
+                failed_read()
                 raise PermissionError("private native path")
             return original(selected, *args, **kwargs)
 
@@ -747,6 +835,8 @@ def test_retained_config_read_failures_have_a_structured_code(
         plugins.read_native_section(tmp_path)
     assert caught.value.code == "hermes_invalid_config"
     assert "private native path" not in str(caught.value)
+    if failure == "read":
+        failed_read.assert_called_once()
 
 
 @pytest.mark.parametrize(

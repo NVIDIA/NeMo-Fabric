@@ -1387,6 +1387,7 @@ async def _run_native_lifecycle(
                         runtime,
                         dict(request),
                         on_replacement=adopt_plugin_runtime,
+                        on_cleanup=adopt_plugin_runtime,
                         before_invoke=begin_result,
                         on_stopped=finalize_pause,
                         should_resume=lambda: not cancelled.is_set(),

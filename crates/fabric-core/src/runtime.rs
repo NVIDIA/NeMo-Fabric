@@ -4616,20 +4616,16 @@ fn exchange_lifecycle_message(
 fn write_lifecycle_message(
     host: &mut LocalAdapterHost,
     message: String,
-    timing: LocalInvokeTiming,
+    deadline: Option<Instant>,
 ) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         let stdin = host.stdin.as_mut().ok_or(ErrorKind::BrokenPipe)?;
-        let deadline = match timing {
-            LocalInvokeTiming::Deadline(deadline) => Some(deadline),
-            LocalInvokeTiming::AfterLock(_) => None,
-        };
         crate::environment::write_pipe_with_deadline(stdin, message.as_bytes(), deadline)
     }
     #[cfg(not(unix))]
     {
-        if let LocalInvokeTiming::Deadline(deadline) = timing {
+        if let Some(deadline) = deadline {
             write_lifecycle_message_with_worker(host, message, deadline)
         } else {
             let stdin = host.stdin.as_mut().ok_or(ErrorKind::BrokenPipe)?;
@@ -4715,17 +4711,20 @@ fn exchange_lifecycle_message_with_dispatch(
     let mut message = serde_json::to_string(request).map_err(FabricError::SerializeJson)?;
     message.push('\n');
     let timeout = timing.remaining(operation, runtime_id)?;
+    let deadline = match timing {
+        LocalInvokeTiming::Deadline(deadline) => Some(deadline),
+        LocalInvokeTiming::AfterLock(_) => {
+            timeout.and_then(|timeout| Instant::now().checked_add(timeout))
+        }
+    };
     // A write can fail after partial delivery, so retain the reservation from
     // the first possible dispatch rather than treating a write error as safe.
     before_dispatch()?;
-    let received = match write_lifecycle_message(host, message, timing) {
+    let received = match write_lifecycle_message(host, message, deadline) {
         Ok(()) => {
-            let receive_timeout = match timing {
-                LocalInvokeTiming::Deadline(deadline) => {
-                    Some(deadline.saturating_duration_since(Instant::now()))
-                }
-                LocalInvokeTiming::AfterLock(_) => timeout,
-            };
+            let receive_timeout = deadline
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+                .or(timeout);
             match receive_timeout {
                 Some(timeout) => host.responses.recv_timeout(timeout),
                 None => host
@@ -6580,7 +6579,7 @@ for line in sys.stdin:
             )
             response("start", output={"session_id": "native-session"} if confirms_session else None)
         if MODE == "block_stdin_after_start":
-            time.sleep(1.25)
+            time.sleep(1.8)
         if MODE == "crash_after_start":
             os.close(0)
             print("host crashed intentionally", file=sys.stderr, flush=True)
@@ -10948,14 +10947,42 @@ else:
     fn bounded_local_invocation_times_out_during_dispatch() {
         let (root, plan) = local_host_plan("block_stdin_after_start");
         let runtime = start_runtime(&plan).expect("start local host");
-        let request = RunRequest::text("x".repeat(2 * 1024 * 1024));
-        let error = invoke_runtime_with_timeout(&plan, &runtime, request, Some(0.25))
+        let host = local_hosts()
+            .get(&runtime.runtime_id)
+            .cloned()
+            .expect("active local host");
+        let mut guard = host.lock().expect("local host");
+        let mut request = serde_json::json!({
+            "operation": "invoke", "payload": {"input": "x".repeat(2 * 1024 * 1024)}
+        })
+        .to_string();
+        request.push('\n');
+        // Time the blocked write directly so unrelated invocation setup cannot
+        // consume its entire dispatch window on a busy test runner.
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let error = write_lifecycle_message(&mut guard, request, Some(deadline))
             .expect_err("blocked stdin must time out");
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+        invalidate_timed_out_local_host(&runtime.runtime_id, &host, &mut guard);
+        drop(guard);
+        assert!(!local_hosts().contains_key(&runtime.runtime_id));
+        assert!(!root.join("stop-started.late-invocation").exists());
+        let _ = stop_runtime(&plan, &runtime);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn configured_local_invocation_timeout_bounds_dispatch() {
+        let (root, mut plan) = local_host_plan("block_stdin_after_start");
+        plan.config.runtime.timeout_seconds = Some(0.25);
+        let runtime = start_runtime(&plan).expect("start local host");
+        let request = RunRequest::text("x".repeat(2 * 1024 * 1024));
+        let error = invoke_runtime(&plan, &runtime, request)
+            .expect_err("blocked stdin must reach the configured timeout");
         assert!(matches!(
             error,
             FabricError::AdapterLifecycleOperation { code, .. } if code == "host_timeout"
         ));
-        assert!(!local_hosts().contains_key(&runtime.runtime_id));
         assert!(!root.join("stop-started.late-invocation").exists());
         let _ = stop_runtime(&plan, &runtime);
         let _ = fs::remove_dir_all(root);

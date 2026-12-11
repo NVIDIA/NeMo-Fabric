@@ -639,11 +639,6 @@ class HermesRuntime:
         observe_changes = (
             request.context.get("_fabric_hermes_skip_plugin_restart") is not True
         )
-        if observe_changes:
-            pause = self._plugin_restart(before_invocation=True)
-            if pause is not None:
-                return pause
-
         user_message = common_utils.normalize_user_input(request.input)
         instructions = agent_config.instructions
         system_prompt = (
@@ -661,6 +656,10 @@ class HermesRuntime:
             raise lifecycle.LifecycleError(
                 "hermes_runtime_not_started", "Hermes runtime is stopping"
             )
+        if observe_changes:
+            pause = self._plugin_restart(before_invocation=True)
+            if pause is not None:
+                return pause
 
         def run_hermes_turn() -> tuple[dict[str, Any], str]:
             native_session = self._native_session

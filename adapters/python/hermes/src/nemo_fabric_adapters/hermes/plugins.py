@@ -274,11 +274,13 @@ def effective_enabled(
         return enabled
     if manifests is None:
         manifests = _directory_manifest_winners()
-    aliases = [_manifest_selection_names(key, item) for key, item in manifests.items()]
     selected = []
     for name in enabled:
-        matches = [names for names in aliases if name in names]
-        if not matches or any(names.isdisjoint(disabled) for names in matches):
+        matches = _selected_manifests(name, manifests)
+        if not matches or any(
+            _manifest_selection_names(key, item).isdisjoint(disabled)
+            for key, item in matches
+        ):
             selected.append(name)
     return selected
 
@@ -458,6 +460,18 @@ def _manifest_selection_names(key: str, manifest: Any) -> set[str]:
     return {key, manifest.name, *legacy_plugin_keys(key)}
 
 
+def _selected_manifests(
+    name: str, manifests: Mapping[str, Any]
+) -> list[tuple[str, Any]]:
+    if name in manifests:
+        return [(name, manifests[name])]
+    return [
+        (key, manifest)
+        for key, manifest in manifests.items()
+        if name in _manifest_selection_names(key, manifest)
+    ]
+
+
 def _retained_after_overrides(
     retained: dict[str, Any],
     authored: dict[str, Any],
@@ -510,8 +524,7 @@ def merge_native_section(
         if not isinstance(previous, dict):
             raise ValueError("invalid ownership record")
     except FileNotFoundError:
-        previous = {}
-        current = _legacy_agent_choices(home, current)
+        previous = None
     except (OSError, ValueError):
         raise LifecycleError(
             "hermes_invalid_config", "Fabric plugin ownership record is unreadable"
@@ -519,6 +532,9 @@ def merge_native_section(
     pending = _pending_settings(home)
     if pending is not None and _publication_digest(home, pending) == pending["after"]:
         previous = pending["ownership"]
+    if previous is None:
+        previous = {}
+        current = _legacy_agent_choices(home, current)
 
     def remove_owned(retained: dict[str, Any], owned: Mapping[str, Any]) -> None:
         for key, old in owned.items():

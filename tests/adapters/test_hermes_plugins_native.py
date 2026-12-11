@@ -395,9 +395,13 @@ async def test_plugins_through_sdk_and_native_interfaces(
         os.environ["HERMES_WEB_DIST"] = str(dist)
     config, ports = qualification_config(sdk=sdk, enabled=enabled, isolation=isolation)
     if enabled and not sdk:
-        with pytest.raises(FabricConfigError, match="sdk"):
-            await Fabric().start_runtime(config, base_dir=tmp_path)
-        return
+        try:
+            runtime = await Fabric().start_runtime(config, base_dir=tmp_path)
+        except FabricConfigError as error:
+            assert "sdk" in str(error)
+            return
+        await runtime.stop()
+        pytest.fail("Expected Hermes plugin startup to require the SDK")
     process = {"sdk": "adapter.py", "api": "hermes gateway", "tui": "hermes dashboard"}
     if isolation == "host":
         process = dict.fromkeys(process, "plugin_host_child.py")

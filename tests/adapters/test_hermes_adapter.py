@@ -4167,11 +4167,13 @@ async def test_busy_invoke_takes_precedence_over_plugin_restart(
         with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
             await runtime.invoke(AgentRunRequest(input="second"), context)
         assert caught.value.code == "hermes_invocation_in_progress"
-        restart.assert_called_once()
+        restart.assert_not_called()
     finally:
         release_auth.set()
-        await invoke
-    turn.assert_called_once()
+        first = await invoke
+    assert first.error.code == "hermes_plugin_restart_required"
+    restart.assert_called_once()
+    turn.assert_not_called()
 
 
 async def test_cancelled_turn_requires_recovery_only_after_worker_finishes(

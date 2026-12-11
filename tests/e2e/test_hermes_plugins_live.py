@@ -102,24 +102,26 @@ def _tool_results(result) -> list[str]:
 
 def _assert_discovered_tool_result(messages, name: str, marker: str) -> None:
     calls = {
-        call["id"]: call["function"]["name"]
-        for message in messages
+        call["id"]: (index, call["function"]["name"])
+        for index, message in enumerate(messages)
         if message.get("role") == "assistant"
         for call in message.get("tool_calls", [])
     }
-    discovered = False
-    for message in messages:
+    discovered_at = None
+    for index, message in enumerate(messages):
         if message.get("role") != "tool":
             continue
-        call = calls.get(message.get("tool_call_id"))
+        called_at, call = calls.get(message.get("tool_call_id"), (None, None))
         content = message.get("content")
         if call == "tool_search":
             search = json.loads(content) if isinstance(content, str) else content
             if isinstance(search, dict) and name in search.get("tools", {}):
-                discovered = True
+                if discovered_at is None:
+                    discovered_at = index
         if (
-            discovered
-            and call == "tool_call"
+            call == "tool_call"
+            and discovered_at is not None
+            and discovered_at < called_at
             and message.get("name") == name
             and marker in str(content)
         ):

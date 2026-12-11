@@ -294,7 +294,6 @@ def inspect_state(
     installed_in_selected_environment = getattr(
         plugins_loader, "installed_in_selected_environment", None
     )
-    from hermes_cli.plugins_manifest import manifest_key
     from hermes_cli.plugins_discovery import resolve_manifest_winners
 
     section = plugins.read_native_section(home)
@@ -302,57 +301,49 @@ def inspect_state(
     enabled = plugins.effective_enabled(section, winners)
     disabled = set(section.get("disabled", []))
     selected = disabled.union(enabled)
-    disabled.update(
+    deselected = {
         key
         for key, names in (loaded_selections or {}).items()
         if names.isdisjoint(selected)
-    )
+    }
     manager = get_plugin_manager()
     listed = manager.list_plugins()
-    observed = plugins.observed_plugins(enabled, listed, disabled=disabled)
-    manifests = list(winners.values())
+    observed = plugins.observed_plugins(enabled, listed, disabled=disabled | deselected)
     restart = any(
         row["loaded"] and not row["enabled"] and row["name"] != plugins.SUPPORT_PLUGIN
         for row in observed
     )
+    registered = getattr(manager, "_plugins", {})
+    by_key = {row.get("key", row.get("name")): row for row in listed}
     for name in enabled:
-        matches = [
-            item
-            for item in manifests
-            if manifest_key(item) == name or item.name == name
-        ]
-        if not matches:
-            continue
-        manifest = matches[-1]
-        matches = plugins._matches(name, listed)
-        loaded = [row for row in matches if row.get("enabled") and not row.get("error")]
-        registered = getattr(manager, "_plugins", {})
-        previous = (
-            registered.get(manifest_key(manifest))
-            if isinstance(registered, dict)
-            else None
-        )
-        if loaded and (
-            any(row.get("version", "") != manifest.version for row in loaded)
-            or (previous is not None and previous.manifest != manifest)
-        ):
-            # The native update command runs in another process. Its successful
-            # load does not replace this host's old tools or hook registrations.
-            restart = True
-        missing = (
-            missing_python_dependencies(manifest)
-            if callable(missing_python_dependencies)
-            and callable(installed_in_selected_environment)
-            else []
-        )
-        if missing:
-            restart |= installed_in_selected_environment(missing)
-        elif not plugins._matches(name, listed) or all(
-            not row.get("enabled") for row in plugins._matches(name, listed)
-        ):
-            # A newly enabled plugin isn't registered in this process. A plugin
-            # that already attempted to load and failed needs its error fixed.
-            restart = True
+        for key, manifest in plugins._selected_manifests(name, winners):
+            if disabled and plugins._manifest_selection_names(key, manifest) & disabled:
+                continue
+            row = by_key.get(key, {})
+            previous = registered.get(key) if isinstance(registered, dict) else None
+            if (
+                row.get("enabled")
+                and not row.get("error")
+                and (
+                    row.get("version", "") != manifest.version
+                    or (previous is not None and previous.manifest != manifest)
+                )
+            ):
+                # The native update runs in a different process, so this host
+                # keeps its previous tools and hooks until cold resume.
+                restart = True
+            missing = (
+                missing_python_dependencies(manifest)
+                if callable(missing_python_dependencies)
+                and callable(installed_in_selected_environment)
+                else []
+            )
+            if missing:
+                restart |= installed_in_selected_environment(missing)
+            elif not row.get("enabled"):
+                # An attempted load with an error needs repair. An enabled
+                # manifest with no loaded registration needs a restart.
+                restart = True
     return {"plugins": observed, "restart_required": restart}
 
 

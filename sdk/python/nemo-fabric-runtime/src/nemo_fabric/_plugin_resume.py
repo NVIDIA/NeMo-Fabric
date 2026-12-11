@@ -288,16 +288,24 @@ def invoke_with_resume(
             except Exception as error:
                 cleanup = getattr(error, "_fabric_cleanup_runtime_handle", None)
                 if cleanup is not None:
-                    (on_cleanup or on_replacement)(current_plan, cleanup)
+                    if on_cleanup is not None:
+                        on_cleanup(current_plan, cleanup)
+                    else:
+                        error._fabric_cleanup_runtime_plan = current_plan
                 raise
             current_runtime = json.loads(started)
             if current_runtime.get("session_ref") != current_plan["session_ref"]:
-                (on_cleanup or on_replacement)(current_plan, current_runtime)
-                raise FabricRuntimeError(
+                error = FabricRuntimeError(
                     "Replacement runtime did not confirm the saved session",
                     stage="start",
                     code="session_resume_unconfirmed",
                 )
+                if on_cleanup is not None:
+                    on_cleanup(current_plan, current_runtime)
+                else:
+                    error._fabric_cleanup_runtime_handle = current_runtime
+                    error._fabric_cleanup_runtime_plan = current_plan
+                raise error
             on_replacement(current_plan, current_runtime)
         if not should_resume():
             return finish(result)

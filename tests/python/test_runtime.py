@@ -166,7 +166,7 @@ def _runtime_wrapper(
 
 @pytest.mark.parametrize("first_is_streamed", [False, True])
 async def test_hermes_request_replay_across_replacement_and_relay_streaming(
-    native_client, mock_native, first_is_streamed
+    native_client, mock_native, first_is_streamed, tmp_path
 ):
     reference = {
         "schema_version": "fabric.session_ref/v1alpha1",
@@ -174,7 +174,8 @@ async def test_hermes_request_replay_across_replacement_and_relay_streaming(
         "session_id": "native-1",
     }
     plan = _plan()
-    plan["config"]["runtime"] = {"keep_state": True, "artifacts": "/artifacts"}
+    artifacts = str(tmp_path / "artifacts")
+    plan["config"]["runtime"] = {"keep_state": True, "artifacts": artifacts}
     plan["capabilities"]["session_resume"] = True
     plan["adapter_descriptor"]["descriptor"]["adapter_id"] = "nvidia.fabric.hermes"
     handle = {
@@ -197,7 +198,7 @@ async def test_hermes_request_replay_across_replacement_and_relay_streaming(
     assert replay.to_mapping() == original.to_mapping()
     mock_native.invoke_runtime.assert_called_once()
     mock_native.invocation_result.assert_called_once_with(
-        "/artifacts", "demo", "runtime-1", "stable-request"
+        artifacts, "demo", "runtime-1", "stable-request"
     )
 
 

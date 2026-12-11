@@ -633,12 +633,41 @@ def test_failed_replacement_adopts_its_cleanup_owner_and_resumed_plan(plugin_lif
     failure = RuntimeError("cleanup unconfirmed")
     failure._fabric_cleanup_runtime_handle = cleanup
     native.start_runtime.side_effect = failure
-    adopt = MagicMock()
+    adopt, cleanup_callback = MagicMock(), MagicMock()
     with pytest.raises(RuntimeError):
+        invoke_with_resume(
+            native,
+            plan,
+            runtime,
+            request,
+            on_replacement=adopt,
+            on_cleanup=cleanup_callback,
+        )
+    adopt.assert_not_called()
+    cleanup_callback.assert_called_once()
+    assert cleanup_callback.call_args.args[0]["session_ref"] == runtime["session_ref"]
+    assert cleanup_callback.call_args.args[1] == cleanup
+
+
+def test_unconfirmed_replacement_is_reserved_for_cleanup(plugin_lifecycle):
+    from nemo_fabric import FabricRuntimeError
+    from nemo_fabric._plugin_resume import invoke_with_resume
+
+    native, plan, runtime, request, _ = plugin_lifecycle
+    replacement = json.loads(native.start_runtime.return_value)
+    replacement["session_ref"]["session_id"] = "wrong-session"
+    native.start_runtime.return_value = json.dumps(replacement)
+    adopt = MagicMock()
+    with pytest.raises(FabricRuntimeError) as caught:
         invoke_with_resume(native, plan, runtime, request, on_replacement=adopt)
-    adopt.assert_called_once()
-    assert adopt.call_args.args[0]["session_ref"] == runtime["session_ref"]
-    assert adopt.call_args.args[1] == cleanup
+    assert caught.value.code == "session_resume_unconfirmed"
+    adopt.assert_not_called()
+    assert caught.value._fabric_cleanup_runtime_handle == replacement
+    assert (
+        caught.value._fabric_cleanup_runtime_plan["session_ref"]
+        == runtime["session_ref"]
+    )
+    native.invoke_runtime.assert_called_once()
 
 
 def test_completed_request_is_not_replayed_after_a_later_replacement(plugin_lifecycle):
@@ -872,6 +901,8 @@ def test_restart_loop_error_survives_lookup_after_a_later_replacement(plugin_lif
         logical_requests=history,
         attempted=attempted,
     )
+
+    assert expected["error"]["code"] == "hermes_plugin_restart_loop"
 
     def lookup(_root, _agent, runtime_id, request_id):
         assert runtime_id == repeated["runtime_id"]
@@ -1293,4 +1324,6 @@ def test_cancellation_during_deadline_calculation_prevents_dispatch(
     )
 
     assert result == pause
+    assert cancelled
+    native.start_runtime_in.assert_called_once()
     native.invoke_runtime.assert_called_once()
