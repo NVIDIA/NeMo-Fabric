@@ -26,6 +26,7 @@ PYTHONPATH="sdk/python/nemo-fabric-runtime/src" lazydocs \
   "nemo_fabric.capabilities" \
   "nemo_fabric.check" \
   "nemo_fabric.cancel" \
+  "nemo_fabric.steer" \
   "nemo_fabric.runtime" \
   "nemo_fabric.service" \
   "nemo_fabric.streaming" \
@@ -100,6 +101,11 @@ add_frontmatter \
   "Cancel an Active Turn" \
   "Cancel an unfinished Hermes invocation while preserving the runtime and session." \
   "/reference/api/python-library-reference/cancel"
+add_frontmatter \
+  "$out/nemo_fabric.steer.md" \
+  "Steer an Active Turn" \
+  "Correct an active Hermes invocation using Hermes’s native ordering." \
+  "/reference/api/python-library-reference/steer"
 add_frontmatter \
   "$out/nemo_fabric.runtime.md" \
   "Runtime" \

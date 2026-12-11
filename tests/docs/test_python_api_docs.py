@@ -39,6 +39,7 @@ QUICKSTART_PAGE = ROOT / "docs" / "getting-started" / "quickstart.mdx"
 NAVIGATION = ROOT / "docs" / "index.yml"
 MODULE_SLUGS = {
     "nemo_fabric.cancel": "/reference/api/python-library-reference/cancel",
+    "nemo_fabric.steer": "/reference/api/python-library-reference/steer",
     "nemo_fabric.client": "/reference/api/python-library-reference/client",
     "nemo_fabric.capabilities": "/reference/api/python-library-reference/capabilities",
     "nemo_fabric.check": "/reference/api/python-library-reference/check",

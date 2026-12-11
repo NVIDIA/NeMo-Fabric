@@ -230,6 +230,24 @@ The snapshot covers the local adapter host process and its live descendants. It 
 ---
 
 
+### <kbd>method</kbd> `steer`
+
+```python
+async def steer(
+    *,
+    request_id: str,
+    message: str,
+    timeout_seconds: float = 3.0,
+) -> SteerReport
+```
+
+Control one invocation while preserving the runtime and session.
+
+The request ID identifies the original invoke. One deadline covers routing and acknowledgement. A lost reply leaves the control outcome uncertain. An accepted correction may be discarded if the turn ends before consuming it.
+
+---
+
+
 ### <kbd>method</kbd> `stop`
 
 ```python
