@@ -110,10 +110,10 @@ _BRIDGE_EVIDENCE_KEYS = (
 class FabricTrajectoryError(RuntimeError):
     """A required ATIF trajectory is missing or unusable after a completed run.
 
-    In a single-step trial, Harbor records the error and skips the verifier, so
-    the attempt is unscored. Harbor's multi-step trials still run each step's
-    verifier after an agent error; there the error and verdict are recorded but
-    do not prevent scoring. The completed invocation's usage accounting is kept.
+    The bridge raises it under Harbor's ``RuntimeRequestError`` policy, so in
+    single-step and multi-step trials Harbor records the error, skips the
+    verifier, and excludes the attempt's reward. The completed invocation's
+    usage accounting and trajectory evidence are kept.
     """
 
     def __init__(self, code: str, message: str) -> None:
@@ -887,7 +887,7 @@ else:
             evidence["required"] = True
             self._trajectory_evidence = evidence
             if evidence["code"] is not None:
-                raise FabricTrajectoryError(
+                raise _UngradedTrajectoryError(
                     evidence["code"],
                     "NeMo Fabric run produced no usable ATIF trajectory: "
                     f"{evidence.get('reason') or evidence['status']}",
@@ -1436,6 +1436,20 @@ class RuntimeRequestError(RuntimeError):
 
     Harbor 0.28 selects its error policy by exception class name.
     """
+
+
+# Harbor 0.28 selects the error policy by the raised class's name and grades
+# unknown names. This subclass keeps the public FabricTrajectoryError type but
+# is named for RuntimeRequestError's policy, so the trial is not graded.
+_UngradedTrajectoryError = type(
+    "RuntimeRequestError",
+    (FabricTrajectoryError, RuntimeRequestError),
+    {
+        "__module__": __name__,
+        "__qualname__": "_UngradedTrajectoryError",
+        "__doc__": "A required-trajectory failure that Harbor does not grade.",
+    },
+)
 
 
 def ensure_success(message: str, result: Any) -> None:

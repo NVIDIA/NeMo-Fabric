@@ -94,12 +94,16 @@ FAILURES = {
         "message": "boom",
     },
     "AgentTimeoutError": {"stage": "invoke", "code": "timeout", "message": "deadline"},
+    # A completed run whose required trajectory never reached the host.
+    "trajectory_missing": None,
 }
 
 
-def make_agent(tmp_path: Path) -> FabricAgent:
+def make_agent(tmp_path: Path, *, required_trajectory: bool) -> FabricAgent:
     return FabricAgent(
-        logs_dir=tmp_path / "agent", fabric_adapter_id="nvidia.fabric.codex"
+        logs_dir=tmp_path / "agent",
+        fabric_adapter_id="nvidia.fabric.codex",
+        fabric_trajectory={"required": required_trajectory},
     )
 
 
@@ -123,7 +127,9 @@ def make_trial(tmp_path: Path, kind: str, failure: str, name: str):
     environment, artifact and verifier execution are stubbed. A call to the
     shared verifier is the verifier dispatch.
     """
-    agent = make_agent(tmp_path)
+    agent = make_agent(
+        tmp_path, required_trajectory=failure == "trajectory_missing"
+    )
     environment = FakeEnvironment(run_document(FAILURES[failure]))
     trial_class = SingleStepTrial if kind == "single" else MultiStepTrial
     config = TrialConfig(task={"path": tmp_path}, trial_name=name)
@@ -186,16 +192,18 @@ def recorded(result: TrialResult):
 
 @pytest.mark.parametrize("kind", ["single", "multi"])
 @pytest.mark.parametrize(
-    ("failure", "graded", "retried"),
+    ("failure", "exception_type", "graded", "retried"),
     [
         # Execution failures skip the verifier; the job's retries still apply.
-        ("RuntimeRequestError", False, True),
+        ("RuntimeRequestError", "RuntimeRequestError", False, True),
         # Invocation deadlines are verified and not retried.
-        ("AgentTimeoutError", True, False),
+        ("AgentTimeoutError", "AgentTimeoutError", True, False),
+        # An unusable required trajectory takes the execution-failure policy.
+        ("trajectory_missing", "RuntimeRequestError", False, True),
     ],
 )
 async def test_verifier_dispatch_and_retry_follow_error_policy(
-    tmp_path, monkeypatch, kind, failure, graded, retried
+    tmp_path, monkeypatch, kind, failure, exception_type, graded, retried
 ):
     trials = [
         make_trial(tmp_path, kind, failure, f"attempt-{index}") for index in range(2)
@@ -208,7 +216,7 @@ async def test_verifier_dispatch_and_retry_follow_error_policy(
 
     first = trials[0]
     exception = recorded(first.result)
-    assert exception.exception_type == failure
+    assert exception.exception_type == exception_type
     assert exception.policy.should_grade is graded
     assert exception.policy.has_valid_reward is graded
     assert exception.policy.should_retry is retried
@@ -221,7 +229,18 @@ async def test_verifier_dispatch_and_retry_follow_error_policy(
         if kind == "single"
         else first.result.step_results[0].agent_result
     )
-    assert context.metadata["fabric"]["status"] == "failed"
+    fabric = context.metadata["fabric"]
+    if failure == "trajectory_missing":
+        # The run completed: its status, accounting and evidence are kept.
+        assert "trajectory_missing" in exception.exception_message
+        assert fabric["status"] == "succeeded"
+        assert fabric["trajectory_evidence"]["code"] == "trajectory_missing"
+        assert context.n_input_tokens == 20
+    else:
+        assert fabric["status"] == "failed"
+    # Job aggregation counts a reward only when every recorded error allows it.
+    first.result.verifier_result = VerifierResult(rewards={"reward": 1.0})
+    assert first.result.reward_valid is graded
     if kind == "multi":
         step = StepConfig(name="step-1")
         stops = MultiStepTrial._should_stop_after_step(
