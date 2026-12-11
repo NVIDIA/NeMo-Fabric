@@ -18,7 +18,8 @@ const MAX_BYTES = 64 * 1024;
 const MAX_TARGETS = 32;
 const COLLECTION_MS = 250;
 
-function wellFormed(value: string): boolean {
+/** True when a string has no lone UTF-16 surrogates, which strict JSON readers reject. */
+export function wellFormed(value: string): boolean {
   for (const character of value) {
     const code = character.codePointAt(0)!;
     if (code >= 0xd800 && code <= 0xdfff) return false;

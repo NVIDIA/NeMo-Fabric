@@ -61,8 +61,8 @@ impl PendingReservation {
 impl Drop for PendingReservation {
     fn drop(&mut self) {
         if !self.dispatched {
-            // This guard owns the file created with create_new. Other requests
-            // cannot acquire this request ID until the file has been removed.
+            // Remove only this undispatched reservation. Other attempts must
+            // observe the existing record until its owner removes the record.
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -356,6 +356,74 @@ fn completed_result(runtime: &Path, record: &Reservation) -> Result<Option<RunRe
     Ok(result)
 }
 
+// Runtime startup verifies the same atomic publication needed by reservations.
+pub(super) fn check_storage(root: &Path, runtime_id: &str) -> Result<()> {
+    let probe = || {
+        let runtime = runtime_directory(root, runtime_id, true)?;
+        let requests = directory(&runtime, "requests", true, runtime_id)?;
+        check_publication(&requests, runtime_id, |source, destination| {
+            fs::rename(source, destination)
+        })
+    };
+    probe().map_err(|_| {
+        lifecycle_error(
+            AdapterLifecycleOperation::Start,
+            runtime_id,
+            "invocation_storage_unavailable",
+            "Invocation storage must allow private files to be written and renamed.",
+            "",
+        )
+    })
+}
+
+fn check_publication(
+    directory: &Path,
+    runtime_id: &str,
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    let source = directory.join(super::new_id("storage-probe"));
+    let destination = source.with_extension("link");
+    let mut file = options()
+        .write(true)
+        .create_new(true)
+        .open(&source)
+        .map_err(|_| failure(runtime_id, "result_storage_failed"))?;
+    let request = RunRequest::text("storage probe");
+    let record = Reservation {
+        agent_name: "storage-probe".into(),
+        runtime_id: runtime_id.into(),
+        request_id: request.request_id.clone(),
+        invocation_id: super::new_id("invocation"),
+        fingerprint: format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(&request).map_err(crate::FabricError::SerializeJson)?
+            )
+        ),
+        streaming: Some(false),
+        max_result_bytes: None,
+    };
+    let bytes = serde_json::to_vec(&record).map_err(crate::FabricError::SerializeJson)?;
+    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| link(&source, &destination));
+    // Remove only our own probe files. A failed link cannot own the destination.
+    if result.is_ok() {
+        let _ = fs::remove_file(&destination);
+    }
+    let _ = fs::remove_file(&source);
+    result.map_err(|_| {
+        lifecycle_error(
+            AdapterLifecycleOperation::Start,
+            runtime_id,
+            "result_storage_failed",
+            "Invocation storage must allow private files to be written and renamed.",
+            "",
+        )
+    })
+}
+
+// The caller holds the owning runtime host's invocation lock.
 pub(super) fn reserve(
     root: &Path,
     runtime: &RuntimeHandle,
@@ -383,38 +451,92 @@ pub(super) fn reserve(
     if bytes.len() as u64 > MAX_RESULT_BYTES {
         return Err(failure(&runtime.runtime_id, "result_storage_failed"));
     }
-    match options().write(true).create_new(true).open(&path) {
-        Ok(mut file) => {
-            let pending = PendingReservation {
-                path,
-                dispatched: false,
-            };
-            file.write_all(&bytes)
-                .and_then(|_| file.sync_all())
-                .map_err(|_| failure(&runtime.runtime_id, "result_storage_failed"))?;
-            Ok(RequestReservation::Pending(pending))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let previous: Reservation = read(&path, &runtime.runtime_id)?
-                .ok_or_else(|| failure(&runtime.runtime_id, "result_storage_failed"))?;
-            if previous.agent_name != record.agent_name
-                || previous.runtime_id != record.runtime_id
-                || previous.request_id != record.request_id
-                || previous.fingerprint != record.fingerprint
-                || previous.streaming != record.streaming
-                || previous.max_result_bytes != record.max_result_bytes
-            {
-                return Err(failure(&runtime.runtime_id, "request_conflict"));
-            }
-            let result = completed(&runtime_dir, &previous)?
-                .ok_or_else(|| failure(&runtime.runtime_id, "invocation_pending"))?;
-            if streaming {
-                return Err(failure(&runtime.runtime_id, "stream_replay_unsupported"));
-            }
-            Ok(RequestReservation::Cached(Box::new(result)))
-        }
-        Err(_) => Err(failure(&runtime.runtime_id, "result_storage_failed")),
+    if let Some(previous) = read::<Reservation>(&path, &runtime.runtime_id)? {
+        return cached_reservation(
+            &runtime_dir,
+            &previous,
+            runtime,
+            request,
+            streaming,
+            max_result_bytes,
+        )
+        .map(|result| RequestReservation::Cached(Box::new(result)));
     }
+    let temporary = path.with_extension(format!("{}.tmp", super::new_id("reservation")));
+    let mut file = options()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|_| failure(&runtime.runtime_id, "result_storage_failed"))?;
+    // The host lock excludes other writers; rename exposes complete JSON to readers.
+    let written = file.write_all(&bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let published = written.and_then(|_| fs::rename(&temporary, &path));
+    if published.is_err() {
+        let _ = fs::remove_file(&temporary);
+        return Err(failure(&runtime.runtime_id, "result_storage_failed"));
+    }
+    Ok(RequestReservation::Pending(PendingReservation {
+        path,
+        dispatched: false,
+    }))
+}
+
+pub(super) fn existing_request(
+    root: &Path,
+    runtime: &RuntimeHandle,
+    request: &RunRequest,
+    streaming: bool,
+    max_result_bytes: Option<u32>,
+) -> Result<Option<RunResult>> {
+    let Some((runtime_dir, previous)) = read_reservation(
+        root,
+        &runtime.agent_name,
+        &runtime.runtime_id,
+        &request.request_id,
+    )?
+    else {
+        return Ok(None);
+    };
+    cached_reservation(
+        &runtime_dir,
+        &previous,
+        runtime,
+        request,
+        streaming,
+        max_result_bytes,
+    )
+    .map(Some)
+}
+
+fn cached_reservation(
+    runtime_dir: &Path,
+    previous: &Reservation,
+    runtime: &RuntimeHandle,
+    request: &RunRequest,
+    streaming: bool,
+    max_result_bytes: Option<u32>,
+) -> Result<RunResult> {
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(request).map_err(crate::FabricError::SerializeJson)?)
+    );
+    if previous.agent_name != runtime.agent_name
+        || previous.runtime_id != runtime.runtime_id
+        || previous.request_id != request.request_id
+        || previous.fingerprint != fingerprint
+        || previous.streaming != Some(streaming)
+        || previous.max_result_bytes
+            != max_result_bytes.filter(|limit| u64::from(*limit) > MAX_RESULT_BYTES)
+    {
+        return Err(failure(&runtime.runtime_id, "request_conflict"));
+    }
+    let result = completed(runtime_dir, previous)?
+        .ok_or_else(|| failure(&runtime.runtime_id, "invocation_pending"))?;
+    if streaming {
+        return Err(failure(&runtime.runtime_id, "stream_replay_unsupported"));
+    }
+    Ok(result)
 }
 
 pub(super) fn save(root: &Path, result: &RunResult, max_result_bytes: Option<u32>) -> Result<()> {
@@ -492,6 +614,22 @@ fn lookup(
     request_id: &str,
     finalized: bool,
 ) -> Result<Option<RunResult>> {
+    let Some((runtime, record)) = read_reservation(root, agent, runtime_id, request_id)? else {
+        return Ok(None);
+    };
+    if finalized {
+        completed(&runtime, &record)
+    } else {
+        completed_result(&runtime, &record)
+    }
+}
+
+fn read_reservation(
+    root: &Path,
+    agent: &str,
+    runtime_id: &str,
+    request_id: &str,
+) -> Result<Option<(PathBuf, Reservation)>> {
     if [request_id, agent]
         .iter()
         .any(|value| value.trim().is_empty() || value.contains('\0'))
@@ -529,9 +667,60 @@ fn lookup(
     {
         return Err(failure(runtime_id, "invalid_result_target"));
     }
-    if finalized {
-        completed(&runtime, &record)
-    } else {
-        completed_result(&runtime, &record)
+    Ok(Some((runtime, record)))
+}
+
+pub(super) struct InvocationTarget {
+    pub(super) handle: InvocationHandle,
+    pub(super) result: Option<RunResult>,
+}
+
+pub(super) fn invocation_target(
+    root: &Path,
+    agent: &str,
+    runtime_id: &str,
+    request_id: &str,
+) -> Result<Option<InvocationTarget>> {
+    let Some((runtime, record)) = read_reservation(root, agent, runtime_id, request_id)? else {
+        return Ok(None);
+    };
+
+    let result = completed_result(&runtime, &record)?;
+    Ok(Some(InvocationTarget {
+        result,
+        handle: InvocationHandle {
+            invocation_id: record.invocation_id,
+            runtime_id: record.runtime_id,
+            request_id: record.request_id,
+        },
+    }))
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    #[test]
+    fn storage_probe_checks_publication_and_cleans_up() {
+        let root = std::env::temp_dir().join(super::super::new_id("storage-test"));
+        fs::create_dir(&root).unwrap();
+        check_publication(&root, "r", |source, destination| {
+            let record: Reservation = serde_json::from_slice(&fs::read(source)?).unwrap();
+            assert_eq!(record.runtime_id, "r");
+            assert_eq!(record.fingerprint.len(), 64);
+            assert!(record.streaming.is_some());
+            fs::rename(source, destination)
+        })
+        .unwrap();
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        let error = check_publication(&root, "r", |_, _| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "test filesystem",
+            ))
+        });
+        assert!(error.is_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        fs::remove_dir(root).unwrap();
     }
 }

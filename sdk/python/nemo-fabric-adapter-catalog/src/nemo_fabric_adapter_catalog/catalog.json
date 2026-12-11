@@ -830,6 +830,7 @@
         "adapter_id": "nvidia.fabric.hermes",
         "adapter_kind": "python",
         "capabilities": {
+          "cancellation": true,
           "metadata": {
             "health_checks": [
               "live",
@@ -837,7 +838,8 @@
               "ready"
             ]
           },
-          "session_resume": true
+          "session_resume": true,
+          "steering": true
         },
         "config": {
           "accepts": [
@@ -865,6 +867,9 @@
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
+              "effects": {
+                "const": "unknown"
+              },
               "provider": {
                 "type": "string"
               }
@@ -1365,7 +1370,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "07d58aef782cf5dffb8323b159783cb13f3b11c9f74e1a7009b33c5b36041c61",
+      "sha256": "d3806f22935b1931512eb043fa3f22054732d540ebcf6d388db8d4c963a4268e",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {
@@ -3011,6 +3016,11 @@
               "exclusiveMinimum": 0,
               "type": "number"
             },
+            "relay_plugin_path": {
+              "description": "Folder of an installed nemo-relay-openclaw 0.11.x package, loaded into a NeMo Fabric-owned Gateway when Relay telemetry is enabled. Relative paths are resolved from the NeMo Fabric base directory. Attached Gateways reject it.",
+              "minLength": 1,
+              "type": "string"
+            },
             "shutdown_timeout_seconds": {
               "default": 15,
               "description": "Maximum graceful Gateway shutdown time before forced termination. NeMo Fabric allows 30 seconds for the complete adapter stop. Leave time for cleanup within that limit.",
@@ -3116,6 +3126,17 @@
               "last_wins"
             ]
           }
+        },
+        "telemetry": {
+          "providers": {
+            "relay": {
+              "outputs": [
+                "atif",
+                "otel",
+                "openinference"
+              ]
+            }
+          }
         }
       },
       "ecosystem": "python",
@@ -3123,7 +3144,7 @@
         "name": "nemo-fabric-adapters-openclaw",
         "version": "0.8.0"
       },
-      "sha256": "8074cecac98d7564f9857b8436da8c60006c8fcde2e98e8e1cd78c3b6082e9b6",
+      "sha256": "152bd3ba6e84eace04a4eb932f2245c6056da630e0e01e9e94786b7b742ecfdf",
       "source": "adapters/python/openclaw/openclaw.fabric-adapter.json"
     },
     "nvidia.fabric.opencode": {
@@ -3489,6 +3510,7 @@
             ]
           },
           "service": false,
+          "session_resume": true,
           "streaming": false,
           "updates": false
         },
@@ -3901,7 +3923,7 @@
         "name": "nemo-fabric-adapters-pi",
         "version": "0.8.0"
       },
-      "sha256": "d84ff57daf516991d3cc12439e84a8622f948d1f5fac85f35ba5fae704a85c9f",
+      "sha256": "354edd2347279f93c4179ecb37dd40010762f06b24d71eebc388c4b2fdc53e47",
       "source": "adapters/typescript/pi/pi.fabric-adapter.json"
     },
     "nvidia.fabric.qwen": {

@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Delete Merged Upstream Topic Branch
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/delete-merged-branch.yml"
+      - "scripts/ci/delete_merged_branch.mjs"
+      - "tests/scripts/delete_merged_branch.test.mjs"
+  # Use trusted default-branch code, never the PR head, with a write token.
+  # Public repositories need an Actions event policy allowing this workflow's trigger.
+  pull_request_target:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  test:
+    name: Test branch deletion policy
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+      - run: node --test tests/scripts/delete_merged_branch.test.mjs
+
+  delete:
+    name: Delete merged upstream topic branch
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.repository == 'NVIDIA/NeMo-Fabric' &&
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref != 'main' &&
+      github.event.pull_request.head.ref != github.event.repository.default_branch &&
+      github.event.pull_request.head.ref != 'release' &&
+      !startsWith(github.event.pull_request.head.ref, 'release/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # Delete only an eligible ref in this repository.
+      pull-requests: read # Preserve branches still used by another open PR.
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Test deletion guards
+        run: node --test tests/scripts/delete_merged_branch.test.mjs
+      - name: Delete eligible branch without discarding later commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/delete_merged_branch.mjs

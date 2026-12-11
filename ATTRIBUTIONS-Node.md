@@ -26539,7 +26539,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## cross-spawn - 7.1.0
+## cross-spawn - 7.1.1
 
 **Repository URL**: https://github.com/moxystudio/node-cross-spawn
 **License Type(s)**: MIT

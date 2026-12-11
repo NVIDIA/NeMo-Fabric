@@ -316,8 +316,8 @@ test("rejects a lockfile from the other TypeScript scope", () => {
   assert.throws(() => checkAudit(adapters.audit, contract.lock, "adapters"));
 });
 
-const tarNow = Date.parse("2026-12-02T12:00:00Z");
-const tarDeadline = Date.parse("2026-12-10T00:00:00Z");
+const tarNow = Date.parse("2026-12-10T12:00:00Z");
+const tarDeadline = Date.parse("2027-01-10T00:00:00Z");
 const tarAdvisory = {
   name: "tar",
   severity: "high",
@@ -370,7 +370,13 @@ test("tar: allows the enumerated advisories and exact development parent paths b
   assert.equal(checkAudit(audit, lock, "adapters", tarDeadline - 1).high, 4);
 });
 
-for (const id of ["GHSA-xm6h-2993-3ch9", "GHSA-9hmx-4f52-v64x"]) {
+for (const id of [
+  "GHSA-xm6h-2993-3ch9",
+  "GHSA-9hmx-4f52-v64x",
+  "GHSA-9239-v992-p74f",
+  "GHSA-5qxq-cgm8-6j7r",
+  "GHSA-343g-5v7x-x325",
+]) {
   test(`tar: allows reviewed ${id} only with the approved range and severity`, () => {
     const { audit, lock } = tarFixture();
     const cause = {
@@ -386,6 +392,8 @@ for (const id of ["GHSA-xm6h-2993-3ch9", "GHSA-9hmx-4f52-v64x"]) {
     cause.range = "*";
     assert.throws(() => checkAudit(audit, lock, "adapters", tarNow));
     cause.range = "<8.0.0";
+    cause.severity = "moderate";
+    assert.throws(() => checkAudit(audit, lock, "adapters", tarNow));
     cause.severity = "critical";
     assert.throws(() => checkAudit(audit, lock, "adapters", tarNow));
   });

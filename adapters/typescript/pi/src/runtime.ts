@@ -3,10 +3,20 @@
 
 // Pi lifecycle state machine. It maps NeMo Fabric start, invoke, and stop calls
 // to a PiSessionHandle and normalized results while keeping SDK construction
-// behind a factory for focused lifecycle testing.
+// behind a factory for focused lifecycle testing. With a durable native session
+// it reports the confirmed identity at start, records each turn, and blocks new
+// work after an uncertain turn until the caller acknowledges recovery.
 
 import type { AdapterCheckResult, CheckLevel, AgentRunRequest, AgentRunResult, AgentUsage, JsonObject, RuntimeContext } from "nemo-fabric-adapter-contract";
-import { LifecycleError, unobservedHealth, type AdapterRuntime, type AdapterStartInput } from "nemo-fabric-adapters-common";
+import {
+  LifecycleError,
+  unobservedHealth,
+  type AdapterRecoveryWarning,
+  type AdapterRuntime,
+  type AdapterStartInput,
+  type AdapterStartOutput,
+  type AdapterStopOptions,
+} from "nemo-fabric-adapters-common";
 
 import type { PiNativeConfiguration } from "./native-configuration.js";
 import { collectRelayArtifacts, type RelayArtifact } from "./relay-config.js";
@@ -26,13 +36,29 @@ export interface PiPromptOutcome {
   shutdownRequested?: boolean;
 }
 
+/** Durable native-session controls, present only with a retained Fabric state folder. */
+export interface PiDurableSession {
+  readonly sessionId: string;
+  readonly recoveryWarnings: AdapterRecoveryWarning[];
+  /** Throw `session_identity_changed` unless Pi still writes the selected session. */
+  confirmIdentity(): void;
+  /** Record a turn before native work; false while an uncertain turn awaits acknowledgment. */
+  beginTurn(identity: { requestId?: string; invocationId?: string }, acknowledgeRecovery: boolean): Promise<boolean>;
+  /** Keep the recovery gate closed after Pi failed without confirmed completion. */
+  markUncertain(): void;
+  /** Persist confirmed completion; false leaves the recovery gate closed. */
+  finishTurn(): Promise<boolean>;
+}
+
 export interface PiSessionHandle {
   readonly relay?: PiRelayRuntime;
   readonly turnCount?: number;
   /** What the session resolved from FabricConfig, for native interfaces that share it. */
   readonly configuration?: PiNativeConfiguration;
+  readonly durable?: PiDurableSession;
   prompt(text: string): Promise<PiPromptOutcome>;
-  stop(): Promise<void>;
+  /** With `startFailed`, also undo durable changes the failed start made. */
+  stop(options?: AdapterStopOptions): Promise<void>;
   check(level: CheckLevel): Promise<AdapterCheckResult>;
 }
 
@@ -88,21 +114,43 @@ export class PiAdapterRuntime implements AdapterRuntime {
     this.factory = factory;
   }
 
-  async start(input: AdapterStartInput): Promise<void> {
+  async start(input: AdapterStartInput): Promise<AdapterStartOutput | void> {
     if (this.session !== undefined) {
       throw new LifecycleError("pi_already_started", "Pi adapter runtime is already started");
     }
     // Refuses malformed settings and a runtime with no execution path before anything starts.
     const { sdk } = executionPaths(input.config);
+    if (!sdk && input.runtimeContext.session_ref != null) {
+      // Cold resume selects an SDK conversation; terminal UIs choose conversations themselves.
+      throw new LifecycleError(
+        "session_resume_unsupported",
+        "A Pi runtime without the embedded SDK session cannot resume a selected conversation",
+      );
+    }
     this.session = await this.factory.create(input);
     this.sdk = sdk;
     this.generation += 1;
     this.stopping = false;
     this.turnCount = 0;
     this.unusable = false;
+    const durable = this.session.durable;
+    if (durable === undefined) {
+      return undefined;
+    }
+    return {
+      session_id: durable.sessionId,
+      recovery_warnings: durable.recoveryWarnings.map((warning) => ({ ...warning })),
+    };
   }
 
-  async invoke(request: AgentRunRequest, _context: RuntimeContext): Promise<AgentRunResult> {
+  async invoke(request: AgentRunRequest, context: RuntimeContext): Promise<AgentRunResult> {
+    const result = await this.invokeSession(request, context);
+    const durable = this.session?.durable;
+    // Fabric rejects a result that does not confirm the bound native session.
+    return durable === undefined ? result : { ...result, session_id: durable.sessionId };
+  }
+
+  private async invokeSession(request: AgentRunRequest, context: RuntimeContext): Promise<AgentRunResult> {
     if (this.session === undefined) {
       throw new LifecycleError("pi_not_started", "Pi adapter runtime is not started");
     }
@@ -117,6 +165,15 @@ export class PiAdapterRuntime implements AdapterRuntime {
         false,
         0,
       );
+    }
+    const durable = this.session.durable;
+    if (durable !== undefined) {
+      try {
+        durable.confirmIdentity();
+      } catch (error) {
+        this.unusable = true;
+        throw error;
+      }
     }
     if (typeof request.input !== "string") {
       const observedTurnCount = this.session.turnCount;
@@ -135,7 +192,32 @@ export class PiAdapterRuntime implements AdapterRuntime {
     }
 
     const relay = this.session.relay;
-    const outcome = await this.session.prompt(request.input);
+    if (
+      durable !== undefined &&
+      !(await durable.beginTurn(
+        { requestId: context.request_id, invocationId: context.invocation_id },
+        request.acknowledge_recovery === true,
+      ))
+    ) {
+      // Denied before any model call; the runtime stays usable for an
+      // acknowledged request. Acknowledgment never replays the earlier request.
+      return withRelayOutput(
+        failed(
+          "session_recovery_required",
+          "Earlier turn completion is uncertain. Inspect native and external state, then set acknowledge_recovery to continue.",
+        ),
+        relay,
+        false,
+        this.turnCount,
+      );
+    }
+    let outcome: PiPromptOutcome;
+    try {
+      outcome = await this.session.prompt(request.input);
+    } catch (error) {
+      durable?.markUncertain();
+      throw error;
+    }
     const annotate = (result: AgentRunResult) => withRelayOutput(
       { ...result, ...(outcome.usage === undefined ? {} : { usage: outcome.usage }) },
       relay, outcome.turnStarted, outcome.turnCount,
@@ -145,9 +227,30 @@ export class PiAdapterRuntime implements AdapterRuntime {
       outcome.turnCount < this.turnCount ||
       (outcome.turnStarted ? outcome.turnCount === this.turnCount : outcome.turnCount !== this.turnCount)
     ) {
+      durable?.markUncertain();
       throw new LifecycleError("pi_invalid_turn_count", "Pi returned an invalid cumulative turn count");
     }
     this.turnCount = outcome.turnCount;
+    if (durable !== undefined) {
+      try {
+        durable.confirmIdentity();
+      } catch (error) {
+        this.unusable = true;
+        throw error;
+      }
+      if (!(await durable.finishTurn())) {
+        if (outcome.accepted && outcome.shutdownRequested) {
+          this.unusable = true;
+        }
+        return annotate({
+          ...failed(
+            "session_recovery_required",
+            "Native turn completion could not be confirmed. Inspect native and external state before explicitly continuing.",
+          ),
+          ...(outcome.text === undefined || outcome.text.length === 0 ? {} : { output: { response: outcome.text } }),
+        });
+      }
+    }
     if (!outcome.accepted) {
       return annotate(
         failed("pi_prompt_rejected", "Pi rejected the prompt before starting an agent run"),
@@ -201,14 +304,14 @@ export class PiAdapterRuntime implements AdapterRuntime {
       ? result : unobservedHealth("observation_changed");
   }
 
-  async stop(): Promise<void> {
+  async stop(options?: AdapterStopOptions): Promise<void> {
     const session = this.session;
     if (session !== undefined) {
       this.stopping = true;
       this.generation += 1;
       let failure: unknown;
       try {
-        await session.stop();
+        await session.stop(options);
       } catch (error) {
         failure = error;
       }

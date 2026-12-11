@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Dependency Approval
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/dependency-approval.yml"
+      - "scripts/ci/dependency_approval.mjs"
+      - "tests/scripts/dependency_approval.test.mjs"
+  pull_request_target:
+    types:
+      [opened, reopened, synchronize, review_requested, review_request_removed]
+  issue_comment:
+    types: [created, edited, deleted]
+
+jobs:
+  test:
+    name: Test dependency approval policy
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+      - run: node --test tests/scripts/dependency_approval.test.mjs
+
+  approval:
+    name: Check dependency approval
+    concurrency:
+      # Keep test runs out of the approval reconciliation queue.
+      group: dependency-approval-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: false
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.repository == 'NVIDIA/NeMo-Fabric' &&
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write # Publish the dependency sign-off decision on the PR head.
+    steps:
+      # Never execute PR code with the write token or organization credential.
+      - name: Checkout trusted default branch
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Test approval policy
+        run: node --test tests/scripts/dependency_approval.test.mjs
+      - name: Check dependency sign-off
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPENDENCY_APPROVAL_TOKEN: ${{ secrets.DEPENDENCY_APPROVAL_TOKEN }}
+        run: node scripts/ci/dependency_approval.mjs
