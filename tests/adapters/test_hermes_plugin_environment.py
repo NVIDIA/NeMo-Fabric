@@ -373,7 +373,10 @@ def test_late_plugin_enablement_is_allowed_with_retention(
     )
 
 
-def test_an_enabled_plugin_load_error_does_not_trigger_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("registered_enabled", [False, True])
+def test_an_enabled_plugin_load_error_does_not_trigger_restart(
+    tmp_path, monkeypatch, registered_enabled
+):
     pytest.importorskip("run_agent")
     from hermes_cli import plugins as native_plugins
     from hermes_cli import plugins_loader
@@ -384,7 +387,12 @@ def test_an_enabled_plugin_load_error_does_not_trigger_restart(tmp_path, monkeyp
     manifest = PluginManifest(name="broken")
     manager = MagicMock()
     manager.list_plugins.return_value = [
-        {"name": "broken", "key": "broken", "enabled": True, "error": "bad code"}
+        {
+            "name": "broken",
+            "key": "broken",
+            "enabled": registered_enabled,
+            "error": "bad code",
+        }
     ]
     monkeypatch.setattr(native_plugins, "get_plugin_manager", lambda: manager)
     monkeypatch.setattr(
@@ -397,6 +405,36 @@ def test_an_enabled_plugin_load_error_does_not_trigger_restart(tmp_path, monkeyp
         raising=False,
     )
     assert plugin_environment.inspect_state(tmp_path)["restart_required"] is False
+
+
+@pytest.mark.parametrize("prior_disabled", [False, True])
+def test_newly_enabled_plugin_restarts_from_a_native_selection_placeholder(
+    tmp_path, monkeypatch, prior_disabled
+):
+    pytest.importorskip("run_agent")
+    from hermes_cli import plugins as native_plugins, plugins_loader
+    from hermes_cli.plugins_discovery import gate_manifest
+    from hermes_cli.plugins_manifest import PluginManifest
+    from nemo_fabric_adapters.hermes import plugin_environment
+
+    (tmp_path / "config.yaml").write_text("plugins: {enabled: [new-plugin]}\n")
+    manifest = PluginManifest(name="new-plugin")
+    skipped = gate_manifest(
+        manifest, {"new-plugin"} if prior_disabled else set(), set()
+    )
+    assert skipped.action == "placeholder"
+    manager = MagicMock()
+    manager.list_plugins.return_value = [
+        {"key": "new-plugin", "enabled": False, "error": skipped.error}
+    ]
+    monkeypatch.setattr(native_plugins, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(
+        native_plugins, "collect_directory_manifests", lambda: [manifest]
+    )
+    monkeypatch.setattr(
+        plugins_loader, "missing_python_dependencies", lambda _item: [], raising=False
+    )
+    assert plugin_environment.inspect_state(tmp_path)["restart_required"]
 
 
 def test_exact_manifest_key_wins_over_a_duplicate_bare_name(tmp_path, monkeypatch):

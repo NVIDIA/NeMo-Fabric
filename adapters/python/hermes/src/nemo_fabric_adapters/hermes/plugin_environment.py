@@ -294,7 +294,7 @@ def inspect_state(
     installed_in_selected_environment = getattr(
         plugins_loader, "installed_in_selected_environment", None
     )
-    from hermes_cli.plugins_discovery import resolve_manifest_winners
+    from hermes_cli.plugins_discovery import gate_manifest, resolve_manifest_winners
 
     section = plugins.read_native_section(home)
     winners = resolve_manifest_winners(collect_directory_manifests())
@@ -341,8 +341,21 @@ def inspect_state(
             if missing:
                 restart |= installed_in_selected_environment(missing)
             elif not row.get("enabled"):
-                # An attempted load with an error needs repair. An enabled
-                # manifest with no loaded registration needs a restart.
+                failure = row.get("error")
+                if failure:
+                    # Hermes also records an error string for an inactive
+                    # selection. Restart for that placeholder after enablement,
+                    # while leaving an actual import or registration failure visible.
+                    inactive = {
+                        gate_manifest(manifest, set(), set()).error,
+                        gate_manifest(manifest, {key}, set()).error,
+                        gate_manifest(manifest, {key}, {key}).error,
+                    }
+                    if (
+                        failure not in inactive
+                        or gate_manifest(manifest, set(), {key}).action == "placeholder"
+                    ):
+                        continue
                 restart = True
     return {"plugins": observed, "restart_required": restart}
 
