@@ -132,7 +132,7 @@ The descriptor validates the following `harness.settings` fields:
 | --- | --- | --- | --- |
 | `sdk.enabled` | boolean | `true` | Initialize the embedded Hermes `AIAgent`. Disable only with an enabled native interface; invocation then fails with `hermes_sdk_disabled` while runtime management remains available. |
 | `reasoning_config` | object | `{"effort": "none"}` | Configures Hermes model reasoning. The closed object accepts an optional `enabled` boolean and an optional `effort` value of `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. |
-| `plugins` | object | None | Configure bundled plugins, external plugins, and native Hermes controls. |
+| `plugins` | object | None | To enable plugins at startup or during a task, set `runtime.keep_state: true`, put `runtime.artifacts` on durable storage, and enable the Hermes SDK. See [plugin setup and cold resume](../../../docs/integrations/harness/hermes/hermes.mdx#plugins). |
 | `plugins_enabled` | array of nonempty strings | `[]` | Native Hermes plugin identifiers to enable. |
 | `plugins.auto_inspect` | boolean | `true` | Check committed plugin changes before SDK calls and after completed tool batches. |
 | `save_trajectories` | boolean | `false` | Enables Hermes-native JSONL conversation trajectory saving. This is separate from normalized NeMo Fabric telemetry. |
@@ -159,13 +159,6 @@ harness = HarnessConfig(
     },
 )
 ```
-
-### Agent-Installed Plugins
-
-Set `runtime.keep_state: true`, put `runtime.artifacts` on durable storage,
-and enable the Hermes SDK. These requirements cover plugins configured at
-startup and plugins the agent enables during a task. See
-[plugin setup and cold resume](../../../docs/integrations/harness/hermes/hermes.mdx#plugins).
 
 ### Native Harness Controls
 
