@@ -32,8 +32,8 @@ jobs:
   approval:
     name: Check dependency approval
     concurrency:
-      # Different PRs may share a head commit and its published status.
-      group: dependency-approval
+      # Keep test runs out of the approval reconciliation queue.
+      group: dependency-approval-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: false
     if: >-
       github.event_name != 'pull_request' &&
