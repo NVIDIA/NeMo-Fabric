@@ -9,7 +9,8 @@ This is the smallest end-to-end example of running an NVIDIA NeMo Fabric-ready
 agent in OpenShell through the normal NeMo Fabric SDK. The consumer calls the SDK to
 attach or prepare an environment, check the runtime server, start and invoke a runtime, then stop and release it. The consumer starts the runtime after the server check passes.
 
-The task image contains the SDK runtime server, adapter, and descriptor. The
+The task image installs the echo adapter package into its Python environment
+and includes the SDK runtime server and descriptor. The
 shared [launcher](../openshell/README.md) builds the image, starts a local
 OpenShell gateway, and runs both ownership modes by default. No model endpoint
 or inference key is needed.

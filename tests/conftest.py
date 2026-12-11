@@ -66,11 +66,12 @@ def python_adapter_environment_fixture(tmp_path) -> Callable[[Path], Path]:
         ).strip()
     )
     parent_site = sysconfig.get_path("purelib")
-    paths = [f"import site; site.addsitedir({parent_site!r})"]
+    paths = []
 
     def register(source: Path) -> Path:
         paths.append(str(source.resolve()))
-        (site_packages / "fabric_test_sources.pth").write_text("\n".join(paths) + "\n")
+        entries = [*paths, f"import site; site.addsitedir({parent_site!r})"]
+        (site_packages / "fabric_test_sources.pth").write_text("\n".join(entries) + "\n")
         return python
 
     return register

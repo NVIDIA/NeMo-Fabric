@@ -37,16 +37,9 @@ pytestmark = pytest.mark.skipif(
 @pytest.mark.usefixtures("nemo_relay")
 async def test_nooa_relay_streams_correlated_atof_and_returns_once(
     tmp_path: Path,
+    python_adapter_environment,
 ):
-    current_pythonpath = os.environ.get("PYTHONPATH")
-    pythonpath = os.pathsep.join(
-        [
-            str(FIXTURE_SOURCE),
-            *([current_pythonpath] if current_pythonpath else []),
-        ]
-    )
-    os.environ["PYTHONPATH"] = pythonpath
-    os.environ["ADAPTER_PYTHON"] = sys.executable
+    os.environ["ADAPTER_PYTHON"] = str(python_adapter_environment(FIXTURE_SOURCE))
 
     config = FabricConfig(
         metadata=MetadataConfig(name="nooa-relay-e2e"),

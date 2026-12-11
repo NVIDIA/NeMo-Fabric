@@ -9,7 +9,7 @@ without requiring a live gateway or inference endpoint.
 
 import json
 from pathlib import Path
-import shutil
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -27,15 +27,26 @@ EXAMPLE_ADAPTER = ROOT / "examples/openshell_echo/adapter"
 def sdk_example_environment(tmp_path, monkeypatch, python_adapter_environment):
     task = tmp_path / "task"
     task.mkdir()
-    shutil.copyfile(EXAMPLE_ADAPTER / "echo_adapter.py", task / "echo_adapter.py")
     descriptor = json.loads(
         (EXAMPLE_ADAPTER / "echo.fabric-adapter.json").read_text(encoding="utf-8")
     )
-    descriptor["runner"] = {
-        "module": "echo_adapter",
-        "python": str(python_adapter_environment(task)),
-        "cwd": str(task),
-    }
+    python = python_adapter_environment(task)
+    subprocess.run(
+        [
+            "uv",
+            "pip",
+            "install",
+            "--offline",
+            "--python",
+            str(python),
+            "--no-deps",
+            str(EXAMPLE_ADAPTER),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    descriptor["runner"].update(python=str(python), cwd=str(task))
     (task / "echo.fabric-adapter.json").write_text(json.dumps(descriptor))
     workspace = task / "workspace"
     artifacts = task / "artifacts"

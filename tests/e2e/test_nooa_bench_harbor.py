@@ -31,6 +31,7 @@ ROOT = Path(__file__).parents[2]
 
 async def test_harbor_fabric_agent_runs_nooa_bench_adapter(
     tmp_path: Path,
+    python_adapter_environment,
 ):
     from harbor.environments.base import BaseEnvironment
     from harbor.models.agent.context import AgentContext
@@ -41,21 +42,19 @@ async def test_harbor_fabric_agent_runs_nooa_bench_adapter(
     workspace.mkdir()
     artifacts = tmp_path / "artifacts"
     fixture_source = ROOT / "tests" / "fixtures" / "nooa_bench" / "src"
-    python_path = str(fixture_source)
+    adapter_python = str(python_adapter_environment(fixture_source))
     agent = FabricAgent(
         logs_dir=tmp_path / "logs",
         fabric_adapter_id="nvidia.fabric.nooa.bench-agent",
         fabric_environment_env={
-            "ADAPTER_PYTHON": sys.executable,
-            "PYTHONPATH": python_path,
+            "ADAPTER_PYTHON": adapter_python,
         },
         fabric_python=sys.executable,
         fabric_system_instruction="Return verifiable evidence.",
         model_name="openai/fixture-model",
         extra_env={
-            "ADAPTER_PYTHON": sys.executable,
+            "ADAPTER_PYTHON": adapter_python,
             "OPENAI_API_KEY": "fixture-key",
-            "PYTHONPATH": python_path,
         },
     )
 

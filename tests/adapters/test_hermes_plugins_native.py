@@ -29,7 +29,6 @@ import asyncio
 import json
 import os
 import re
-import sys
 import time
 import uuid
 from collections.abc import Callable
@@ -65,8 +64,8 @@ def external_plugin_fixture(tmp_path: Path) -> Path:
     """A prepared plugin folder with a vendored dependency.
 
     The tool's result combines the vendored ``qual_dep`` package, a
-    ``qual_path_dep`` module found on ``PYTHONPATH``, and the name of the
-    process that ran it. A ``pre_llm_call`` hook adds a mark to every turn.
+    ``qual_path_dep`` module installed in the selected environment, and the
+    name of the process that ran it. A ``pre_llm_call`` hook adds a mark to every turn.
     """
     directory = tmp_path / "mount" / EXTERNAL
     vendored = directory / "_vendor" / "qual_dep"
@@ -128,7 +127,7 @@ def external_plugin_fixture(tmp_path: Path) -> Path:
 
 @pytest.fixture(name="path_dependency")
 def path_dependency_fixture(tmp_path: Path) -> Path:
-    """A dependency provided on ``PYTHONPATH`` rather than in the plugin folder."""
+    """A dependency installed separately from the plugin folder."""
     site = tmp_path / "site"
     package = site / "qual_path_dep"
     package.mkdir(parents=True)
@@ -163,9 +162,10 @@ def qualification_config_fixture(
     unused_tcp_port_factory: Callable[[], int],
     external_plugin: Path,
     path_dependency: Path,
+    python_adapter_environment,
 ) -> Callable[..., tuple[FabricConfig, dict[str, int]]]:
     """Build a runtime config with every Hermes interface and the plugin block."""
-    os.environ["ADAPTER_PYTHON"] = sys.executable
+    os.environ["ADAPTER_PYTHON"] = str(python_adapter_environment(path_dependency))
     os.environ["FABRIC_TEST_MODEL_KEY"] = MODEL_KEY
     (tmp_path / "workspace").mkdir()
 
@@ -201,7 +201,6 @@ def qualification_config_fixture(
                     "workspace": str(tmp_path / "workspace"),
                     "artifacts": str(tmp_path / "artifacts"),
                     "env": {
-                        "PYTHONPATH": str(path_dependency),
                         "FABRIC_TEST_MODEL_KEY": MODEL_KEY,
                     },
                 },
@@ -522,7 +521,7 @@ async def test_plugins_through_real_browser_and_terminal_clients(
             screen = pyte.Screen(160, 45)
             stream = pyte.Stream(screen)
             child = pexpect.spawn(
-                sys.executable,
+                os.environ["ADAPTER_PYTHON"],
                 [
                     "-m",
                     "nemo_fabric_adapters.hermes.terminal",

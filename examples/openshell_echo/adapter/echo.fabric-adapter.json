@@ -5,8 +5,7 @@
   "runner": {
     "module": "echo_adapter",
     "python": "/opt/fabric/bin/python",
-    "cwd": "/sandbox/workspace",
-    "env": {"PYTHONPATH": "/opt/fabric/agents/echo"}
+    "cwd": "/sandbox/workspace"
   },
   "requirements": {},
   "config": {"accepts": []},

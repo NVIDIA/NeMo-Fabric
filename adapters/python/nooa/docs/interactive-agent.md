@@ -192,14 +192,27 @@ the latest state is `WIN` or `GAME_OVER`, or the harness publishes a
 adapter. If the latest state is unavailable, the target ends the invocation
 instead of waiting indefinitely for another queue event.
 
-Expose the ARC example source before starting NeMo Fabric:
+Install the ARC dependencies into the selected Python 3.12 or 3.13 environment,
+then register the ARC example source with that interpreter:
 
 ```bash
-export PYTHONPATH="$PWD/../labs-OO-Agents/examples/arc_agi_3${PYTHONPATH:+:$PYTHONPATH}"
+export ADAPTER_PYTHON="$PWD/.venv/bin/python"
+uv pip install --python "$ADAPTER_PYTHON" --editable '../labs-OO-Agents[arc]'
+"$ADAPTER_PYTHON" -I - <<'PY'
+from pathlib import Path
+import sysconfig
+
+source = Path("../labs-OO-Agents/examples/arc_agi_3").resolve(strict=True)
+site_packages = Path(sysconfig.get_path("purelib"))
+(site_packages / "nooa_arc_example.pth").write_text(str(source) + "\n")
+PY
 ```
 
-This command assumes that the `labs-OO-Agents` checkout is a sibling of the
-NVIDIA NeMo Fabric repository. Adjust the path when the checkout is elsewhere.
+Set `ADAPTER_PYTHON` to the adapter environment's interpreter. These commands
+assume that the compatible `labs-OO-Agents` checkout is a sibling
+of the NVIDIA NeMo Fabric repository. Adjust the path when the checkout is
+elsewhere. The registration remains editable: changes to that source are visible
+to the selected interpreter without setting `PYTHONPATH`.
 
 The deterministic NeMo Fabric test uses a finite test harness. A manual
 full-game run requires the NOOA ARC harness, its `arc` optional dependencies,

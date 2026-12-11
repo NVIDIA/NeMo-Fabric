@@ -5,3 +5,4 @@
 !examples/openshell_echo/adapter/
 !examples/openshell_echo/adapter/echo_adapter.py
 !examples/openshell_echo/adapter/echo.fabric-adapter.json
+!examples/openshell_echo/adapter/pyproject.toml
