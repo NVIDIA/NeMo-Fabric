@@ -195,7 +195,8 @@ The run report has the shape that [Configure Skills](../skills.mdx#run-report) d
 ### Plugins
 
 Use retained runtime state on durable storage and enable the Hermes SDK.
-`runtime.artifacts` holds plugin code, dependencies, and session history.
+`runtime.artifacts` holds agent-installed plugins, their dependencies, and
+session history.
 NeMo Fabric writes the plugin settings to Hermes's `config.yaml`.
 
 ```yaml
@@ -220,7 +221,7 @@ harness:
 ```
 
 - **`bundled.entries`:** Plugins that ship with Hermes, keyed by registry key or manifest name. `enabled: false` turns off a plugin Hermes loads by default.
-- **`external`:** Plugin folders that something else provides, such as a mounted volume. The adapter links each folder into `$HERMES_HOME/plugins` for the runtime's lifetime. Make the Python dependencies importable and set `enabled: true` to load a plugin.
+- **`external`:** Plugin folders that something else provides, such as a mounted volume. The adapter links each folder into `$HERMES_HOME/plugins` for the runtime's lifetime. Keep the folder mounted across restarts, make its Python dependencies importable, and set `enabled: true` to load the plugin.
 - **Agent-installed plugins** use Hermes's native install and enable commands. Settings in `harness.settings` take precedence over the agent's saved choices.
 - **Entries:** Each takes `enabled`, `config` (written to `plugins.entries.<id>.settings`), and `capabilities` (written to `plugins.entries.<id>.granted_capabilities`). A plugin id may appear in only one section.
 - **Hermes controls:** `load_timeout_seconds`, `hook_callback_timeout`, `clone_timeout_seconds`, `auto_update_check_hours`, `auto_apply`, `isolation`, and `host.launcher` are written as they are.
@@ -234,8 +235,8 @@ and continue from its history, including completed tool results. Resume
 explicitly for streaming calls or when `plugins.auto_inspect` is `false`.
 Hermes v0.22.5 checks plugin activation. Use v0.22.7 to also verify dependencies.
 
-Command failures appear in tool results. `RunResult.output.plugins` reports
-plugin status and sanitized errors.
+Command failures appear in tool results. `RunResult.output.plugins` lists
+plugin status. `RunResult.output.plugin_error` reports runtime inspection errors.
 
 NemoClaw callers configure the sandbox so Hermes can run plugin commands,
 reach plugin and package sources, and write to retained storage.
