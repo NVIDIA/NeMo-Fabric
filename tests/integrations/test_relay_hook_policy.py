@@ -135,16 +135,20 @@ def test_generated_hooks_deliver_to_live_gateway(tmp_path, relay_cli, agent):
         ),
         cwd=tmp_path,
     )
+    failure_event = "StopFailure" if agent == "claude" else "Interrupt"
     try:
+        # A completed turn, then a failed turn, then a turn that is still open
+        # when the session ends. Each terminal hook must close its own turn.
         for event in (
             "SessionStart",
             "UserPromptSubmit",
             "PreToolUse",
             "PostToolUse",
             "Stop",
-            # Relay 1.0 closes failed, interrupted, and ended sessions.
-            *(("StopFailure", "SessionEnd") if agent == "claude" else ()),
-            *(("Interrupt", "SessionEnd") if agent == "codex" else ()),
+            "UserPromptSubmit",
+            failure_event,
+            "UserPromptSubmit",
+            "SessionEnd",
         ):
             completed = run_generated_hook(executable, agent, event, url, tmp_path)
             assert completed.returncode == 0
@@ -162,3 +166,26 @@ def test_generated_hooks_deliver_to_live_gateway(tmp_path, relay_cli, agent):
     ]
     assert records, "The generated hooks did not produce any ATOF records"
     assert f"fabric-hook-policy-{agent}" in json.dumps(records)
+
+    def status(record):
+        data = record.get("data")
+        return data.get("status") if isinstance(data, dict) else None
+
+    def turn_end_statuses(hook_event):
+        return [
+            status(record)
+            for record in records
+            if record.get("kind") == "scope"
+            and (record.get("metadata") or {}).get("nemo_relay_scope_role") == "turn"
+            and (record.get("metadata") or {}).get("hook_event_name") == hook_event
+        ]
+
+    # The failure hook closes the active turn as an error.
+    assert "error" in turn_end_statuses(failure_event)
+    # SessionEnd closes the turn that never received Stop.
+    closed_by_session_end = [
+        record
+        for record in records
+        if record.get("kind") == "scope" and status(record) == "closed_by_agent_end"
+    ]
+    assert closed_by_session_end, "SessionEnd did not close the open turn"
