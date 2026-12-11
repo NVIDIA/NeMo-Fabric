@@ -5,12 +5,12 @@
       "oneOf": [
         {
           "const": "cancelled",
-          "description": "The original interrupted result has been saved.",
+          "description": "The original cancelled result has been saved.",
           "type": "string"
         },
         {
           "const": "pending",
-          "description": "Hermes accepted cancellation; the original result is still pending.",
+          "description": "Hermes accepted cancellation.\nThe original result is still pending.",
           "type": "string"
         },
         {

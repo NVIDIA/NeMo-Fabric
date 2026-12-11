@@ -1322,10 +1322,23 @@ async def _run_native_lifecycle(
                             "metadata": stop_error.details,
                         }
                 stop_events = []
-            if result is not None and isinstance(stop_events, list) and stop_events:
-                result.setdefault("events", []).extend(stop_events)
-                result_changed = True
             limits = plan.get("config", {}).get("runtime", {}).get("response_limits")
+            if result is not None and isinstance(stop_events, list) and stop_events:
+                if (result.get("error") or {}).get("code") == "response_limit_exceeded":
+                    finalized = json.loads(
+                        native.finalize_run_result(
+                            json.dumps(result),
+                            limits.get("max_response_bytes", 4 * 1024 * 1024)
+                            if limits is not None
+                            else None,
+                            json.dumps(stop_events),
+                        )
+                    )
+                    result.clear()
+                    result.update(finalized)
+                else:
+                    result.setdefault("events", []).extend(stop_events)
+                result_changed = True
             if result is not None and result_changed and limits is not None:
                 finalized = json.loads(
                     native.finalize_run_result(

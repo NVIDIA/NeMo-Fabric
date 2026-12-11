@@ -227,7 +227,7 @@ async def test_cancel_decode_cannot_confirm_after_deadline(monkeypatch, socket_p
             session_readiness="unknown",
             tool_effects="unknown",
         ),
-        changed=False,
+        changed=None,
     )
 
     async def handle(reader, writer):
@@ -266,3 +266,175 @@ async def test_cancel_decode_cannot_confirm_after_deadline(monkeypatch, socket_p
     finally:
         server.close()
         await server.wait_closed()
+
+
+def test_cancel_frame_preserves_admitted_request_id_capacity():
+    import json
+    from nemo_fabric.runtime_server import protocol, cli
+    import time
+
+    invoke = dict(
+        interface_version=2,
+        operation="invoke",
+        agent="demo",
+        runtime_id="r",
+        request={"request_id": "q", "input": "x"},
+    )
+    length = protocol.REQUEST_LIMIT - len(protocol.encode_request(invoke))
+    request_id = "q" * length
+    invoke["request"]["request_id"] = request_id
+    assert len(protocol.encode_request(invoke)) <= protocol.REQUEST_LIMIT
+    control = dict(
+        interface_version=2,
+        operation="cancel",
+        agent="demo",
+        runtime_id="r",
+        request_id=request_id,
+        timeout_seconds=3.0,
+        deadline_monotonic=time.monotonic() + 3,
+    )
+    encoded = protocol.encode_request(control)
+    assert len(encoded) > protocol.REQUEST_LIMIT
+    assert json.loads(encoded)["request_id"] == request_id
+
+
+@pytest.mark.skipif(transport.fcntl is None, reason="Unix socket transport")
+async def test_cancel_timeout_aborts_buffered_transport(monkeypatch):
+    from unittest.mock import MagicMock
+
+    reader = MagicMock(spec=asyncio.StreamReader)
+    writer = MagicMock(spec=asyncio.StreamWriter)
+    writer.drain = AsyncMock(side_effect=TimeoutError)
+    writer.wait_closed = AsyncMock()
+    monkeypatch.setattr(
+        asyncio, "open_unix_connection", AsyncMock(return_value=(reader, writer))
+    )
+    response = await transport.client(
+        dict(
+            interface_version=2,
+            operation="cancel",
+            agent="demo",
+            runtime_id="r",
+            request_id="q",
+            timeout_seconds=1,
+        )
+    )
+    assert response["error"]["code"] == "control_timeout"
+    writer.transport.abort.assert_called_once()
+    writer.wait_closed.assert_not_awaited()
+
+
+@pytest.mark.parametrize("operation", ["invoke", "cancel"])
+async def test_request_reader_preserves_per_operation_limit(operation):
+    import json
+    from nemo_fabric.runtime_server import protocol
+
+    request = dict(
+        interface_version=2,
+        operation=operation,
+        agent="demo",
+        runtime_id="r",
+        request_id="q",
+    )
+    encoded = json.dumps(request).encode() + b" " * protocol.REQUEST_LIMIT + b"\n"
+    reader = asyncio.StreamReader(limit=protocol.REQUEST_LIMIT + 16384)
+    reader.feed_data(encoded)
+    reader.feed_eof()
+    if operation == "invoke":
+        with pytest.raises(protocol.ProtocolError):
+            await transport.read_message(
+                reader, protocol.REQUEST_LIMIT + 16384, request=True
+            )
+    else:
+        assert (
+            await transport.read_message(
+                reader, protocol.REQUEST_LIMIT + 16384, request=True
+            )
+            == request
+        )
+
+
+def test_cancel_cli_preserves_large_control_input(tmp_path):
+    import json
+    from nemo_fabric.runtime_server import cli, protocol
+
+    payload = {"request_id": "q" * (protocol.REQUEST_LIMIT - 180)}
+    path = tmp_path / "control.json"
+    path.write_text(json.dumps(payload))
+    request = cli.parse_command(
+        ["cancel", "--agent", "demo", "--runtime-id", "r", "--request", str(path)]
+    )
+    assert request["request_id"] == payload["request_id"]
+    assert protocol.encode_request(request)
+
+
+@pytest.mark.skipif(transport.fcntl is None, reason="Unix socket transport")
+async def test_cancel_large_id_crosses_actual_bridge(
+    host, host_request, mock_runtime, socket_path
+):
+    request_id = "q" * (512 * 1024 - 180)
+    report = CancelReport.from_mapping(
+        dict(
+            agent_name="researcher",
+            runtime_id="runtime-1",
+            request_id=request_id,
+            invocation_id="i",
+            reason_code=None,
+            outcome="cancelled",
+            session_readiness="unknown",
+            tool_effects="unknown",
+        )
+    )
+    await host.handle(host_request("start"))
+    mock_runtime._cancel = AsyncMock(return_value=report)
+    ready, stop = asyncio.Event(), asyncio.Event()
+    server = asyncio.create_task(
+        transport.serve(
+            host, socket_path=socket_path, ready_event=ready, stop_event=stop
+        )
+    )
+    try:
+        await asyncio.wait_for(ready.wait(), 5)
+        response = await transport.client(
+            host_request(
+                "cancel",
+                runtime_id="runtime-1",
+                request_id=request_id,
+                timeout_seconds=3,
+            ),
+            socket_path=socket_path,
+        )
+        assert response["status"] == "succeeded"
+        assert response["result"]["request_id"] == request_id
+    finally:
+        stop.set()
+        await asyncio.wait_for(server, 5)
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_cancel_response_rejects_change_marker(changed):
+    from nemo_fabric.runtime_server import protocol
+
+    report = dict(
+        agent_name="a",
+        runtime_id="r",
+        request_id="q",
+        invocation_id="i",
+        outcome="cancelled",
+        reason_code=None,
+        session_readiness="unknown",
+        tool_effects="unknown",
+    )
+    response = protocol.envelope("cancel", report, changed=changed)
+    with pytest.raises(protocol.ProtocolError):
+        protocol.validate_response(response, "cancel")
+
+
+def test_failed_control_response_rejects_unverified_result():
+    from nemo_fabric.runtime_server import protocol
+
+    response = protocol.envelope(
+        "cancel", {"runtime_id": "other"}, error=protocol.ProtocolError("cancel_failed")
+    )
+    with pytest.raises(protocol.ProtocolError):
+        protocol.validate_response(response, "cancel")

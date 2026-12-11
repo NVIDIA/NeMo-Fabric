@@ -203,6 +203,9 @@ class HermesRuntime:
         self._relay_plugin_config: dict[str, Any] | None = None
         self._relay_plugin_config_path: Path | None = None
         self._active_invoke_task: asyncio.Task[tuple[dict[str, Any], str]] | None = None
+        self._preparation_cancel_notify: Callable[[], None] | None = None
+        self._preparation_cancellation: threading.Event | None = None
+        self._preparation_cancel_wait: asyncio.Event | None = None
         self._interfaces = interfaces.InterfaceChildren()
         self._mounted_plugin_links: list[Path] = []
 
@@ -587,15 +590,32 @@ class HermesRuntime:
 
         invocation_timed_out = False
         invocation_cancelled = False
+        preparation_cancelled = asyncio.Event()
+        preparation_cancel_requested = threading.Event()
+        preparation_cancelled_at: float | None = None
+        loop = asyncio.get_running_loop()
+
+        def notify_preparation_cancel() -> None:
+            nonlocal preparation_cancelled_at
+            if preparation_cancelled_at is None:
+                preparation_cancelled_at = time.time() * 1000
+            preparation_cancel_requested.set()
+            loop.call_soon_threadsafe(preparation_cancelled.set)
 
         def run_hermes_turn() -> tuple[dict[str, Any], str]:
             nonlocal invocation_timed_out, invocation_cancelled
             with self._turn_control_lock:
+                self._preparation_cancel_notify = None
                 if self._cancelled_invocation_id == runtime_context.invocation_id:
                     invocation_cancelled = True
                     invocation_timed_out = (
                         runtime_context.deadline_millis is not None
-                        and time.time() * 1000 >= runtime_context.deadline_millis
+                        and (
+                            preparation_cancelled_at
+                            if preparation_cancelled_at is not None
+                            else time.time() * 1000
+                        )
+                        >= runtime_context.deadline_millis
                     )
                     return {
                         "interrupted": True,
@@ -652,9 +672,14 @@ class HermesRuntime:
         # synchronous agent loop. Run that loop outside this lifecycle server's
         # event-loop thread so Hermes can own its Relay event loop.
         if self._active_invoke_task is not None:
-            raise lifecycle.LifecycleError(
-                "hermes_invocation_in_progress",
-                "Hermes runtime already has an active invocation",
+            return AgentRunResult(
+                status=AgentRunStatus.FAILED,
+                output=None,
+                error=AgentRunError(
+                    code="hermes_invocation_in_progress",
+                    message="Hermes runtime is still preparing the previous invocation",
+                    retryable=True,
+                ),
             )
 
         def open_control() -> None:
@@ -663,23 +688,36 @@ class HermesRuntime:
                 self._cancelled_invocation_id = None
                 self._steer_observations.clear()
                 self._steer_observation_invocation_id = runtime_context.invocation_id
+                self._preparation_cancel_notify = notify_preparation_cancel
+                self._preparation_cancellation = preparation_cancel_requested
+                self._preparation_cancel_wait = preparation_cancelled
 
         def close_control() -> None:
             with self._turn_control_lock:
                 if self._control_invocation_id == runtime_context.invocation_id:
+                    self._preparation_cancel_notify = None
+                    self._preparation_cancellation = None
+                    self._preparation_cancel_wait = None
                     self._control_invocation_id = None
                     self._cancelled_invocation_id = None
                     self._agent.clear_interrupt(hard_cancel=True)
 
         async def prepare_and_run() -> tuple[dict[str, Any], str]:
             try:
-                await asyncio.to_thread(open_control)
-                await self._authenticate_mcp_servers()
+                try:
+                    if not preparation_cancel_requested.is_set():
+                        await self._authenticate_mcp_servers()
+                except Exception:
+                    if not preparation_cancel_requested.is_set():
+                        raise
+                    # The cancelled invocation already owns its terminal result.
                 return await asyncio.to_thread(run_hermes_turn)
             finally:
                 # Preparation remains owned until authentication and its worker finish.
                 await asyncio.to_thread(close_control)
 
+        # Publish the selected turn before preparation can yield to cancellation.
+        open_control()
         invoke_task = asyncio.create_task(prepare_and_run())
         self._active_invoke_task = invoke_task
 
@@ -688,33 +726,83 @@ class HermesRuntime:
         ) -> None:
             if self._active_invoke_task is completed_task:
                 self._active_invoke_task = None
+            if not completed_task.cancelled():
+                completed_task.exception()
 
         invoke_task.add_done_callback(clear_active_invoke_task)
+        preparation_waiter = asyncio.create_task(preparation_cancelled.wait())
         try:
-            result, adapter_stdout = await asyncio.shield(invoke_task)
+            await asyncio.wait(
+                {invoke_task, preparation_waiter}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if preparation_cancel_requested.is_set():
+                invocation_cancelled = True
+                invocation_timed_out = (
+                    runtime_context.deadline_millis is not None
+                    and preparation_cancelled_at is not None
+                    and preparation_cancelled_at >= runtime_context.deadline_millis
+                )
+                result, adapter_stdout = (
+                    {
+                        "interrupted": True,
+                        "completed": False,
+                        "messages": self._conversation_history or [],
+                    },
+                    "",
+                )
+            else:
+                result, adapter_stdout = await asyncio.shield(invoke_task)
+            # Authentication can finish later; freeze evidence for this result now.
+            cancelled_at_result = invocation_cancelled
+            timed_out_at_result = invocation_timed_out
         finally:
+            preparation_waiter.cancel()
+            await asyncio.gather(preparation_waiter, return_exceptions=True)
             if invoke_task.done() and self._active_invoke_task is invoke_task:
                 self._active_invoke_task = None
         messages = result.get("messages") or []
         if isinstance(messages, list):
             self._conversation_history = messages
-        unavailable_mcp_servers = await self._refresh_unavailable_mcp_servers()
+        unavailable_mcp_servers = (
+            list(self._mcp_unavailable)
+            if preparation_cancel_requested.is_set()
+            else await self._refresh_unavailable_mcp_servers()
+        )
         reported_error = result.get("error")
         interrupted = bool(result.get("interrupted")) and not bool(
             result.get("completed")
         )
         timed_out = interrupted and (
-            invocation_timed_out
+            timed_out_at_result
             or (
                 isinstance(reported_error, dict)
                 and reported_error.get("code") == "timeout"
             )
         )
-        cancelled = interrupted and invocation_cancelled and not timed_out
+        native_reason = result.get("turn_exit_reason")
+        native_failure = (
+            bool(reported_error)
+            or bool(result.get("failed"))
+            or bool(result.get("partial"))
+            or bool(result.get("interrupt_message"))
+            or (
+                isinstance(native_reason, str)
+                and native_reason.startswith(
+                    (
+                        "interrupted_by_system(",
+                        "interrupted_during_api_call(",
+                    )
+                )
+            )
+        )
+        cancelled = (
+            interrupted and cancelled_at_result and not timed_out and not native_failure
+        )
         if interrupted and not cancelled and not timed_out and not reported_error:
             reported_error = {
                 "code": "hermes_interrupted",
                 "message": result.get("interrupt_message")
+                or native_reason
                 or "Hermes interrupted the invocation.",
             }
         if timed_out:
@@ -919,6 +1007,13 @@ class HermesRuntime:
         return unavailable
 
     async def _authenticate_mcp_servers(self) -> None:
+        cancel_requested = self._preparation_cancellation
+
+        def cancelled() -> bool:
+            return cancel_requested is not None and cancel_requested.is_set()
+
+        if cancelled():
+            return
         if self._mcp_authentication_checked:
             return
 
@@ -938,6 +1033,8 @@ class HermesRuntime:
             status["name"]: status
             for status in await asyncio.to_thread(api.get_mcp_status)
         }
+        if cancelled():
+            return
         disconnected = {
             name
             for name in oauth_server_names
@@ -948,11 +1045,15 @@ class HermesRuntime:
         discovering = set()
         if api.server_ready is not None:
             for name in oauth_server_names - disconnected:
+                if cancelled():
+                    return
                 if not await asyncio.to_thread(api.server_ready, name):
                     discovering.add(name)
         if disconnected or discovering:
 
             def authenticate() -> None:
+                if cancelled():
+                    return
                 lifecycle_stdin = sys.stdin
                 try:
                     # Hermes forces interactive OAuth to enable the browser flow,
@@ -970,13 +1071,19 @@ class HermesRuntime:
                         # interactive probe stores the tokens, then the parked
                         # server reconnects with them.
                         for name in sorted(disconnected):
+                            if cancelled():
+                                return
                             config = servers[name]
                             api.probe_server(
                                 name,
                                 config,
                                 connect_timeout=api.login_connect_timeout(config),
                             )
+                            if cancelled():
+                                return
                             api.reconnect_server(name)
+                        if cancelled():
+                            return
                         api.discover_mcp_tools()
                 finally:
                     sys.stdin = lifecycle_stdin
@@ -991,9 +1098,13 @@ class HermesRuntime:
                         metadata={"servers": sorted(disconnected)},
                     ) from error
 
+            if cancelled():
+                return
             disconnected = await self._wait_for_mcp_servers(
                 api, disconnected | discovering
             )
+            if cancelled():
+                return
             if disconnected:
                 raise lifecycle.LifecycleError(
                     "hermes_mcp_authentication_failed",
@@ -1007,7 +1118,8 @@ class HermesRuntime:
                 quiet_mode=True,
             )
 
-        self._mcp_authentication_checked = True
+        if not cancelled():
+            self._mcp_authentication_checked = True
 
     async def _wait_for_mcp_servers(
         self, api: _HermesMcpOAuthApi, names: set[str]
@@ -1022,8 +1134,12 @@ class HermesRuntime:
         once it reports a tool or the wait ends.
         """
 
+        cancel_requested = self._preparation_cancellation
+        cancel_wait = self._preparation_cancel_wait
         deadline = asyncio.get_running_loop().time() + MCP_RECONNECT_WAIT_SECONDS
         while True:
+            if cancel_requested is not None and cancel_requested.is_set():
+                return names
             statuses = {
                 status["name"]: status
                 for status in await asyncio.to_thread(api.get_mcp_status)
@@ -1031,6 +1147,8 @@ class HermesRuntime:
             pending = set()
             without_tools = set()
             for name in names:
+                if cancel_requested is not None and cancel_requested.is_set():
+                    return names
                 status = statuses.get(name, {})
                 if not status.get("connected"):
                     pending.add(name)
@@ -1043,7 +1161,13 @@ class HermesRuntime:
                 return set()
             if asyncio.get_running_loop().time() >= deadline:
                 return pending
-            await asyncio.sleep(MCP_RECONNECT_POLL_SECONDS)
+            if cancel_wait is None:
+                await asyncio.sleep(MCP_RECONNECT_POLL_SECONDS)
+            else:
+                try:
+                    await asyncio.wait_for(cancel_wait.wait(), MCP_RECONNECT_POLL_SECONDS)
+                except TimeoutError:
+                    pass
 
     def _finalize_relay_session(self) -> None:
         if (
@@ -1187,6 +1311,8 @@ class HermesRuntime:
 
     async def cancel_readiness(self) -> str:
         """Observe whether the interrupted native session can accept a follow-up."""
+        if self._active_invoke_task is not None and not self._active_invoke_task.done():
+            return "blocked"
         if self._native_session and self._native_session.recovery_required:
             return "blocked"
         observation = await self.check("ready")
@@ -1221,6 +1347,8 @@ class HermesRuntime:
                     return False
                 self._agent.hard_interrupt()
                 self._cancelled_invocation_id = context.invocation_id
+                if self._preparation_cancel_notify is not None:
+                    self._preparation_cancel_notify()
                 return True
 
         try:

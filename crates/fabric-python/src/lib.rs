@@ -575,15 +575,27 @@ fn runtime_resource_snapshot(
 
 /// Recheck the completed result after Python-owned lifecycle cleanup.
 #[pyfunction]
-fn finalize_run_result(result_json: String, max_response_bytes: u32) -> PyResult<String> {
+#[pyo3(signature = (result_json, max_response_bytes, stop_events_json=None))]
+fn finalize_run_result(
+    result_json: String,
+    max_response_bytes: Option<u32>,
+    stop_events_json: Option<String>,
+) -> PyResult<String> {
     let mut result: nemo_fabric_core::RunResult = serde_json::from_str(&result_json)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    result
-        .enforce_response_limit(nemo_fabric_core::ResponseLimits {
-            max_response_bytes,
-            ..Default::default()
-        })
-        .map_err(to_py_error)?;
+    if let Some(events) = stop_events_json {
+        let events = serde_json::from_str(&events)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        result.append_cleanup_events(events);
+    }
+    if let Some(max_response_bytes) = max_response_bytes {
+        result
+            .enforce_response_limit(nemo_fabric_core::ResponseLimits {
+                max_response_bytes,
+                ..Default::default()
+            })
+            .map_err(to_py_error)?;
+    }
     to_json(&result)
 }
 

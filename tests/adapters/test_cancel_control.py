@@ -57,8 +57,8 @@ async def test_cancel_targets_active_invocation_and_preserves_result(
     runtime.cancel = AsyncMock(side_effect=signal)
     state = lifecycle._HostState(runtime=runtime, runtime_id="r")
     task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
-    await wait_for_turn_start(started, task)
     try:
+        await wait_for_turn_start(started, task)
         bad = await lifecycle._control_invocation(
             state,
             "cancel",
@@ -88,22 +88,28 @@ async def test_cancel_targets_active_invocation_and_preserves_result(
 
 
 @pytest.mark.parametrize(
-    "case", ["wrong_runtime", "extra_field", "invalid_deadline", "replay"]
+    "case",
+    ["wrong_runtime", "extra_field", "invalid_deadline", "invalid_timeout", "replay"],
 )
-async def test_cancel_channel_rejects_invalid_or_replayed_requests(tmp_path, case):
+async def test_cancel_channel_rejects_invalid_or_replayed_requests(
+    tmp_path, case, monkeypatch
+):
     import time
     import hashlib
     import hmac
     import json
     from nemo_fabric_adapters.common import health
+    from types import SimpleNamespace
 
+    now = time.time()
+    monkeypatch.setattr(health, "time", SimpleNamespace(time=lambda: now))
     control = AsyncMock(return_value={"outcome": "pending", "reason_code": None})
     server = await health.serve_health("r", tmp_path, AsyncMock(), control=control)
     try:
         endpoint = json.loads((tmp_path / "health.endpoint.json").read_text())
         payload = dict(
             operation="cancel",
-            deadline_millis=int((time.time() + 1) * 1000),
+            deadline_millis=int((now + 1) * 1000),
             runtime_id="r",
             invocation_id="i",
             timeout_seconds=1,
@@ -113,6 +119,8 @@ async def test_cancel_channel_rejects_invalid_or_replayed_requests(tmp_path, cas
         elif case == "extra_field":
             payload["unexpected"] = "private"
         elif case == "invalid_deadline":
+            payload["deadline_millis"] = int(now * 1000) - 1
+        elif case == "invalid_timeout":
             payload["timeout_seconds"] = True
         nonce = "1" * 64
         body = json.dumps(payload)
@@ -167,8 +175,8 @@ async def test_cancel_timeout_keeps_original_result_tracking(
     runtime.cancel = AsyncMock(return_value=True)
     state = lifecycle._HostState(runtime=runtime, runtime_id="r")
     task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
-    await wait_for_turn_start(started, task)
     try:
+        await wait_for_turn_start(started, task)
         report = await lifecycle._control_invocation(
             state,
             "cancel",
@@ -204,8 +212,8 @@ async def test_cancel_does_not_claim_readiness_without_adapter_evidence(
     runtime.cancel_readiness = AsyncMock(return_value="blocked")
     state = lifecycle._HostState(runtime=runtime, runtime_id="r")
     task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
-    await wait_for_turn_start(started, task)
     try:
+        await wait_for_turn_start(started, task)
         report = await lifecycle._control_invocation(
             state,
             "cancel",
@@ -248,8 +256,8 @@ async def test_cancel_health_transport_returns_pending_before_deadline(
     runtime.cancel = AsyncMock(return_value=True)
     state = lifecycle._HostState(runtime=runtime, runtime_id="r")
     task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
-    await wait_for_turn_start(started, task)
     try:
+        await wait_for_turn_start(started, task)
         server = await health.serve_health(
             "r",
             tmp_path,
@@ -464,6 +472,7 @@ async def test_control_recognizes_last_completed_target_during_next_invoke(
     runtime.invoke = AsyncMock(
         return_value=AgentRunResult(status=AgentRunStatus.SUCCEEDED, output={})
     )
+    runtime.cancel = AsyncMock(return_value=True)
     state = lifecycle._HostState(runtime=runtime, runtime_id="r")
     await lifecycle._handle_invoke(state, runtime, turn_payload)
     second = deepcopy(turn_payload)
@@ -488,21 +497,26 @@ async def test_control_recognizes_last_completed_target_during_next_invoke(
             ),
         )
         assert report["reason_code"] == "target_completed"
+        runtime.cancel.assert_not_awaited()
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.parametrize("expiry", ["missing", "far_future", "capacity"])
-async def test_control_replay_cache_keeps_live_nonces(tmp_path, expiry):
+async def test_control_replay_cache_keeps_live_nonces(tmp_path, expiry, monkeypatch):
     import hashlib, hmac, json, time
     from nemo_fabric_adapters.common import health
 
+    from types import SimpleNamespace
+
+    now = time.time()
+    monkeypatch.setattr(health, "time", SimpleNamespace(time=lambda: now))
     control = AsyncMock(return_value={"outcome": "accepted", "reason_code": None})
     server = await health.serve_health("r", tmp_path, AsyncMock(), control=control)
     try:
         endpoint = json.loads((tmp_path / "health.endpoint.json").read_text())
-        deadline = int((time.time() + (301 if expiry == "far_future" else 60)) * 1000)
+        deadline = int((now + (301 if expiry == "far_future" else 60)) * 1000)
 
         async def send(index):
             nonce = format(index, "064x")
@@ -547,3 +561,41 @@ async def test_control_replay_cache_keeps_live_nonces(tmp_path, expiry):
             control.assert_not_awaited()
     finally:
         await server.close()
+
+
+async def test_control_callback_timeout_keeps_delivery_uncertain(
+    turn_payload, wait_for_turn_start
+):
+    started, release, entered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    runtime = MagicMock(spec=["invoke", "cancel"])
+
+    async def invoke(request, context):
+        started.set()
+        await release.wait()
+        return AgentRunResult(status=AgentRunStatus.SUCCEEDED, output={})
+
+    async def callback(*args):
+        entered.set()
+        await asyncio.Event().wait()
+
+    runtime.invoke = AsyncMock(side_effect=invoke)
+    runtime.cancel = AsyncMock(side_effect=callback)
+    state = lifecycle._HostState(runtime=runtime, runtime_id="r")
+    task = asyncio.create_task(lifecycle._handle_invoke(state, runtime, turn_payload))
+    try:
+        await wait_for_turn_start(started, task)
+        report = await asyncio.wait_for(
+            lifecycle._control_invocation(
+                state,
+                "cancel",
+                dict(runtime_id="r", invocation_id="i", timeout_seconds=0.3),
+            ),
+            2,
+        )
+        assert entered.is_set()
+        assert report["outcome"] == "unknown"
+        assert report["reason_code"] == "control_unconfirmed"
+        assert not task.done()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)

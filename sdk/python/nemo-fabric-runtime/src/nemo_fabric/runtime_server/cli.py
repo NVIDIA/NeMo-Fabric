@@ -170,8 +170,7 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
             raise ProtocolError()
         payload = read_input(flags["--request"], limit=request_transport_limit(operation))
         if (
-            "--request-id" in flags
-            or not isinstance(payload, dict)
+            not isinstance(payload, dict)
             or set(payload) != {"request_id"}
         ):
             raise ProtocolError()

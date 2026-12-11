@@ -30,11 +30,16 @@ fn reject_with_status(
     result.artifacts = ArtifactManifest::default();
     result.metadata.clear();
     result.events.clear();
+    let advice = if cancelled {
+        "The turn was interrupted and its result was rejected without truncation. Increase this limit for future turns."
+    } else {
+        "Increase this limit and invoke again; the result was rejected without truncation."
+    };
     result.error = Some(ErrorInfo {
         stage: ErrorStage::Invoke,
         code: "response_limit_exceeded".into(),
         message: format!(
-            "runtime.response_limits.{limit}={configured} exceeded by {asset}: observed {observed}. Increase this limit and invoke again; the result was rejected without truncation."
+            "runtime.response_limits.{limit}={configured} exceeded by {asset}: observed {observed}. {advice}"
         ),
         retryable: false,
         metadata: BTreeMap::from([
@@ -68,6 +73,13 @@ pub(super) fn terminal_status(result: &RunResult) -> RunStatus {
         RunStatus::Cancelled
     } else {
         result.status.clone()
+    }
+}
+
+pub(super) fn append_cleanup_events(result: &mut RunResult, events: Vec<FabricEvent>) {
+    // SDK rejection already removed events to keep the diagnostic bounded.
+    if !is_sdk_limit_diagnostic(result) {
+        result.events.extend(events);
     }
 }
 
@@ -256,6 +268,22 @@ mod tests {
         reject(&mut result, "max_response_bytes", 1, 1000, "RunResult");
         assert_eq!(result.status, RunStatus::Failed);
         assert_eq!(terminal_status(&result), RunStatus::Cancelled);
+        assert!(
+            !result
+                .error
+                .as_ref()
+                .unwrap()
+                .message
+                .contains("invoke again")
+        );
+        assert!(
+            result
+                .error
+                .as_ref()
+                .unwrap()
+                .message
+                .contains("future turns")
+        );
         enforce_response(
             &mut result,
             ResponseLimits {

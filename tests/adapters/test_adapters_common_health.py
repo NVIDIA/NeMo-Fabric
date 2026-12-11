@@ -521,8 +521,9 @@ async def test_health_cleanup_failure_does_not_skip_runtime_cleanup(
     health_runtime.stop.assert_awaited_once_with()
 
 
+@pytest.mark.parametrize("operation", ["steer", "cancel"])
 async def test_waiting_controls_preserve_health_capacity(
-    tmp_path, monkeypatch, health_exchange
+    tmp_path, monkeypatch, health_exchange, operation
 ):
     import time
 
@@ -532,42 +533,47 @@ async def test_waiting_controls_preserve_health_capacity(
     async def control(request):
         entered.set()
         await release.wait()
-        return {"outcome": "accepted", "reason_code": None}
+        return {"outcome": "accepted" if operation == "steer" else "pending", "reason_code": None}
 
     probe = AsyncMock(return_value=health.unobserved_health("probe_error"))
     server = await health.serve_health("service-1", tmp_path, probe, control=control)
     endpoint = json.loads((tmp_path / "health.endpoint.json").read_text())
     request = dict(
-        operation="steer",
+        operation=operation,
         runtime_id="service-1",
         invocation_id="i",
         timeout_seconds=60,
         deadline_millis=int((time.time() + 60) * 1000),
-        message="Tuesday",
     )
+    if operation == "steer":
+        request["message"] = "Tuesday"
     pending = asyncio.create_task(health_exchange(endpoint, request=request))
     try:
         await asyncio.wait_for(entered.wait(), 2)
         rejected = await health_exchange(endpoint, request=request)
-        assert rejected == {"outcome": "rejected", "reason_code": "control_busy"}
+        expected = {"outcome": "rejected", "reason_code": "control_busy"}
+        if operation == "cancel":
+            expected.update(session_readiness="unknown", tool_effects="unknown")
+        assert rejected == expected
         assert await health_exchange(endpoint) == probe.return_value
         probe.assert_awaited_once()
         release.set()
-        assert (await pending)["outcome"] == "accepted"
+        assert (await pending)["outcome"] == ("accepted" if operation == "steer" else "pending")
     finally:
         release.set()
         await asyncio.gather(pending, return_exceptions=True)
         await server.close()
 
 
+@pytest.mark.parametrize("operation", ["steer", "cancel"])
 async def test_control_endpoint_is_available_without_health_hook(
-    tmp_path, health_runtime, health_exchange
+    tmp_path, health_runtime, health_exchange, operation
 ):
     import time
 
     os.environ["FABRIC_HOME"] = str(tmp_path)
     del health_runtime.check
-    health_runtime.steer = AsyncMock(return_value=True)
+    setattr(health_runtime, operation, AsyncMock(return_value=True))
     state = lifecycle._HostState()
     await lifecycle._handle_start(state, lambda: health_runtime, {}, "service-1", None)
     try:
@@ -577,13 +583,14 @@ async def test_control_endpoint_is_available_without_health_hook(
         assert observation["outcome"] == "unknown"
         assert observation["reason_code"] == "unsupported_level"
         request = dict(
-            operation="steer",
+            operation=operation,
             runtime_id="service-1",
             invocation_id="i",
             timeout_seconds=3,
             deadline_millis=int((time.time() + 3) * 1000),
-            message="Tuesday",
-        )
+            )
+        if operation == "steer":
+            request["message"] = "Tuesday"
         assert (await health_exchange(endpoint, request=request))[
             "reason_code"
         ] == "target_inactive"

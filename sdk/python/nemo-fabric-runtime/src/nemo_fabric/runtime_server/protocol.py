@@ -418,7 +418,7 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
             ):
                 raise invalid
             return
-        if operation == "steer" and response["result"] is not None:
+        if operation in {"steer", "cancel"} and response["result"] is not None:
             raise invalid
         if operation != "check":
             return
@@ -429,6 +429,8 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
         elif operation == "cancel":
             from nemo_fabric.cancel import CancelReport
 
+            if response["changed"] is not None:
+                raise invalid
             response["result"] = CancelReport.from_mapping(result).to_mapping()
         elif operation == "steer":
             from nemo_fabric.steer import SteerReport

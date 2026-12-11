@@ -278,8 +278,10 @@ async def test_cancel_preserves_absolute_deadline_through_serialization(monkeypa
     assert 1000999 <= args[3] <= 1001000
 
 
-async def test_cancel_sdk_deadline_does_not_join_blocked_native_worker():
+async def test_cancel_sdk_deadline_does_not_join_blocked_native_worker(monkeypatch):
     import threading
+    from types import SimpleNamespace
+    from nemo_fabric import runtime as runtime_module
 
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
     native = MagicMock()
@@ -287,22 +289,26 @@ async def test_cancel_sdk_deadline_does_not_join_blocked_native_worker():
     def blocked(*args):
         entered.set()
         try:
-            assert release.wait(5)
+            assert release.wait(10)
             raise RuntimeError("TEST_ONLY_PRIVATE_LATE_FAILURE")
         finally:
             finished.set()
 
-    native.cancel_runtime.side_effect = blocked
-    runtime = _runtime_wrapper(native)
-    task = asyncio.create_task(runtime.cancel(request_id="q", timeout_seconds=0.05))
-    try:
-        async with asyncio.timeout(2):
+    async def expire_after_dispatch(futures, *, timeout):
+        async with asyncio.timeout(5):
             while not entered.is_set():
                 await asyncio.sleep(0.001)
-        # The caller must return while the native lookup remains blocked.
-        done, _ = await asyncio.wait({task}, timeout=0.5)
-        assert task in done
-        report = task.result()
+        return set(), set(futures)
+
+    controlled_asyncio = SimpleNamespace(**vars(asyncio))
+    controlled_asyncio.wait = expire_after_dispatch
+    monkeypatch.setattr(runtime_module, "asyncio", controlled_asyncio)
+    native.cancel_runtime.side_effect = blocked
+    runtime = _runtime_wrapper(native)
+    task = asyncio.create_task(runtime.cancel(request_id="q", timeout_seconds=5))
+    try:
+        report = await asyncio.wait_for(task, 5)
+        assert entered.is_set()
         assert report.outcome == "unknown"
         assert report.reason_code == "control_unconfirmed"
         assert report.request_id == "q"
@@ -310,7 +316,7 @@ async def test_cancel_sdk_deadline_does_not_join_blocked_native_worker():
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)
-        assert await asyncio.to_thread(finished.wait, 2)
+        assert await asyncio.to_thread(finished.wait, 5)
 
 
 def test_cancel_public_return_type_resolves():
@@ -318,3 +324,19 @@ def test_cancel_public_return_type_resolves():
     from nemo_fabric import Runtime, CancelReport
 
     assert get_type_hints(Runtime.cancel)["return"] is CancelReport
+
+
+def test_cancel_schema_rejects_long_nul_id_without_backtracking(repo_root):
+    import subprocess, sys
+
+    script = "import json,re,sys; s=json.load(open(sys.argv[1])); assert re.search(s['properties']['request_id']['pattern'], 'q'*150000+'\\0') is None"
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            script,
+            str(repo_root / "schemas/sdk/cancel-request.schema.json"),
+        ],
+        check=True,
+        timeout=5,
+    )

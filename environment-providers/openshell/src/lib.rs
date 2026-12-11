@@ -349,7 +349,7 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
     let health_budget = command
         .check_timeout()
         .map(|seconds| Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX));
-    let control_expiry = if matches!(&command, TaskCommand::Steer { .. }) {
+    let control_expiry = if matches!(&command, TaskCommand::Steer { .. } | TaskCommand::Cancel { .. }) {
         let expiry = std::time::SystemTime::now()
             .checked_add(health_budget.expect("control budget"))
             .and_then(|expiry| expiry.duration_since(std::time::UNIX_EPOCH).ok())
@@ -401,7 +401,7 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
                 "SDK command payload could not be encoded",
             )
         })?;
-    let request_limit = if operation == "steer" {
+    let request_limit = if matches!(operation, "steer" | "cancel") {
         512 * 1024 + 16 * 1024
     } else {
         512 * 1024
@@ -2888,6 +2888,16 @@ mod tests {
     use miniz_oxide::deflate::compress_to_vec_zlib;
 
     #[test]
+    fn cancel_timeout_keeps_guest_effect_evidence() {
+        for effects in ["none", "unknown"] {
+            let encoded = serde_json::to_vec(&json!({"operation":"cancel","status":"failed","changed":null,"result":null,"error":{"code":"control_timeout","stage":"cancel","effects":effects,"message":"private"}})).unwrap();
+            let result = decode_sdk_command_response("cancel", 1, &encoded).unwrap();
+            assert_eq!(result["error"]["code"], "control_timeout");
+            assert_eq!(result["error"]["effects"], effects);
+        }
+    }
+
+    #[test]
     fn control_timeout_keeps_guest_effect_evidence() {
         for effects in ["none", "unknown"] {
             let encoded = serde_json::to_vec(&json!({"operation":"steer","status":"failed","changed":null,"result":null,"error":{"code":"control_timeout","stage":"steer","effects":effects,"message":"private"}})).unwrap();
@@ -4157,7 +4167,11 @@ mod tests {
             .expect("guest must receive provider expiry")
             .parse()
             .unwrap();
-        assert!(expiry >= started + 2900 && expiry <= started + 3100);
+        let finished = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        assert!(expiry >= started + 3000 && expiry <= finished + 3000);
     }
 
     #[tokio::test]

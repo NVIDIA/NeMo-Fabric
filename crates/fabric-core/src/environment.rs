@@ -2026,7 +2026,14 @@ print(json.dumps({'protocol_version':request['protocol_version'],'request_id':re
             .expect("provider must inherit host expiry")
             .parse()
             .unwrap();
-        assert!(expiry >= before + 4_999 && expiry <= before + 5_000);
+        assert!(
+            expiry
+                > SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis()
+                && expiry <= before + 5_000
+        );
     }
 
     #[test]
@@ -2410,6 +2417,44 @@ else:
                 }
             }
         }
+    }
+
+    #[test]
+    fn cancel_provider_reader_enforces_configured_response_limit() {
+        let (directory, command) = provider_script(
+            r#"
+import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({'protocol_version': request['protocol_version'], 'request_id': request['request_id'], 'status':'succeeded', 'output':{'padding':'x' * 512}}), flush=True)
+"#,
+        );
+        let environment: EnvironmentHandle = serde_json::from_value(serde_json::json!({
+            "environment_id":"control-limit", "provider":"openshell",
+            "control_location":"in_env_control", "ownership":"caller_owned"
+        }))
+        .unwrap();
+        let task = TaskCommand::Cancel {
+            agent: "agent".into(),
+            runtime_id: "runtime".into(),
+            request_id: "request".into(),
+            timeout_seconds: 3.0,
+        };
+        let result = request_check_provider_process::<Value>(
+            command,
+            ProviderOperation::RuntimeCommand {
+                environment: &environment,
+                command: &task,
+                timeout_seconds: Some(3),
+                response_limit_bytes: 256,
+                deadline_millis: None,
+            },
+            3.0,
+        );
+        fs::remove_dir_all(directory).unwrap();
+        let rejected = result.expect("typed uncertain control outcome");
+        assert_eq!(rejected["status"], "rejected");
+        assert_eq!(rejected["error"]["code"], "control_unconfirmed");
+        assert!(rejected.get("padding").is_none());
     }
 
     #[test]

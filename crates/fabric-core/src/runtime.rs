@@ -321,6 +321,12 @@ pub struct RunResult {
 }
 
 impl RunResult {
+    /// Append cleanup events while preserving an already bounded SDK diagnostic.
+    #[doc(hidden)]
+    pub fn append_cleanup_events(&mut self, events: Vec<FabricEvent>) {
+        response_limits::append_cleanup_events(self, events);
+    }
+
     /// Enforce the response byte budget after the result has been finalized.
     /// A breach replaces returned payloads with a bounded limit diagnostic.
     pub fn enforce_response_limit(&mut self, limits: crate::config::ResponseLimits) -> Result<()> {
@@ -1224,7 +1230,7 @@ fn finish_run_result(
     stopped: Result<Vec<FabricEvent>>,
 ) -> Result<RunResult> {
     match stopped {
-        Ok(events) => result.events.extend(events),
+        Ok(events) => result.append_cleanup_events(events),
         Err(error) if result.status == RunStatus::Succeeded => {
             result.status = RunStatus::Failed;
             result.error = Some(ErrorInfo {
@@ -6778,6 +6784,34 @@ else:
     }
 
     #[test]
+    fn cleanup_keeps_cancelled_limit_diagnostics_canonical() {
+        let (root, mut plan) = local_host_plan("success");
+        let mut result = run_plan(&plan, RunRequest::text("test")).unwrap();
+        result.status = RunStatus::Cancelled;
+        response_limits::reject(&mut result, "max_response_bytes", 1, 1000, "RunResult");
+        plan.config.runtime.response_limits = Some(crate::ResponseLimits {
+            max_response_bytes: 1,
+            ..Default::default()
+        });
+        let result = finish_run_result(
+            &plan,
+            result,
+            Ok(vec![event_with_metadata(
+                "stop",
+                "stopped",
+                BTreeMap::new(),
+            )]),
+        )
+        .unwrap();
+        assert_eq!(
+            response_limits::terminal_status(&result),
+            RunStatus::Cancelled
+        );
+        assert!(result.events.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn queued_invocation_reads_storage_only_after_publication_changes() {
         let lock = Arc::new(Mutex::new(()));
         let guard = lock.lock().unwrap();
@@ -6873,6 +6907,37 @@ else:
             "reservation work must not force-stop an idle adapter"
         );
         assert!(result.unwrap()[0].metadata["code"].is_null());
+    }
+
+    #[test]
+    fn cancel_requires_the_descriptor_to_opt_in() {
+        let (root, mut plan) = local_host_plan("success");
+        plan.capabilities.cancellation = true;
+        assert!(
+            !plan
+                .adapter_descriptor
+                .as_ref()
+                .unwrap()
+                .descriptor
+                .capabilities
+                .cancellation
+        );
+        let runtime = start_runtime(&plan).unwrap();
+        let report = crate::cancel_runtime(
+            &plan,
+            &runtime,
+            &crate::CancelRequest {
+                request_id: "q".into(),
+                timeout_seconds: 1.0,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            report.outcome,
+            crate::runtime::cancel::CancelOutcome::Unsupported
+        );
+        stop_runtime(&plan, &runtime).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

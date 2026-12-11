@@ -752,7 +752,8 @@ async def _control_invocation(state, operation, request):
                     # Native acceptance remains known when observation is unavailable.
                     pass
             return {"outcome": "accepted", "reason_code": None}
-        accepted = await callback(context)
+        async with asyncio.timeout_at(deadline):
+            accepted = await callback(context)
         if not accepted:
             return result
         remaining = deadline - loop.time()

@@ -20,7 +20,7 @@ pytestmark = pytest.mark.usefixtures("requires_hermes_agent")
 @pytest.mark.parametrize("relay", [False, True])
 @pytest.mark.parametrize("keep_state", [False, True])
 async def test_cancel_native_model_request_then_follow_up(
-    health_model, tmp_path, relay, keep_state, nemo_relay
+    health_model, tmp_path, relay, keep_state, request
 ):
     endpoint, entered, release, requests = health_model
     os.environ["ADAPTER_PYTHON"] = sys.executable
@@ -28,6 +28,7 @@ async def test_cancel_native_model_request_then_follow_up(
     config.runtime.artifacts = str(tmp_path / "artifacts")
     config.runtime.keep_state = keep_state
     if relay:
+        request.getfixturevalue("nemo_relay")
         config = with_relay(config)
     fabric = Fabric()
     async with await fabric.start_runtime(config, base_dir=tmp_path) as runtime:
