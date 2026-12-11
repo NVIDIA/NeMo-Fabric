@@ -136,6 +136,10 @@ session in a trial. The task runner groups the files by ATIF `session_id`:
   Under `"canonical"` retention, each merged source is removed after the
   merged file is verified; one that cannot be removed stays in place with
   `retained: true` in its `merged` entry, and its artifact reference is kept.
+  A `continued_trajectory_ref` from one merged turn to the next is dropped,
+  since that turn is now in the merged file; one from the last turn to a file
+  outside the merge is kept, rewritten if needed to resolve from the agent
+  directory.
 - **Several sessions, one declared by the adapter.** Sessions found only after
   shutdown, such as Hermes's post-task skill review, are left in place and
   listed under `excluded` with reason `not_attributed_to_invocation`.
@@ -146,7 +150,11 @@ session in a trial. The task runner groups the files by ATIF `session_id`:
   and the turns' spans must not overlap; steps within one turn need not be
   in time order, because Relay can stamp a turn's closing step before the
   step that precedes it. A session in a single file is not checked for
-  timestamps.
+  timestamps. Merging is also ambiguous when a turn's
+  `continued_trajectory_ref` points to a merged turn other than the next one,
+  or leaves the merge before the last turn, and, where Relay records turn
+  scopes, when the files are not consecutive turns (`turn_index`) of one
+  session instance in time order.
 
 ### Trajectory Retention
 
