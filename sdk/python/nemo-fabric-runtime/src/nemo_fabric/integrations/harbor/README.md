@@ -123,11 +123,10 @@ task runner writes a `trajectory` verdict into `telemetry-validation.json`.
 After a completed run, the host fetches that verdict and the canonical file,
 checks the hash and Harbor's `Trajectory` model, and raises
 `FabricTrajectoryError` with a `trajectory_*` code when the trajectory is not
-usable. Harbor 0.28 has no error policy for `FabricTrajectoryError`, so it
-applies its default for unknown errors in both single-step and multi-step
-trials: the verifier still runs, its reward counts, and Harbor retries the
-trial when the job allows retries. The trial records the exception, so filter
-on it to exclude these trials from scores. The completed invocation's accounting is kept, invocation failures take
+usable. Harbor records the error as `RuntimeRequestError` and applies that
+policy in single-step and multi-step trials: it skips the verifier, excludes the
+attempt's reward, and retries the trial when the job allows retries. The
+exception message keeps the `trajectory_*` code. The completed invocation's accounting is kept, invocation failures take
 precedence, and the verdict is recorded as `metadata.fabric.trajectory_evidence`.
 The recorded SHA-256 covers the task-side `trajectory.json` before Harbor's
 final credential scrub. Harbor may change the archived file's bytes when it
@@ -276,5 +275,3 @@ Harbor initializes one explicit host report with its application/integration, SD
   `fabric_model_config`. The bridge rejects Harbor's generic `base_url` and
   `reasoning_effort` options.
 - The bridge rejects `disable_web_search=true`.
-- A required trajectory records an unusable trajectory but does not prevent
-  scoring on Harbor 0.28. See [Required Trajectory](#required-trajectory).
