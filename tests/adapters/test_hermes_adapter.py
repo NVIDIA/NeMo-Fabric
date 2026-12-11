@@ -5302,12 +5302,20 @@ async def test_cancelled_preparation_wakes_reconnect_polling(started_hermes_runt
         return [{"name":"alpha","connected":False}]
     api.get_mcp_status.side_effect = status
     api.server_ready = None
+    waiting = asyncio.Event()
+
+    class ObservedWait(asyncio.Event):
+        async def wait(self):
+            waiting.set()
+            return await super().wait()
+
     runtime._preparation_cancellation = threading.Event()
-    runtime._preparation_cancel_wait = asyncio.Event()
+    runtime._preparation_cancel_wait = ObservedWait()
     monkeypatch.setattr(adapter,"MCP_RECONNECT_POLL_SECONDS",60)
     task = asyncio.create_task(runtime._wait_for_mcp_servers(api,{"alpha"}))
     try:
         assert await asyncio.to_thread(entered.wait,2)
+        await asyncio.wait_for(waiting.wait(), 2)
         runtime._preparation_cancellation.set()
         runtime._preparation_cancel_wait.set()
         assert await asyncio.wait_for(asyncio.shield(task),2) == {"alpha"}

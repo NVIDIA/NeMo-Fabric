@@ -7,7 +7,6 @@ import asyncio
 import json
 from pathlib import Path
 from examples.code_review_agent.config import with_relay
-import os
 import sys
 
 import pytest
@@ -20,10 +19,10 @@ pytestmark = pytest.mark.usefixtures("requires_hermes_agent")
 @pytest.mark.parametrize("relay", [False, True])
 @pytest.mark.parametrize("keep_state", [False, True])
 async def test_cancel_native_model_request_then_follow_up(
-    health_model, tmp_path, relay, keep_state, request
+    health_model, tmp_path, relay, keep_state, request, monkeypatch
 ):
     endpoint, entered, release, requests = health_model
-    os.environ["ADAPTER_PYTHON"] = sys.executable
+    monkeypatch.setenv("ADAPTER_PYTHON", sys.executable)
     config = _config(endpoint, tmp_path)
     config.runtime.artifacts = str(tmp_path / "artifacts")
     config.runtime.keep_state = keep_state
@@ -88,7 +87,7 @@ async def test_cancel_native_model_request_then_follow_up(
             await asyncio.gather(invocation, return_exceptions=True)
 
 
-async def test_cancel_native_terminal_tool_and_follow_up(api_server, tmp_path):
+async def test_cancel_native_terminal_tool_and_follow_up(api_server, tmp_path, monkeypatch):
     import requests
     import shlex
 
@@ -111,7 +110,7 @@ async def test_cancel_native_terminal_tool_and_follow_up(api_server, tmp_path):
         },
         timeout=5,
     ).raise_for_status()
-    os.environ["ADAPTER_PYTHON"] = sys.executable
+    monkeypatch.setenv("ADAPTER_PYTHON", sys.executable)
     config = _config(api_server + "/v1", tmp_path)
     config.tools.enabled = ["terminal"]
     config.runtime.artifacts = str(tmp_path / "artifacts")
@@ -154,10 +153,10 @@ async def test_cancel_native_terminal_tool_and_follow_up(api_server, tmp_path):
 
 
 async def test_cancel_isolates_runtimes_and_preserves_a_newer_invocation(
-    health_model, tmp_path
+    health_model, tmp_path, monkeypatch
 ):
     endpoint, entered, release, requests = health_model
-    os.environ["ADAPTER_PYTHON"] = sys.executable
+    monkeypatch.setenv("ADAPTER_PYTHON", sys.executable)
     other = tmp_path / "other"
     other.mkdir()
     first_config = _config(endpoint, tmp_path)

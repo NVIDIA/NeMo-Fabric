@@ -149,11 +149,11 @@ async def test_cancel_bypasses_saturated_default_executor():
     occupied = loop.run_in_executor(None, occupy)
     while not entered.is_set():
         await asyncio.sleep(0.001)
-    task = asyncio.create_task(runtime.cancel(request_id="q", timeout_seconds=0.05))
+    task = asyncio.create_task(runtime.cancel(request_id="q", timeout_seconds=3))
     try:
-        await asyncio.sleep(0.15)
-        assert task.done(), "canceling must bypass the shared executor"
-        assert (await task).outcome == "cancelled"
+        result = await asyncio.wait_for(asyncio.shield(task), 2)
+        assert not release.is_set(), "canceling must bypass the shared executor"
+        assert result.outcome == "cancelled"
     finally:
         release.set()
         try:

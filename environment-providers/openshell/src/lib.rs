@@ -349,7 +349,10 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
     let health_budget = command
         .check_timeout()
         .map(|seconds| Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX));
-    let control_expiry = if matches!(&command, TaskCommand::Steer { .. } | TaskCommand::Cancel { .. }) {
+    let control_expiry = if matches!(
+        &command,
+        TaskCommand::Steer { .. } | TaskCommand::Cancel { .. }
+    ) {
         let expiry = std::time::SystemTime::now()
             .checked_add(health_budget.expect("control budget"))
             .and_then(|expiry| expiry.duration_since(std::time::UNIX_EPOCH).ok())
@@ -1752,7 +1755,10 @@ impl TaskCommand {
         match self {
             Self::Steer {
                 timeout_seconds, ..
-            } | Self::Cancel { timeout_seconds, .. } => Some(*timeout_seconds),
+            }
+            | Self::Cancel {
+                timeout_seconds, ..
+            } => Some(*timeout_seconds),
             Self::Check {
                 timeout_seconds, ..
             } => Some(*timeout_seconds),

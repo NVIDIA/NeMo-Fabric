@@ -560,7 +560,17 @@ where
             ..
         }
     );
-    let control_stage = if matches!(&operation, ProviderOperation::RuntimeCommand {command:TaskCommand::Cancel {..},..}) {"cancel"} else {"steer"};
+    let control_stage = if matches!(
+        &operation,
+        ProviderOperation::RuntimeCommand {
+            command: TaskCommand::Cancel { .. },
+            ..
+        }
+    ) {
+        "cancel"
+    } else {
+        "steer"
+    };
     let response_limit = if is_check {
         operation.response_limit_bytes().min(16 * 1024)
     } else {
@@ -632,7 +642,12 @@ where
         })
         .map_err(FabricError::SerializeJson)?;
         let seconds = remaining()?.as_secs_f64();
-        if is_check || matches!(request["command"]["operation"].as_str(), Some("steer" | "cancel")) {
+        if is_check
+            || matches!(
+                request["command"]["operation"].as_str(),
+                Some("steer" | "cancel")
+            )
+        {
             request["command"]["timeout_seconds"] = Value::from(seconds);
         }
         request["timeout_seconds"] = Value::from(seconds.ceil().clamp(1.0, 320.0) as u64);
@@ -767,7 +782,10 @@ where
     };
     if let TaskCommand::Check {
         timeout_seconds, ..
-    } | TaskCommand::Cancel { timeout_seconds, .. } = task_command
+    }
+    | TaskCommand::Cancel {
+        timeout_seconds, ..
+    } = task_command
     {
         let budget = *timeout_seconds;
         return request_check_provider_process(command, operation, budget);
@@ -780,7 +798,10 @@ where
     }
     if let TaskCommand::Steer {
         timeout_seconds, ..
-    } | TaskCommand::Cancel { timeout_seconds, .. } = task_command
+    }
+    | TaskCommand::Cancel {
+        timeout_seconds, ..
+    } = task_command
     {
         return request_check_provider_process(command, operation, *timeout_seconds);
     }
@@ -791,7 +812,9 @@ where
         TaskCommand::Check { .. } | TaskCommand::Status { .. } | TaskCommand::Result { .. } => {
             unreachable!("reads use a separate provider process")
         }
-        TaskCommand::Steer { .. } | TaskCommand::Cancel { .. } => unreachable!("controls use a separate provider process"),
+        TaskCommand::Steer { .. } | TaskCommand::Cancel { .. } => {
+            unreachable!("controls use a separate provider process")
+        }
         TaskCommand::Start { .. } => (request_id.clone(), true, false),
         TaskCommand::Invoke { runtime_id, .. } => (runtime_id.clone(), false, false),
         TaskCommand::Stop { runtime_id, .. } => (runtime_id.clone(), false, true),
@@ -1977,7 +2000,7 @@ else: print(json.dumps({{'protocol_version': request['protocol_version'], 'reque
                 command: &task,
                 timeout_seconds: Some(1),
                 response_limit_bytes: MAX_PROVIDER_RESPONSE_BYTES,
-                    deadline_millis: None,
+                deadline_millis: None,
             },
             1.0,
         );

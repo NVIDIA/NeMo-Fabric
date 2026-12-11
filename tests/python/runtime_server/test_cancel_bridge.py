@@ -210,9 +210,11 @@ async def test_cancel_expired_before_connect_has_no_effects(monkeypatch, socket_
 
 
 @pytest.mark.skipif(transport.fcntl is None, reason="Unix socket transport")
-async def test_cancel_decode_cannot_confirm_after_deadline(monkeypatch, socket_path):
+@pytest.mark.parametrize("expired", [False, True])
+async def test_cancel_decode_cannot_confirm_after_deadline(monkeypatch, socket_path, expired):
     import json
     import time
+    from types import SimpleNamespace
     from nemo_fabric.runtime_server import protocol
 
     response = protocol.envelope(
@@ -241,14 +243,24 @@ async def test_cancel_decode_cannot_confirm_after_deadline(monkeypatch, socket_p
 
     validate = transport.validate_response
 
-    def slow_validate(*args, **kwargs):
+    clock_offset = 0.0
+    validated = False
+
+    def validate_and_advance_clock(*args, **kwargs):
+        nonlocal clock_offset, validated
         result = validate(*args, **kwargs)
-        time.sleep(0.15)
+        validated = True
+        if expired:
+            clock_offset += 20.0
         return result
 
     server = await asyncio.start_unix_server(handle, path=socket_path)
     try:
-        monkeypatch.setattr(transport, "validate_response", slow_validate)
+        monkeypatch.setattr(transport, "validate_response", validate_and_advance_clock)
+        monkeypatch.setattr(
+            transport, "time",
+            SimpleNamespace(monotonic=lambda: time.monotonic() + clock_offset),
+        )
         result = await transport.client(
             dict(
                 interface_version=2,
@@ -256,13 +268,18 @@ async def test_cancel_decode_cannot_confirm_after_deadline(monkeypatch, socket_p
                 agent="demo",
                 runtime_id="r",
                 request_id="q",
-                timeout_seconds=0.1,
+                timeout_seconds=10,
             ),
             socket_path=socket_path,
         )
-        assert result["status"] == "failed"
-        assert result["error"]["code"] == "control_timeout"
-        assert result["error"]["effects"] == "unknown"
+        assert validated
+        if expired:
+            assert result["status"] == "failed"
+            assert result["error"]["code"] == "control_timeout"
+            assert result["error"]["effects"] == "unknown"
+        else:
+            assert result["status"] == "succeeded"
+            assert result["result"]["outcome"] == "cancelled"
     finally:
         server.close()
         await server.wait_closed()

@@ -567,11 +567,11 @@ async def test_waiting_controls_preserve_health_capacity(
 
 @pytest.mark.parametrize("operation", ["steer", "cancel"])
 async def test_control_endpoint_is_available_without_health_hook(
-    tmp_path, health_runtime, health_exchange, operation
+    tmp_path, health_runtime, health_exchange, operation, monkeypatch
 ):
     import time
 
-    os.environ["FABRIC_HOME"] = str(tmp_path)
+    monkeypatch.setenv("FABRIC_HOME", str(tmp_path))
     del health_runtime.check
     setattr(health_runtime, operation, AsyncMock(return_value=True))
     state = lifecycle._HostState()
