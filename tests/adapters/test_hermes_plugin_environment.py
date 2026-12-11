@@ -646,6 +646,11 @@ def test_first_managed_write_recovers_shadowed_agent_alias(
     monkeypatch.setattr(
         plugins, "_directory_manifest_winners", lambda: {"browser/firecrawl": manifest}
     )
+    monkeypatch.setattr(
+        plugins,
+        "_manifest_selection_names",
+        lambda key, item: {key, item.name, "browser-firecrawl"},
+    )
 
     plugin_config.harness.settings = {
         "plugins": {"bundled": {"entries": {"browser/firecrawl": {"enabled": False}}}}
