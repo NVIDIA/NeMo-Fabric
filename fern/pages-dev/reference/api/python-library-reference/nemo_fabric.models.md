@@ -591,7 +591,7 @@ The model defines the following fields:
 | `input_schema` | `str \| None` | No | `None` | — | — |
 | `output_schema` | `str \| None` | No | `None` | — | — |
 | `artifacts` | `str \| Path \| None` | No | `None` | — | — |
-| `timeout_seconds` | `float \| None` | No | `None` | `Gt(gt=0), AllowInfNan(allow_inf_nan=False)` | — |
+| `timeout_seconds` | `float \| None` | No | `None` | `Gt(gt=0), _PydanticGeneralMetadata(allow_inf_nan=False)` | — |
 | `max_turns` | `int \| None` | No | `None` | `Gt(gt=0), Le(le=4294967295)` | — |
 | `response_limits` | `ResponseLimits \| None` | No | `None` | — | — |
 
