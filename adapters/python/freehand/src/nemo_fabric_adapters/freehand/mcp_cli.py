@@ -15,19 +15,19 @@ def main():
     from freehand import mcp
     from freehand.cli import main as native_main
 
-    native_open_client = mcp.open_client
+    native_http_init = mcp.Http.__init__
 
-    def open_client(name, spec, *args, **kwargs):
-        # Configure the selected server, not a union of unrelated gateway users.
-        headers = mcp_header_origins({name: spec})
+    def http_init(client, spec):
+        native_http_init(client, spec)
+        # Cover every native HTTP client, including the CLI's daemon path.
+        headers = mcp_header_origins({"selected": spec})
         install_opener(protect_opener(build_opener(), headers_by_origin=headers))
-        return native_open_client(name, spec, *args, **kwargs)
 
-    mcp.open_client = open_client
+    mcp.Http.__init__ = http_init
     try:
         return native_main(["mcp", *sys.argv[1:]])
     finally:
-        mcp.open_client = native_open_client
+        mcp.Http.__init__ = native_http_init
 
 
 if __name__ == "__main__":
