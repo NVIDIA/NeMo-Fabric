@@ -9,7 +9,7 @@ This profile runs Harbor → NVIDIA NeMo Fabric → Freehand → a live model �
 
 ## Prepare the Task and Wheels
 
-Run from the repository root with the revision committed. Build portable wheels with `just wheels`, then stage only the packages this profile needs:
+Run from the repository root with the revision committed. Install the [source-build prerequisites](../../../../CONTRIBUTING.md#source-development), including `just` >= 1.50.0 and Rust. Build portable wheels with `just wheels`, then stage only the packages this profile needs:
 
 ```bash
 mkdir -p "$PWD/.tmp"

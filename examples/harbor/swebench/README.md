@@ -529,7 +529,7 @@ respects model and Docker resource limits.
 
 ## Freehand
 
-The Freehand profile uses the same Django task and verifier with a separate Python 3.12 NeMo Fabric environment and `freehand-ai==0.1.2`. Benchmark commands retain the testbed Python on `PATH`. Build portable NeMo Fabric wheels from the committed revision in a subshell outside the shared Harbor environment:
+The Freehand profile uses the same Django task and verifier with a separate Python 3.12 NeMo Fabric environment and `freehand-ai==0.1.2`. Benchmark commands retain the testbed Python on `PATH`. Install the [source-build prerequisites](../../../CONTRIBUTING.md#source-development), including `just` >= 1.50.0 and Rust. Build portable NeMo Fabric wheels from the committed revision in a subshell outside the shared Harbor environment:
 
 ```bash
 (
@@ -538,7 +538,7 @@ The Freehand profile uses the same Django task and verifier with a separate Pyth
 )
 ```
 
-The setup below installs that same noneditable wheel set on the host and task:
+For both authenticated and unauthenticated runs, first export `FREEHAND_BASE_URL` to the actual model endpoint reachable from the task container. The setup below requires that URL and installs the same noneditable wheel set on the host and task:
 
 ```bash
 export FABRIC_WHEELS_DIR="$PWD/dist"
@@ -560,7 +560,8 @@ bash examples/harbor/swebench/prepare_freehand_swebench.sh
 export TMPDIR="$FREEHAND_SWEBENCH_RUN_ROOT/tmp"
 mkdir -p "$TMPDIR"
 export FREEHAND_MODEL="your-served-model-id"
-export FREEHAND_BASE_URL="${FREEHAND_BASE_URL:-http://model-server:8000/v1}"
+: "${FREEHAND_BASE_URL:?Export the model endpoint reachable from the task container}"
+export FREEHAND_BASE_URL
 export FREEHAND_AUTH="${FREEHAND_AUTH:-none}"
 export FREEHAND_MODEL_CONFIG="$(python3 - <<'PY'
 import json, os
