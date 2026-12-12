@@ -7,7 +7,7 @@ import os
 import re
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import BaseHandler, HTTPRedirectHandler
+from urllib.request import BaseHandler, HTTPRedirectHandler, ProxyHandler
 
 from nemo_fabric_adapters.common.lifecycle import LifecycleError
 
@@ -127,7 +127,25 @@ class CredentialRedirectPolicy(HTTPRedirectHandler):
         return super().redirect_request(request, fp, code, message, headers, newurl)
 
 
+def _direct_loopback_proxy(http_open, headers_by_origin):
+    def open_proxy(request):
+        if (
+            request.type == "http"
+            and _credentialed(request, headers_by_origin)
+            and re.match(CREDENTIAL_URL_PATTERN, request.full_url)
+        ):
+            return None  # Connect directly; never expose a local credential to a proxy.
+        return http_open(request)
+
+    return open_proxy
+
+
 def protect_opener(opener, *, headers_by_origin=None):
+    for handler in opener.handlers:
+        if isinstance(handler, ProxyHandler) and hasattr(handler, "http_open"):
+            handler.http_open = _direct_loopback_proxy(
+                handler.http_open, headers_by_origin
+            )
     opener.add_handler(CredentialRequestPolicy(headers_by_origin))
     opener.add_handler(CredentialRedirectPolicy(headers_by_origin))
     return opener
@@ -141,6 +159,13 @@ def protect_anthropic_client(client, base_url):
         # Request hooks run before every hop, including followed redirects.
         if _origin(str(request.url)) != origin:
             raise ValueError("Cross-origin credential redirect blocked")
+        if request.url.scheme == "http" and (
+            client._client._transport_for_url(request.url)
+            is not client._client._transport
+        ):
+            raise ValueError(
+                "Credentialed loopback HTTP requires a direct connection; configure NO_PROXY"
+            )
 
     client._client.event_hooks["request"].append(check_origin)
     return client

@@ -18,6 +18,13 @@ from nemo_fabric_adapters.freehand.transport import (
 )
 
 
+def _finite(value):
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 _native_opener = getattr(
     providers, "_fabric_native_opener", providers._abortable_opener
 )
@@ -148,9 +155,22 @@ class FabricAgent(Agent):
                 if name == "cost_usd"
                 else type(value) is int
             )
-            if not valid or value < 0 or not math.isfinite(value):
+            if not valid or value < 0 or not _finite(value):
                 self.usage_known[name] = False
             else:
                 self.usage_totals[name] += value
         self.observed_calls += 1
-        super().account(response)
+        # Keep unrepresentable provider counters out of the native meter too.
+        # The response and its answer/history remain unchanged.
+        meter_usage = dict(usage)
+        for name in ("input_tokens_details", "output_tokens_details"):
+            meter_usage[name] = dict(usage.get(name) or {})
+        for counters in (
+            meter_usage,
+            meter_usage["input_tokens_details"],
+            meter_usage["output_tokens_details"],
+        ):
+            for name, value in counters.items():
+                if type(value) in (int, float) and not _finite(value):
+                    counters[name] = None
+        super().account({**response, "usage": meter_usage})

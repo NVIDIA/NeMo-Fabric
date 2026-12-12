@@ -50,6 +50,7 @@ def test_credential_endpoint_policy(url, credentialed, allowed):
 @pytest.fixture(name="redirect_servers")
 def redirect_servers_fixture():
     received = []
+    redirects = []
 
     class RedirectHandler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -57,6 +58,7 @@ def redirect_servers_fixture():
             # the connection while urllib consumes the redirect response.
             self.rfile.read(int(self.headers.get("Content-Length", "0")))
             if self.path.startswith("/redirect"):
+                redirects.append(dict(self.headers))
                 self.send_response(302)
                 self.send_header(
                     "Location",
@@ -99,6 +101,7 @@ def redirect_servers_fixture():
             received,
             origin.server_port,
             target.server_port,
+            redirects,
         )
     finally:
         for server in (origin, target):
@@ -120,7 +123,7 @@ def redirect_servers_fixture():
 def test_credentials_stay_on_origin(
     redirect_servers, native, path, credentialed, blocked, request
 ):
-    url, received, origin, target = redirect_servers
+    url, received, origin, target, _ = redirect_servers
     if native:
         request.getfixturevalue("requires_freehand")
         from nemo_fabric_adapters.freehand import native as integration
@@ -155,7 +158,10 @@ def test_credentials_stay_on_origin(
     "header", ["Authorization", "User-Agent", "session_id", "x-session-id"]
 )
 def test_native_mcp_cli_blocks_credential_redirect(redirect_servers, tmp_path, header):
-    url, received, _, _ = redirect_servers
+    url, received, _, proxy, redirects = redirect_servers
+    os.environ["http_proxy"] = f"http://127.0.0.1:{proxy}"
+    os.environ["HTTP_PROXY"] = os.environ["http_proxy"]
+    os.environ["no_proxy"] = os.environ["NO_PROXY"] = ""
     home = tmp_path / "home"
     home.mkdir()
     (home / "config.json").write_text(
@@ -184,6 +190,11 @@ def test_native_mcp_cli_blocks_credential_redirect(redirect_servers, tmp_path, h
         timeout=10,
     )
     assert result.returncode != 0
+    assert len(redirects) == 1
+    assert {k.lower(): v for k, v in redirects[0].items()}[
+        header.lower()
+    ] == "Bearer fixture"
+    assert "HTTP 403" in result.stderr + result.stdout
     assert received == []
     assert "fixture" not in result.stderr
 
@@ -243,7 +254,7 @@ def test_anthropic_sdk_credentials_stay_on_origin(redirect_servers, path, blocke
     from nemo_fabric_adapters.freehand import native as integration
     from freehand.runtime import providers
 
-    url, received, origin, _ = redirect_servers
+    url, received, origin, _, _ = redirect_servers
     client = providers.anthropic_client("fixture", url, timeout=2)
     try:
         if blocked:
@@ -272,3 +283,97 @@ def test_endpoint_expansion_preserves_literal_url_paths(monkeypatch, value, expe
     monkeypatch.setenv("FREEHAND_TEST_ENDPOINT", "https://example.test/v1")
     monkeypatch.delenv("FREEHAND_TEST_MISSING_ENDPOINT", raising=False)
     assert resolve_endpoint(value) == expected
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("credentialed", [False, True])
+def test_loopback_credentials_bypass_environment_proxy(
+    redirect_servers, native, credentialed, request
+):
+    url, received, origin, proxy, _ = redirect_servers
+    os.environ["http_proxy"] = f"http://127.0.0.1:{proxy}"
+    os.environ["HTTP_PROXY"] = os.environ["http_proxy"]
+    os.environ["no_proxy"] = os.environ["NO_PROXY"] = ""
+    if native:
+        request.getfixturevalue("requires_freehand")
+        from nemo_fabric_adapters.freehand import native as integration
+        from freehand.runtime import providers
+
+        opener = providers._abortable_opener(SimpleNamespace(track=lambda sock: sock))
+    else:
+        opener = protect_opener(build_opener())
+    headers = {"Authorization": "Bearer fixture"} if credentialed else {}
+    with opener.open(
+        Request(url + "/ok", data=b"{}", headers=headers), timeout=3
+    ) as response:
+        assert response.status == 200
+    assert received == [
+        (origin if credentialed else proxy, "Bearer fixture" if credentialed else None)
+    ]
+
+
+@pytest.mark.usefixtures("requires_freehand")
+@pytest.mark.parametrize(
+    "hostname,blocked", [("127.0.0.1", False), ("inference.localhost", True)]
+)
+def test_anthropic_loopback_credentials_do_not_reach_proxy(
+    redirect_servers, hostname, blocked
+):
+    from nemo_fabric_adapters.freehand import native as integration
+    from freehand.runtime import providers
+
+    url, received, origin, proxy, _ = redirect_servers
+    url = url.replace("127.0.0.1", hostname)
+    os.environ["http_proxy"] = f"http://127.0.0.1:{proxy}"
+    os.environ["HTTP_PROXY"] = os.environ["http_proxy"]
+    os.environ["no_proxy"] = os.environ["NO_PROXY"] = ""
+    client = providers.anthropic_client("fixture", url, timeout=2)
+    try:
+        if blocked:
+            with pytest.raises(ValueError, match="direct connection"):
+                client._client.get(url + "/ok", headers={"X-Api-Key": "fixture"})
+            assert received == []
+        else:
+            response = client._client.get(url + "/ok", headers={"X-Api-Key": "fixture"})
+            assert response.status_code == 200
+            assert received == [(origin, "fixture")]
+    finally:
+        client.close()
+
+
+@pytest.mark.usefixtures("requires_freehand")
+def test_mcp_gateway_credentials_are_scoped_to_selected_server(
+    redirect_servers, tmp_path
+):
+    url, received, _, target, redirects = redirect_servers
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.json").write_text(
+        json.dumps(
+            {
+                "mcp_servers": {
+                    "private": {
+                        "url": url + "/private",
+                        "headers": {"User-Agent": "Bearer fixture"},
+                    },
+                    "public": {"url": url + "/redirect-cross"},
+                }
+            }
+        )
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "nemo_fabric_adapters.freehand.mcp_cli",
+            "tools",
+            "public",
+        ],
+        env={**os.environ, "FREEHAND_HOME": str(home)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert len(redirects) == 1
+    assert received == [(target, None)]
+    assert "HTTP 403" not in result.stderr + result.stdout

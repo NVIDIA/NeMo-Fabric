@@ -587,6 +587,16 @@ async def test_native_evidence_survives_stop_and_keeps_prior_invocations(
             "native_transcript",
             "native_journal",
         }
+        assert {artifact.kind for artifact in second.artifacts} == {
+            "native_transcript",
+            "native_journal",
+        }
+        second_transcript = next(
+            Path(context.artifacts.root) / artifact.path
+            for artifact in second.artifacts
+            if artifact.kind == "native_transcript"
+        )
+        assert "Second evidence." in second_transcript.read_text()
         assert not set(artifact.path for artifact in first.artifacts).intersection(
             artifact.path for artifact in second.artifacts
         )
@@ -775,25 +785,35 @@ async def test_caller_cancellation_finishes_native_work(runtime, context, monkey
 async def test_unconfirmed_cleanup_keeps_state_until_worker_finishes(
     runtime, context, monkeypatch, model_reply
 ):
-    release = threading.Event()
+    entered, release = threading.Event(), threading.Event()
 
     def blocked_send(*_):
-        assert release.wait(3)
+        entered.set()
+        release.wait()
         return model_reply
 
     monkeypatch.setattr(runtime._agent.provider, "send", blocked_send)
     monkeypatch.setattr(adapter, "_CLEANUP_SECONDS", 0.01)
-    context.deadline_millis = int((time.time() + 0.1) * 1000)
+    deadline = asyncio.timeout(None)
+    monkeypatch.setattr(adapter.asyncio, "timeout_at", lambda _: deadline)
     root = Path(runtime._directory.name)
+    pending = asyncio.create_task(
+        runtime.invoke(contract.AgentRunRequest(input="Wait."), context)
+    )
     try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        deadline.reschedule(asyncio.get_running_loop().time())
         with pytest.raises(lifecycle.LifecycleError) as caught:
-            await runtime.invoke(contract.AgentRunRequest(input="Wait."), context)
+            await pending
         assert caught.value.code == "cleanup_unconfirmed"
         assert root.exists()
         assert runtime._task is not None
     finally:
         release.set()
-        await asyncio.wait_for(asyncio.shield(runtime._task), 3)
+        if runtime._task is not None:
+            await asyncio.wait_for(asyncio.shield(runtime._task), 5)
+        if not pending.done():
+            await pending
     await runtime.stop()
     assert not root.exists()
 
@@ -1201,6 +1221,7 @@ async def test_incomplete_evidence_copy_is_removed(
     [
         (2**63, 2**63, 2**63),
         (2**64, 4, None),
+        (10**400, 4, None),
     ],
 )
 async def test_usage_overflow_keeps_answer_and_runtime(
