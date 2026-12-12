@@ -170,7 +170,7 @@ async def test_disable_skips_host_and_adapter_metadata_work(
     def lookup(name):
         Path("""
             + repr(str(marker))
-            + """).write_text(name)
+            + """).touch()
         return original(name)
     importlib.metadata.distribution = lookup
     lifecycle.serve(ShimRuntime)""",
@@ -192,7 +192,7 @@ async def test_disable_skips_host_and_adapter_metadata_work(
         config, base_dir=hermes_shim_agent_dir, input="positive control"
     )
     assert enabled.status == "succeeded"
-    assert marker.read_text()
+    assert marker.is_file()
     marker.unlink()
     monkeypatch.setattr(sdk_provenance, "sdk_snapshot", unexpected)
     config.provenance.enabled = False
