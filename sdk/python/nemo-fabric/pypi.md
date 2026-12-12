@@ -62,7 +62,7 @@ NeMo Fabric includes adapters for the following harnesses and execution targets.
 | [Qwen Code](https://www.npmjs.com/package/nemo-fabric-adapters-qwen) | ✅ | ✅ | ✅ | — | — |
 | [Remote Agent](https://pypi.org/project/nemo-fabric-adapters-remote-agent/) | — | — | — | ✅ | — |
 
-Native interfaces: harness-native API, dashboard, or TUI access enabled through Fabric.
+Native interfaces: harness-native API, dashboard, or TUI access enabled through NeMo Fabric.
 
 ✅ Supported · — Not supported. Support may come through normalized configuration, native harness behavior, or a specific target. Refer to each adapter guide or the [complete compatibility matrix](https://github.com/NVIDIA/NeMo-Fabric/blob/main/adapters/README.md#configuration-compatibility) for details and limitations.
 
