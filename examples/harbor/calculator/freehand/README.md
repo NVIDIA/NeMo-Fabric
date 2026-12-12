@@ -9,9 +9,13 @@ This profile runs Harbor → NVIDIA NeMo Fabric → Freehand → a live model �
 
 ## Prepare the Task and Wheels
 
-Run from the repository root with the revision committed. Install the [source-build prerequisites](../../../../CONTRIBUTING.md#source-development), including `just` >= 1.50.0 and Rust. Build portable wheels with `just wheels`, then stage only the packages this profile needs:
+Run from the repository root with the revision committed. Install the [source-build prerequisites](../../../../CONTRIBUTING.md#source-development), including `just` >= 1.50.0 and Rust. Build portable wheels outside the shared Harbor environment, then stage only the packages this profile needs:
 
 ```bash
+(
+  unset UV_PROJECT_ENVIRONMENT VIRTUAL_ENV
+  just wheels
+)
 mkdir -p "$PWD/.tmp"
 export FREEHAND_RUN_ROOT="$(mktemp -d "$PWD/.tmp/freehand-harbor.XXXXXX")"
 export TASK_DIR="$FREEHAND_RUN_ROOT/task"
@@ -89,3 +93,17 @@ Run the public Harbor CLI with one attempt and explicit NeMo Fabric settings:
 Inspect `jobs/freehand-live/result.json` and the trial's normalized NeMo Fabric result and verifier logs. The expected result is one completed trial, zero exceptions, and reward 1.0. Harbor's CLI exit code alone does not prove a trial passed. This calculator smoke does not establish full-catalog or benchmark qualification.
 
 The optional [replay helper](./run.sh) automates these steps, records source/image/wheel identities, and fails if Harbor reports a trial error. It accepts `FABRIC_WHEELS_DIR`, `FREEHAND_BASE_URL`, `FREEHAND_MODEL`, `FREEHAND_AUTH` (default `none`, or `api_key` with `MODEL_API_KEY`), and optional `HARBOR_BIN` and `FREEHAND_RUN_ROOT` environment variables.
+
+
+After preparing the host above, run the helper with that Harbor executable and a fresh evidence directory:
+
+```bash
+(
+  export FABRIC_WHEELS_DIR="$PWD/dist"
+  export HARBOR_BIN="$FREEHAND_RUN_ROOT/host/bin/harbor"
+  unset FREEHAND_RUN_ROOT
+  bash examples/harbor/calculator/freehand/run.sh
+)
+```
+
+Keep the model connection exports from the setup above. For API-key access, also export `MODEL_API_KEY` through your normal credential source before launching the helper.
