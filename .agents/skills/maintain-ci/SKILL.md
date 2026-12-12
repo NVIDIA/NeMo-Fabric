@@ -77,6 +77,26 @@ reliability, or reproducibility.
 
 ## Validation
 
+The blocking dependency-audits CI job runs every maintained Python project with
+`just audit-python` and the full Rust feature graph with
+`bash scripts/lint/check_cargo_dependencies.sh`. These commands use uv 0.13.4
+and cargo-deny 0.19.1, pinned in `ci_check.yml`, then apply
+`scripts/ci/check_dependency_audits.py` to their structured findings.
+
+High and Critical ratings fail by default. Scanner errors, malformed output and
+severity lookup failures also fail. Lower ratings and unrated advisories remain
+visible without blocking. Published OSV/GitHub ratings take precedence; records
+without a rating use CVSS v3 base scores. Scored formats without a supported
+rating/calculator fail instead of being silently skipped. The disclosed orjson
+critical-priority CVEs explicitly block even without a published severity.
+No advisory is hidden and no ignored-advisory list is added.
+
+Local hooks remain manual: install the pinned tools, then run
+`pre-commit run --hook-stage manual uv-audit --all-files` or
+`pre-commit run --hook-stage manual cargo-deny --all-files`.
+Python/Rust license and attribution checks remain separate in the existing
+`attributions-python`, `attributions-rust` and `license-diff` hooks.
+
 Start with the narrowest useful checks:
 
 ```bash
@@ -105,6 +125,8 @@ source instead of assuming local success proves remote success.
 - `.gitlab-ci.yml`
 - `RELEASING.md`
 - `Cargo.lock`
+- `deny.toml`
+- `scripts/lint/check_cargo_dependencies.sh`
 - `uv.lock`
 - `docs/package-lock.json`
 - `justfile`

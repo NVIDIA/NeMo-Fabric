@@ -530,6 +530,10 @@ lock-python:
         uv lock --project "$project"
     done
 
+# Audit every maintained Python lockfile; High/Critical findings fail by default.
+audit-python:
+    python3 scripts/ci/check_dependency_audits.py python {{ python_projects }}
+
 # Refresh the metadata-only catalog from adapter-owned descriptors.
 adapter-catalog:
     uv run --no-project python scripts/ci/generate_adapter_catalog.py
