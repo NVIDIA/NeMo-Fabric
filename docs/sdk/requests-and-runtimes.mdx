@@ -66,7 +66,7 @@ print(first.status, second.status)
 The adapter reuses its native state between calls. Codex maps the calls to turns
 on one live thread, Deep Agents invokes one compiled graph and checkpointer,
 Hermes Agent reuses one agent and session database, and Claude keeps one connected SDK
-client. Durable Hermes conversations expose their native identifier inside an
+client. Durable Hermes, OpenClaw, and Pi conversations expose their native identifier inside an
 opaque `SessionRef`.  NeMo Fabric does not interpret that identifier.
 
 Buffered runtime shutdown can interrupt an active invocation on supported Unix and Windows hosts. Windows shutdown requires an owned process job to confirm descendant cleanup. `Runtime.stop()` waits for the interrupted invocation to settle before reporting stopped. Cleanup errors retain ownership for retry; the runtime server blocks replacement for the same agent until cleanup succeeds. Streaming shutdown continues to use the stream lifecycle. An invocation interrupted by a requested stop reports `interrupted`; genuine host crashes still report `host_crashed`. Cleanup confirms processes that remain in Fabric’s owned host tree. The sandbox supervisor must terminate processes that detached before Fabric captured that tree.
@@ -95,7 +95,7 @@ The operating system releases the lock after all copies of the lock have closed:
 - **Windows:** Adapter hosts do not inherit the lock. Only the NeMo Fabric process holds the lock, so the folder becomes available if that process exits while an adapter host is still running.
 - **Detached processes:** A native process can continue accessing the state folder after all lock descriptors close. A replacement runtime can then acquire the lock while the detached process still writes to the folder.
 
-Planning fails without an artifact directory or for an adapter that doesn't declare `runtime.keep_state`. The Hermes Agent and OpenClaw adapters declare `runtime.keep_state`.
+Planning fails without an artifact directory or for an adapter that doesn't declare `runtime.keep_state`. The Hermes Agent, OpenClaw, and Pi adapters declare `runtime.keep_state`; refer to the [Pi guide](../integrations/harness/pi/pi.mdx#keep-state-across-runtimes) for what Pi keeps.
 See the [OpenClaw cold resume guide](https://github.com/NVIDIA/NeMo-Fabric/blob/main/adapters/python/openclaw/README.md#cold-resume)
 for native Gateway and service behavior.
 
@@ -180,6 +180,16 @@ Hermes native interface children retain the state
 lock when their adapter host exits, so a surviving writer prevents replacement.
 These controls do not change how the native Hermes API or dashboard chooses
 conversations or accepts work.
+
+### Resume a Pi Conversation
+
+The Pi adapter declares `session_resume` for its embedded SDK session. The `SessionRef` format, error codes, storage rules, and recovery acknowledgment described for Hermes also apply to Pi, with these differences:
+
+- **Reference at startup:** With `runtime.keep_state` enabled, a Pi runtime returns a durable `Runtime.session_ref` at startup, before the first prompt.
+- **History only:** Pi restores conversation history only. The model, credentials, tools, skills, extensions, MCP servers, and Relay setup come from the current configuration, and the current workspace becomes the session's working directory.
+- **SDK session only:** A Pi runtime that runs the terminal interface (`harness.settings.sdk.enabled: false`) rejects `session_ref` with `session_resume_unsupported`.
+
+Refer to [Resume a Saved SDK Conversation](../integrations/harness/pi/pi-sdk.mdx#resume-a-saved-sdk-conversation) for a Pi example, the state to retain, validation, and recovery details.
 
 
 ## Recorded Runtime Status
