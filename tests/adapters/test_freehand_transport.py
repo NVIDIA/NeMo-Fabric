@@ -151,7 +151,9 @@ def test_credentials_stay_on_origin(
 
 
 @pytest.mark.usefixtures("requires_freehand")
-@pytest.mark.parametrize("header", ["Authorization", "User-Agent"])
+@pytest.mark.parametrize(
+    "header", ["Authorization", "User-Agent", "session_id", "x-session-id"]
+)
 def test_native_mcp_cli_blocks_credential_redirect(redirect_servers, tmp_path, header):
     url, received, _, _ = redirect_servers
     home = tmp_path / "home"
