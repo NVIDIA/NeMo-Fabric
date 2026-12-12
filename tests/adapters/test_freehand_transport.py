@@ -53,6 +53,9 @@ def redirect_servers_fixture():
 
     class RedirectHandler(BaseHTTPRequestHandler):
         def do_GET(self):
+            # Drain POST bodies before closing so macOS/Windows do not reset
+            # the connection while urllib consumes the redirect response.
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
             if self.path.startswith("/redirect"):
                 self.send_response(302)
                 self.send_header(
@@ -61,6 +64,7 @@ def redirect_servers_fixture():
                     if self.path == "/redirect-same"
                     else f"http://127.0.0.1:{target.server_port}/ok",
                 )
+                self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
             received.append(
@@ -70,6 +74,7 @@ def redirect_servers_fixture():
                 )
             )
             self.send_response(200)
+            self.send_header("Content-Length", "2")
             self.end_headers()
             self.wfile.write(b"{}")
 
