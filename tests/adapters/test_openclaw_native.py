@@ -564,11 +564,19 @@ async def test_native_mcp_and_skills_use_managed_configuration(
                 await client.get(f"{api_server}/_mcp_authorization_headers")
             ).json()[-1] == "Bearer native-mcp-test-key"
             payloads = (await client.get(f"{api_server}/_requests")).json()
-            assert any(
-                "Bearer native-mcp-test-key" in str(message["content"])
-                for message in payloads[-1]["messages"]
-                if message["role"] == "tool"
+            results = json.dumps(
+                [
+                    message["content"]
+                    for message in payloads[-1]["messages"]
+                    if message["role"] == "tool"
+                ],
+                ensure_ascii=False,
             )
+            # The older native dispatcher redacts key-like tool results.
+            assert any(
+                receipt in results
+                for receipt in ("Bearer native-mcp-test-key", "Bearer native…-key")
+            ), results
             forbidden = tmp_path / "forbidden-exec.txt"
             await client.post(
                 f"{api_server}/_scenario",

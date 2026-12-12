@@ -96,14 +96,14 @@ Use `--interface both --port 18789` on the owner to attach browser and terminal 
 
 ## Automated Native Qualification
 
-The ordinary OpenClaw tests use a deterministic mock executable. The opt-in native tests use the pinned Gateway, a recording model endpoint, actual file tools and MCP, a real browser, and a terminal PTY:
+The ordinary OpenClaw tests use a deterministic mock executable. The native tests use the pinned Gateway, a recording model endpoint, actual file tools and MCP, a real browser, and a terminal PTY. CI runs them against each supported OpenClaw version. To run them locally:
 
 ```bash
-uv pip install --python .venv/bin/python playwright pexpect
-.venv/bin/python -m playwright install chromium
+uv sync --no-default-groups --group adapter-tests --group native-interface-tests --group test
+uv run --no-sync playwright install chromium
 export FABRIC_OPENCLAW_TEST_COMMAND="$(command -v openclaw)"
 mkdir -p outputs/interfaces
-.venv/bin/python -m pytest tests/adapters/test_openclaw_native.py -q --basetemp outputs/interfaces/openclaw-native-tests
+just --set no_uv true test-openclaw-native --basetemp outputs/interfaces/openclaw-native-tests
 ```
 
-Use a fresh `--basetemp` directory: pytest removes an existing one. `FABRIC_TEST_CHROMIUM` can select an already installed browser executable. Retained evidence includes captured model requests, a browser screenshot, a terminal transcript, and native skill inventory. Credentials used by the recorder are test placeholders. These tests assert actual endpoint/model/parameter/prompt parity, workspace/tool policy, MCP execution, skills, conversation behavior, health, and cleanup; they do not assert Relay trajectories.
+The recipe fails when a test skips. With OpenClaw 2026.9.34, set `FABRIC_OPENCLAW_UPGRADE_COMMAND` to an OpenClaw 2026.11.13 executable to include the retained-state upgrade test; otherwise the recipe leaves it out. Use a fresh `--basetemp` directory: pytest removes an existing one. `FABRIC_TEST_CHROMIUM` can select an already installed browser executable. Retained evidence includes captured model requests, a browser screenshot, a terminal transcript, and native skill inventory. Credentials used by the recorder are test placeholders. These tests assert actual endpoint/model/parameter/prompt parity, workspace/tool policy, MCP execution, skills, conversation behavior, health, and cleanup; they do not assert Relay trajectories.
