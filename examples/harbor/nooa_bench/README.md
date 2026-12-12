@@ -22,8 +22,10 @@ results, optional Relay telemetry, and cleanup.
 
 ## Prepare the Task Image
 
-Complete the [shared Harbor setup](../README.md#shared-host-setup) and set a
-valid NVIDIA API key:
+Complete the [shared Harbor setup](../README.md#shared-host-setup) and continue
+in the same shell. The Harbor commands below rely on its `UV_PROJECT_ENVIRONMENT` and
+`UV_NO_DEFAULT_GROUPS` exports; set them again in any new shell, including one
+opened later to resume a job. Set a valid NVIDIA API key:
 
 ```bash
 export NVIDIA_API_KEY="..."

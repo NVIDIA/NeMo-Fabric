@@ -4971,6 +4971,7 @@ fn resolve_runtime_capabilities(descriptor: Option<&AdapterDescriptor>) -> Runti
         streaming: implemented_runtime && descriptor_capabilities.streaming,
         updates: implemented_runtime && descriptor_capabilities.updates,
         cancellation: implemented_runtime && descriptor_capabilities.cancellation,
+        steering: implemented_runtime && descriptor_capabilities.steering,
         metadata: descriptor_capabilities.metadata,
     }
 }
@@ -5502,6 +5503,9 @@ pub struct RuntimeCapabilities {
     /// Whether an in-flight invocation can be cancelled.
     #[serde(default)]
     pub cancellation: bool,
+    /// Whether an in-flight invocation can receive corrections.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steering: bool,
     /// Additional adapter-specific capability metadata.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, Value>,

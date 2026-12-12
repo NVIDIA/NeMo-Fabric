@@ -43,6 +43,7 @@ from nemo_fabric_adapters.openclaw import _windows_job
 from nemo_fabric_adapters.openclaw import gateway
 from nemo_fabric_adapters.openclaw import interfaces as native_interfaces
 from nemo_fabric_adapters.openclaw import plugins as openclaw_plugins
+from nemo_fabric_adapters.openclaw import relay as openclaw_relay
 from nemo_fabric_adapters.openclaw import sessions
 from nemo_fabric_adapters.openclaw import skills as openclaw_skills
 
@@ -151,6 +152,7 @@ def _validate_attach_config(config: contract.AgentConfig) -> None:
         "port_range",
         "startup_timeout_seconds",
         "shutdown_timeout_seconds",
+        openclaw_relay.SETTING,
         *NATIVE_SETTING_SECTIONS,
     ):
         if name in settings:
@@ -742,9 +744,33 @@ def _requested_plugins(settings: dict[str, Any]) -> list[tuple[str, str]]:
     ]
 
 
-def _plugin_setting_field(settings: dict[str, Any], native_path: str) -> str:
-    """Map an OpenClaw ``plugins.…`` config path to the authored setting."""
+def _plugin_setting_field(
+    settings: dict[str, Any],
+    native_path: str,
+    *,
+    load_paths: list[str] | None = None,
+    relay_path: str | None = None,
+) -> str:
+    """Map an OpenClaw ``plugins.…`` config path to the authored setting.
+
+    With Relay on, ``relay_path`` is the NeMo Relay plugin folder in
+    ``load_paths``; its entry and load path come from the Relay setting.
+    """
     parts = native_path.split(".")
+    if relay_path is not None:
+        if (
+            len(parts) >= 3
+            and parts[1] == "entries"
+            and parts[2] == openclaw_relay.PLUGIN_ID
+        ):
+            return openclaw_relay.FIELD
+        index = re.fullmatch(
+            r"plugins\.load\.paths(?:\.|\[)(\d+)\]?(?:\..*)?", native_path
+        )
+        if index and (load_paths or [])[int(index[1]) : int(index[1]) + 1] == [
+            relay_path
+        ]:
+            return openclaw_relay.FIELD
     if len(parts) >= 3 and parts[1] == "entries":
         for section, plugin_id, _ in _plugin_entries(settings):
             if plugin_id == parts[2]:
@@ -810,7 +836,34 @@ async def _check_plugins(
     )
 
 
-def _raise_plugin_config_issues(output: str, settings: dict[str, Any]) -> None:
+async def _verify_relay(port: int, token: str, *, timeout: float) -> dict[str, str]:
+    """Fail start unless the managed Gateway runs NeMo Relay telemetry."""
+    client = gateway.SessionClient(f"http://127.0.0.1:{port}", token)
+    try:
+        return await openclaw_relay.verify(client.call, timeout=timeout)
+    finally:
+        await client.close()
+
+
+def _service_has_relay(path: Path) -> bool:
+    """Return whether a prepared service's Gateway loaded Relay telemetry."""
+    try:
+        connection = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise lifecycle.LifecycleError(
+            "openclaw_invalid_service_context",
+            "OpenClaw service connection context is invalid",
+        ) from error
+    return isinstance(connection, dict) and connection.get("relay") is True
+
+
+def _raise_plugin_config_issues(
+    output: str,
+    settings: dict[str, Any],
+    *,
+    load_paths: list[str] | None = None,
+    relay_path: str | None = None,
+) -> None:
     """Report a plugin setting ``openclaw config validate --json`` rejects."""
     try:
         report = json.loads(output)
@@ -825,7 +878,9 @@ def _raise_plugin_config_issues(output: str, settings: dict[str, Any]) -> None:
                 "openclaw_invalid_configuration",
                 f"OpenClaw rejected plugin setting {path}: {message}",
                 metadata={
-                    "field": _plugin_setting_field(settings, path),
+                    "field": _plugin_setting_field(
+                        settings, path, load_paths=load_paths, relay_path=relay_path
+                    ),
                     "detail": message,
                 },
             )
@@ -842,6 +897,7 @@ def _openclaw_config(
     dashboard: bool = False,
     skill_plan: openclaw_skills.SkillPlan | None = None,
     openclaw_version: str = "2026.9.34",
+    relay_plugin: openclaw_relay.RelayPlugin | None = None,
 ) -> dict[str, Any]:
     model = _selected_model(config)
     model_id = _model_id(model)
@@ -971,6 +1027,8 @@ def _openclaw_config(
                 settings[section],
                 field=f"harness.settings.{section}",
             )
+    if relay_plugin is not None:
+        openclaw_relay.add_to_config(result, relay_plugin)
     provider: dict[str, Any] = {}
     if model.base_url is not None:
         provider.update(
@@ -1379,6 +1437,7 @@ def _write_service_connection(
     agent_id: str,
     skills: dict[str, Any] | None = None,
     state_dir: str | None = None,
+    relay: bool = False,
 ) -> None:
     connection: dict[str, Any] = {
         "gateway_url": gateway_url,
@@ -1386,6 +1445,9 @@ def _write_service_connection(
         "agent_id": agent_id,
         **({"native_state_dir": state_dir} if state_dir is not None else {}),
     }
+    if relay:
+        # Connected runtimes check that the Gateway carries Relay telemetry.
+        connection["relay"] = True
     if skills:
         # The prepared Gateway's skill report, for runtimes that connect to it.
         connection["skills"] = skills
@@ -1458,6 +1520,8 @@ class OpenClawRuntime:
         self._mcp_warned: set[str] = set()
         self._mcp_status_failed = False
         self._skills_report: dict[str, Any] | None = None
+        self._relay_plugin: openclaw_relay.RelayPlugin | None = None
+        self._relay_shared = False
 
     async def check(self, level: str) -> dict[str, Any]:
         """Check Gateway or runtime health using native endpoints.
@@ -1678,6 +1742,17 @@ class OpenClawRuntime:
         model = _selected_model(config)
         if service is not None and service.get("operation") == "connect":
             try:
+                if openclaw_relay.enabled(context):
+                    openclaw_relay.validate_provider(context)
+                    if not _service_has_relay(Path(service["connection_path"])):
+                        raise lifecycle.LifecycleError(
+                            "openclaw_relay_service_mismatch",
+                            "Relay telemetry requires an OpenClaw service prepared "
+                            "with Relay telemetry",
+                            metadata={"field": "telemetry.providers"},
+                        )
+                    # The service's Gateway writes Relay output for every runtime.
+                    self._relay_shared = True
                 await self._connect_service_runtime(config, context, settings, service)
                 if context.state_dir:
                     connection = json.loads(
@@ -1710,6 +1785,13 @@ class OpenClawRuntime:
                 await self.stop()
                 raise
         if service is not None and service.get("operation") == "attach":
+            if openclaw_relay.enabled(context):
+                raise lifecycle.LifecycleError(
+                    "openclaw_relay_requires_managed_gateway",
+                    "NeMo Fabric can't load the Relay plugin into a caller-owned "
+                    "OpenClaw Gateway; use a managed runtime or prepare_service()",
+                    metadata={"field": "telemetry.providers"},
+                )
             if context.state_dir or context.session_ref is not None:
                 raise lifecycle.LifecycleError(
                     "session_resume_unsupported",
@@ -1772,6 +1854,13 @@ class OpenClawRuntime:
             participant="service",
             origin="observed",
             kind="component",
+        )
+        relay_plugin = (
+            openclaw_relay.prepare(
+                payload, config, context, base_dir=base_dir, env=child_env
+            )
+            if openclaw_relay.enabled(context)
+            else None
         )
         # Reading skills may run node, so keep it off the event loop. The
         # folder scans count against the startup deadline too, not only node.
@@ -1839,19 +1928,33 @@ class OpenClawRuntime:
             dashboard=dashboard_port is not None,
             skill_plan=skill_plan,
             openclaw_version=version,
+            relay_plugin=relay_plugin,
         )
         plugin_section = generated.get("plugins", {})
         if context.state_dir:
             # The agent's plugin commands write through the include.
             state_config = openclaw_plugins.state_folder(state_dir)
             plugin_section = openclaw_plugins.prepare(
-                state_config, generated.pop("plugins", {}), openclaw_version=version
+                state_config,
+                generated.pop("plugins", {}),
+                openclaw_version=version,
+                # Checked before plugins.json is written, so a conflict
+                # leaves the retained settings as they were.
+                check=(
+                    lambda merged, record: openclaw_relay.check_effective_plugins(
+                        merged, relay_plugin, record
+                    )
+                )
+                if relay_plugin is not None
+                else None,
             )
             generated["plugins"] = dict(openclaw_plugins.INCLUDE)
             config_path = state_config / openclaw_plugins.CONFIG_FILE
             self._state_config_path = config_path
         else:
             config_path = Path(temp_dir.name) / "openclaw.json"
+            if relay_plugin is not None:
+                openclaw_relay.check_effective_plugins(plugin_section, relay_plugin)
 
         def write_config() -> None:
             text = json.dumps(generated, indent=2) + "\n"
@@ -1891,7 +1994,12 @@ class OpenClawRuntime:
                 "--json",
                 env=child_env,
                 timeout=startup_remaining(),
-                on_failure=lambda output: _raise_plugin_config_issues(output, settings),
+                on_failure=lambda output: _raise_plugin_config_issues(
+                    output,
+                    settings,
+                    load_paths=plugin_section.get("load", {}).get("paths"),
+                    relay_path=str(relay_plugin.path) if relay_plugin else None,
+                ),
             )
             if skill_plan.needs_status:
 
@@ -1963,6 +2071,11 @@ class OpenClawRuntime:
             await _check_plugins(
                 port, token, _requested_plugins(settings), timeout=startup_remaining()
             )
+            if relay_plugin is not None:
+                relay_plugin.status = await _verify_relay(
+                    port, token, timeout=startup_remaining()
+                )
+                self._relay_plugin = relay_plugin
             if SHARED_CONFIG_PLUGIN in plugin_section.get("entries", {}):
                 await self._verify_shared_configuration(
                     port, token, _agent_id(settings), startup_remaining()
@@ -2041,6 +2154,7 @@ class OpenClawRuntime:
                 agent_id=self._agent_id,
                 skills=self._skills_report,
                 state_dir=str(state_dir) if context.state_dir else None,
+                relay=relay_plugin is not None,
             )
             return self._service_info(
                 self._gateway_url,
@@ -2565,6 +2679,8 @@ class OpenClawRuntime:
                             ),
                         )
                     turn_started = True
+                if self._relay_plugin is not None:
+                    self._relay_plugin.invoked = True
                 text, usage = await self._invoke_monitored_gateway(
                     self._client,
                     f"{gateway_url}/v1/chat/completions",
@@ -2585,6 +2701,7 @@ class OpenClawRuntime:
                 output={
                     **self._skills_output(),
                     **await self._mcp_output(context.runtime_id, deadline),
+                    **self._relay_output(),
                 },
                 session_id=native_session.session_id if native_session else None,
                 error=contract.AgentRunError(
@@ -2603,7 +2720,7 @@ class OpenClawRuntime:
         except TimeoutError:
             return contract.AgentRunResult(
                 status=contract.AgentRunStatus.FAILED,
-                output=self._skills_output(),
+                output={**self._skills_output(), **self._relay_output()},
                 session_id=native_session.session_id if native_session else None,
                 error=contract.AgentRunError(
                     code="timeout",
@@ -2637,12 +2754,29 @@ class OpenClawRuntime:
                 "response": text,
                 **self._skills_output(),
                 **await self._mcp_output(context.runtime_id, deadline),
+                **self._relay_output(),
             },
             session_id=self._native_session.session_id
             if self._native_session
             else None,
             usage=usage,
         )
+
+    def _relay_output(self) -> dict[str, Any]:
+        """Return the Relay output blocks for an invocation, if Relay is on."""
+
+        if self._relay_plugin is not None:
+            return openclaw_relay.output(self._relay_plugin)
+        if self._relay_shared:
+            # The service's Gateway owns the plugin and its output files.
+            return {
+                "relay_runtime": {
+                    "enabled": True,
+                    "emitter": openclaw_relay.EMITTER,
+                    "gateway": "service",
+                }
+            }
+        return {}
 
     def _skills_output(self) -> dict[str, Any]:
         """Return the ``skills`` output block computed at start."""
@@ -2809,6 +2943,16 @@ class OpenClawRuntime:
                 "cleanup_unconfirmed", "OpenClaw Gateway cleanup could not be confirmed"
             ) from error
         self._process = None
+        relay_plugin, self._relay_plugin = self._relay_plugin, None
+        self._relay_shared = False
+        try:
+            # The plugin writes ATIF while the Gateway shuts down.
+            if relay_plugin is not None and process is not None:
+                await openclaw_relay.check_atif_after_stop(relay_plugin)
+        except asyncio.CancelledError as error:
+            cancellation = cancellation or error
+        except Exception:
+            logger.error("OpenClaw could not check its Relay trajectory", exc_info=True)
         windows_job, self._windows_job = self._windows_job, None
         try:
             if windows_job is not None:

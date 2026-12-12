@@ -14,6 +14,14 @@ from nemo_fabric.runtime_server.health import validate_check_response
 
 INTERFACE_VERSION = 2
 REQUEST_LIMIT = 512 * 1024
+# An admitted ID plus 2,048 escaped guidance characters and control framing.
+CONTROL_REQUEST_LIMIT = REQUEST_LIMIT + 16 * 1024
+
+
+def request_transport_limit(operation: str | None) -> int:
+    return CONTROL_REQUEST_LIMIT if operation in {"steer", "cancel"} else REQUEST_LIMIT
+
+
 RESPONSE_LIMIT = 4 * 1024 * 1024
 
 
@@ -26,7 +34,7 @@ CALL_SECONDS = 320.0
 READ_SECONDS = 10.0
 SHUTDOWN_SECONDS = 4.0
 SOCKET_PATH = "/sandbox/fabric.sock"
-OPERATIONS = ("start", "invoke", "stop", "serve", "check", "status", "result")
+OPERATIONS = ("start", "invoke", "stop", "serve", "check", "status", "result", "steer", "cancel")
 # A cause is an SDK or adapter error code, never its message or other values.
 CAUSE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 CAUSE_SUFFIX = re.compile(rf" Cause: ({CAUSE.pattern})\.\Z")
@@ -34,6 +42,8 @@ CONFIG_OPERATIONS = ("start",)
 LIFECYCLE_OPERATIONS = ("start", "stop")
 
 MESSAGES = {
+    "control_timeout": "The control deadline expired.",
+    "invocation_storage_unavailable": "Invocation storage is unavailable; check its path, permissions, and file-renaming support.",
     "state_in_use": "Another runtime still owns the supplied retained storage.",
     "session_not_found": "The selected session was not found in the supplied retained storage.",
     "session_incompatible": "The selected session or retained storage cannot be safely opened.",
@@ -53,6 +63,8 @@ MESSAGES = {
     "start_uncertain": "A previous runtime start has an uncertain outcome; replace the sandbox before starting another.",
     "runtime_id_conflict": "Fabric returned a runtime ID that is already in use.",
     "runtime_limit_reached": "The client runtime limit has been reached; stop an owned runtime before starting another.",
+    "cancel_failed": "Fabric could not establish the cancel outcome.",
+    "steer_failed": "Fabric could not establish the steer outcome.",
     "status_failed": "Fabric could not read the recorded runtime status.",
     "stop_failed": "Fabric could not complete the stop operation.",
     "timeout": "The invocation exceeded its deadline.",
@@ -174,9 +186,9 @@ def validate_request(request: Any) -> str:
     ):
         raise ProtocolError("interface_unsupported", unsupported=True)
     required = {"interface_version", "operation"}
-    if operation in ("start", "invoke", "stop", "status", "result"):
+    if operation in ("start", "invoke", "stop", "status", "result", "steer", "cancel"):
         required.add("agent")
-    if operation in ("invoke", "stop", "status", "result"):
+    if operation in ("invoke", "stop", "status", "result", "steer", "cancel"):
         required.add("runtime_id")
     if operation == "start":
         required.add("config")
@@ -185,11 +197,54 @@ def validate_request(request: Any) -> str:
         if len(payload_fields) != 1:
             raise ProtocolError()
         required.update(payload_fields)
-    if operation == "result":
+    if operation in ("result", "steer", "cancel"):
         required.add("request_id")
     allowed = required.copy()
     if operation == "start":
         allowed.add("session_ref")
+    if operation == "cancel":
+        allowed.add("timeout_seconds")
+        allowed.add("deadline_monotonic")
+        if "deadline_monotonic" in request and (
+            type(request["deadline_monotonic"]) not in (int, float)
+            or not 0 < request["deadline_monotonic"] <= sys.float_info.max
+        ):
+            raise ProtocolError()
+
+        from nemo_fabric.cancel import CancelRequest
+
+        try:
+            CancelRequest.model_validate(
+                {
+                    key: request[key]
+                    for key in ("request_id", "timeout_seconds")
+                    if key in request
+                }
+            )
+        except ValueError:
+            raise ProtocolError() from None
+    if operation == "steer":
+        allowed.add("timeout_seconds")
+        allowed.add("deadline_monotonic")
+        if "deadline_monotonic" in request and (
+            type(request["deadline_monotonic"]) not in (int, float)
+            or not 0 < request["deadline_monotonic"] <= sys.float_info.max
+        ):
+            raise ProtocolError()
+        required.add("message")
+        allowed.add("message")
+        from nemo_fabric.steer import SteerRequest
+
+        try:
+            SteerRequest.model_validate(
+                {
+                    key: request[key]
+                    for key in ("request_id", "timeout_seconds", "message")
+                    if key in request
+                }
+            )
+        except ValueError:
+            raise ProtocolError() from None
     if operation == "check":
         allowed.add("timeout_seconds")
         if request.keys() & {"agent", "runtime_id"}:
@@ -273,7 +328,7 @@ def encode_request(request: dict[str, Any]) -> bytes:
         encoded = _encode(request)
     except (ValueError, TypeError, RecursionError) as error:
         raise ProtocolError() from error
-    if len(encoded) > REQUEST_LIMIT:
+    if len(encoded) > request_transport_limit(request.get("operation")):
         raise ProtocolError("request_too_large")
     return encoded
 
@@ -330,6 +385,8 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
                 "check",
                 "status",
                 "result",
+                "steer",
+                "cancel",
                 "transport",
             )
             or error["effects"] not in ("none", "applied", "unknown")
@@ -361,12 +418,26 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
             ):
                 raise invalid
             return
+        if operation in {"steer", "cancel"} and response["result"] is not None:
+            raise invalid
         if operation != "check":
             return
     result = response["result"]
     try:
         if operation == "check":
             validate_check_response(response)
+        elif operation == "cancel":
+            from nemo_fabric.cancel import CancelReport
+
+            if response["changed"] is not None:
+                raise invalid
+            response["result"] = CancelReport.from_mapping(result).to_mapping()
+        elif operation == "steer":
+            from nemo_fabric.steer import SteerReport
+
+            if response["changed"] is not None:
+                raise invalid
+            response["result"] = SteerReport.from_mapping(result).to_mapping()
         elif operation == "status":
             report = RuntimeStatusReport.from_mapping(result)
             if response["changed"] is not False or report.server_state is None:

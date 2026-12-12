@@ -13,16 +13,33 @@ pub(super) fn reject(
     observed: u64,
     asset: &str,
 ) {
+    let cancelled = terminal_status(result) == RunStatus::Cancelled;
+    reject_with_status(result, limit, configured, observed, asset, cancelled);
+}
+
+fn reject_with_status(
+    result: &mut RunResult,
+    limit: &str,
+    configured: u64,
+    observed: u64,
+    asset: &str,
+    cancelled: bool,
+) {
     result.status = RunStatus::Failed;
     result.output = Value::Null;
     result.artifacts = ArtifactManifest::default();
     result.metadata.clear();
     result.events.clear();
+    let advice = if cancelled {
+        "The turn was interrupted and its result was rejected without truncation. Increase this limit for future turns."
+    } else {
+        "Increase this limit and invoke again; the result was rejected without truncation."
+    };
     result.error = Some(ErrorInfo {
         stage: ErrorStage::Invoke,
         code: "response_limit_exceeded".into(),
         message: format!(
-            "runtime.response_limits.{limit}={configured} exceeded by {asset}: observed {observed}. Increase this limit and invoke again; the result was rejected without truncation."
+            "runtime.response_limits.{limit}={configured} exceeded by {asset}: observed {observed}. {advice}"
         ),
         retryable: false,
         metadata: BTreeMap::from([
@@ -32,6 +49,38 @@ pub(super) fn reject(
             ("asset".into(), Value::String(asset.into())),
         ]),
     });
+    if cancelled {
+        result
+            .error
+            .as_mut()
+            .unwrap()
+            .metadata
+            .insert("original_status".into(), Value::String("cancelled".into()));
+    }
+}
+
+pub(super) fn terminal_status(result: &RunResult) -> RunStatus {
+    if result.status == RunStatus::Failed
+        && result.error.as_ref().is_some_and(|error| {
+            error
+                .metadata
+                .get("original_status")
+                .and_then(Value::as_str)
+                == Some("cancelled")
+        })
+        && is_sdk_limit_diagnostic(result)
+    {
+        RunStatus::Cancelled
+    } else {
+        result.status.clone()
+    }
+}
+
+pub(super) fn append_cleanup_events(result: &mut RunResult, events: Vec<FabricEvent>) {
+    // SDK rejection already removed events to keep the diagnostic bounded.
+    if !is_sdk_limit_diagnostic(result) {
+        result.events.extend(events);
+    }
 }
 
 pub(super) fn enforce_response(result: &mut RunResult, limits: ResponseLimits) -> Result<()> {
@@ -98,7 +147,19 @@ fn is_sdk_limit_diagnostic(result: &RunResult) -> bool {
     // Match the complete output of the one SDK rejection constructor, including
     // empty payload fields, exact diagnostic text/metadata and retry semantics.
     let mut canonical = result.clone();
-    reject(&mut canonical, limit, configured, observed, asset);
+    let cancelled = error
+        .metadata
+        .get("original_status")
+        .and_then(Value::as_str)
+        == Some("cancelled");
+    reject_with_status(
+        &mut canonical,
+        limit,
+        configured,
+        observed,
+        asset,
+        cancelled,
+    );
     *result == canonical
 }
 
@@ -198,6 +259,42 @@ mod tests {
             "request_id": "request-test", "status": "succeeded", "output": "é😀"
         }))
         .expect("result fixture")
+    }
+
+    #[test]
+    fn rejected_cancelled_result_preserves_terminal_evidence() {
+        let mut result = result();
+        result.status = RunStatus::Cancelled;
+        reject(&mut result, "max_response_bytes", 1, 1000, "RunResult");
+        assert_eq!(result.status, RunStatus::Failed);
+        assert_eq!(terminal_status(&result), RunStatus::Cancelled);
+        assert!(
+            !result
+                .error
+                .as_ref()
+                .unwrap()
+                .message
+                .contains("invoke again")
+        );
+        assert!(
+            result
+                .error
+                .as_ref()
+                .unwrap()
+                .message
+                .contains("future turns")
+        );
+        enforce_response(
+            &mut result,
+            ResponseLimits {
+                max_response_bytes: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(terminal_status(&result), RunStatus::Cancelled);
+        result.output = Value::String("forged".into());
+        assert_eq!(terminal_status(&result), RunStatus::Failed);
     }
 
     #[test]

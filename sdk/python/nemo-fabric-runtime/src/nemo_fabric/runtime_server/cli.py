@@ -22,6 +22,7 @@ from nemo_fabric.runtime_server.protocol import (
     OPERATIONS,
     READ_SECONDS,
     REQUEST_LIMIT,
+    request_transport_limit,
     SOCKET_PATH,
     ProtocolError,
     response_transport_limit,
@@ -29,12 +30,13 @@ from nemo_fabric.runtime_server.protocol import (
     decode_object,
     encode_request,
     encode_response,
+    validate_request,
     envelope,
 )
 from nemo_fabric.runtime_server.state import RuntimeServer
 
 
-def read_input(path: str) -> Any:
+def read_input(path: str, *, limit: int = REQUEST_LIMIT) -> Any:
     try:
         if path == "-":
             if sys.stdin is None or sys.stdin.isatty():
@@ -42,20 +44,18 @@ def read_input(path: str) -> Any:
             try:
                 descriptor = sys.stdin.fileno()
             except io.UnsupportedOperation:
-                encoded = sys.stdin.buffer.read(REQUEST_LIMIT + 1)
+                encoded = sys.stdin.buffer.read(limit + 1)
             else:
                 encoded = bytearray()
                 deadline = time.monotonic() + READ_SECONDS
-                while len(encoded) <= REQUEST_LIMIT:
+                while len(encoded) <= limit:
                     remaining = deadline - time.monotonic()
                     if (
                         remaining <= 0
                         or not select.select([descriptor], [], [], remaining)[0]
                     ):
                         raise ValueError("stdin deadline expired")
-                    chunk = os.read(
-                        descriptor, min(65536, REQUEST_LIMIT + 1 - len(encoded))
-                    )
+                    chunk = os.read(descriptor, min(65536, limit + 1 - len(encoded)))
                     if not chunk:
                         break
                     encoded.extend(chunk)
@@ -65,8 +65,8 @@ def read_input(path: str) -> Any:
             with os.fdopen(descriptor, "rb") as stream:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     raise ValueError("expected regular input file")
-                encoded = stream.read(REQUEST_LIMIT + 1)
-        if len(encoded) > REQUEST_LIMIT:
+                encoded = stream.read(limit + 1)
+        if len(encoded) > limit:
             raise ValueError("input exceeds limit")
         return decode_json(encoded)
     except (OSError, ValueError, RecursionError) as error:
@@ -91,6 +91,7 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
             "--agent",
             "--runtime-id",
             "--request-id",
+            "--message",
             "--config",
             "--session-ref",
             "--input",
@@ -98,7 +99,8 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
             "--timeout-seconds",
         ):
             if index + 1 == len(arguments) or (
-                flag != "--request-id" and arguments[index + 1].startswith("--")
+                flag not in ("--request-id", "--message")
+                and arguments[index + 1].startswith("--")
             ):
                 raise ProtocolError()
             flags[flag] = arguments[index + 1]
@@ -106,20 +108,28 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
         else:
             raise ProtocolError()
     required = set()
-    if operation in ("start", "invoke", "stop", "status", "result"):
+    if operation in ("start", "invoke", "stop", "status", "result", "steer", "cancel"):
         required.add("--agent")
-    if operation in ("invoke", "stop", "status", "result"):
+    if operation in ("invoke", "stop", "status", "result", "steer", "cancel"):
         required.add("--runtime-id")
     if operation in CONFIG_OPERATIONS:
         config_flags = flags.keys() & {"--config", "--request"}
         if len(config_flags) != 1:
             raise ProtocolError()
         required.update(config_flags)
-    if operation == "result":
+    if operation == "result" or (operation in {"steer", "cancel"} and "--request" not in flags):
         required.add("--request-id")
     allowed = required.copy()
     if operation == "start" and "--config" in flags:
         allowed.add("--session-ref")
+    if operation == "cancel":
+        allowed.update({"--timeout-seconds", "--request-id", "--request"})
+    if operation == "steer":
+        allowed.update({"--timeout-seconds", "--request-id", "--request"})
+        payload_flags = flags.keys() & {"--message", "--request"}
+        if len(payload_flags) != 1:
+            raise ProtocolError()
+        allowed.update(payload_flags)
     if operation == "check":
         allowed.add("--timeout-seconds")
         if flags.keys() & {"--agent", "--runtime-id"}:
@@ -151,9 +161,28 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
         "--agent",
         "--runtime-id",
         "--request-id",
+        "--message",
     ):
         if flag in flags:
             request[flag[2:].replace("-", "_")] = flags[flag]
+    if operation == "cancel" and "--request" in flags:
+        if "--request-id" in flags:
+            raise ProtocolError()
+        payload = read_input(flags["--request"], limit=request_transport_limit(operation))
+        if (
+            not isinstance(payload, dict)
+            or set(payload) != {"request_id"}
+        ):
+            raise ProtocolError()
+        request.update(payload)
+    if operation == "steer" and "--request" in flags:
+        payload = read_input(
+            flags["--request"], limit=request_transport_limit(operation)
+        )
+        expected = {"message"} if "--request-id" in flags else {"message", "request_id"}
+        if not isinstance(payload, dict) or set(payload) != expected:
+            raise ProtocolError()
+        request.update(payload)
     if operation in CONFIG_OPERATIONS:
         if "--config" in flags:
             request["config"] = read_input(flags["--config"])
@@ -171,6 +200,22 @@ def parse_command(arguments: list[str]) -> dict[str, Any]:
     if operation == "invoke":
         flag = next(iter(payload_flags))
         request[flag[2:]] = read_input(flags[flag])
+    if operation in {"steer","cancel"} and "FABRIC_CONTROL_EXPIRES_AT_UNIX_MS" in os.environ:
+        validate_request(request)
+        try:
+            expiry = int(os.environ["FABRIC_CONTROL_EXPIRES_AT_UNIX_MS"])
+            if not 0 < expiry <= 2**64 - 1:
+                raise ValueError("invalid control expiry")
+        except ValueError:
+            raise ProtocolError() from None
+        monotonic_started = time.monotonic()
+        remaining = min(
+            request.get("timeout_seconds", 3.0), expiry / 1000 - time.time()
+        )
+        if remaining <= 0:
+            raise ProtocolError(operation+"_failed", operation)
+        request["timeout_seconds"] = remaining
+        request["deadline_monotonic"] = monotonic_started + remaining
     encode_request(request)
     return request
 

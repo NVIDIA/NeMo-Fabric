@@ -1117,89 +1117,14 @@ fn probe_target(
     let budget = Duration::try_from_secs_f64(timeout).unwrap_or(Duration::MAX);
     let remaining = || budget.saturating_sub(started.elapsed());
     let result = (|| -> std::io::Result<AdapterCheckResult> {
-        let path = crate::runtime::local_host_directory(runtime_id)
-            .map_err(|_| std::io::Error::other("default host storage unavailable"))?
-            .join("health.endpoint.json");
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        let file = options.open(path)?;
-        if !file.metadata()?.is_file() || file.metadata()?.len() > LIMIT {
-            return Err(std::io::Error::other("invalid health endpoint file"));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let metadata = file.metadata()?;
-            if metadata.uid() != unsafe { libc::getuid() } || metadata.mode() & 0o077 != 0 {
-                return Err(std::io::Error::other("invalid health endpoint permissions"));
-            }
-        }
-        let endpoint: Endpoint = serde_json::from_reader(file.take(LIMIT))?;
-        if endpoint.runtime_id != runtime_id || endpoint.port == 0 || endpoint.token.len() != 64 {
-            return Err(std::io::Error::other("invalid health endpoint"));
-        }
-        let _ = endpoint.protocol_version;
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
-        let mut stream = TcpStream::connect_timeout(&address, remaining())?;
-        stream.set_write_timeout(Some(remaining()))?;
-        let mut challenge = [0; 32];
-        getrandom::fill(&mut challenge)
-            .map_err(|_| std::io::Error::other("health challenge unavailable"))?;
-        let nonce = hex(&challenge);
-        let payload = serde_json::to_string(&serde_json::json!({
-            "runtime_id": runtime_id, "level": level,
-            "timeout_seconds": remaining().as_secs_f64(),
-        }))?;
-        let proof = hex(&health_mac(&endpoint.token, "request", &nonce, &payload)
-            .finalize()
-            .into_bytes());
-        let encoded = serde_json::to_vec(
-            &serde_json::json!({"nonce": nonce, "payload": payload, "proof": proof}),
+        let raw = adapter_request(
+            runtime_id,
+            &serde_json::json!({
+                "runtime_id": runtime_id, "level": level, "timeout_seconds": remaining().as_secs_f64(),
+            }),
+            remaining(),
         )?;
-        stream.write_all(&encoded)?;
-        stream.write_all(b"\n")?;
-        let mut line = Vec::new();
-        loop {
-            let budget = remaining();
-            if budget.is_zero() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "health deadline",
-                ));
-            }
-            stream.set_read_timeout(Some(budget))?;
-            let mut chunk = [0; 1024];
-            let count = stream.read(&mut chunk)?;
-            if count == 0 {
-                return Err(std::io::Error::other("truncated health response"));
-            }
-            line.extend_from_slice(&chunk[..count]);
-            if line.len() > LIMIT as usize {
-                return Err(std::io::Error::other("oversized health response"));
-            }
-            if let Some(end) = line.iter().position(|byte| *byte == b'\n') {
-                if end + 1 != line.len() {
-                    return Err(std::io::Error::other("invalid health framing"));
-                }
-                break;
-            }
-        }
-        let response: SignedResponse = serde_json::from_slice(&line)?;
-        if !verify_health_mac(
-            &endpoint.token,
-            "response",
-            &nonce,
-            &response.payload,
-            &response.proof,
-        ) {
-            return Err(std::io::Error::other("unauthenticated health response"));
-        }
-        let observation: AdapterCheckResult = serde_json::from_str(&response.payload)?;
+        let observation: AdapterCheckResult = serde_json::from_value(raw)?;
         let valid_time = observation.observed_at.as_ref().is_some_and(|value| {
             DateTime::parse_from_rfc3339(value).is_ok_and(|time| {
                 time.offset().local_minus_utc() == 0
@@ -1245,9 +1170,333 @@ fn probe_target(
     }
 }
 
+fn refresh_adapter_timeout(
+    payload: &mut serde_json::Value,
+    remaining: Duration,
+) -> std::io::Result<()> {
+    let timeout = payload["timeout_seconds"]
+        .as_f64()
+        .unwrap_or(0.0)
+        .min(remaining.as_secs_f64());
+    if timeout <= 0.0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "adapter deadline",
+        ));
+    }
+    payload["timeout_seconds"] = serde_json::json!(timeout);
+    Ok(())
+}
+
+/// Signed, deadline-bounded exchange with a running adapter, independent of invoke.
+pub(crate) fn adapter_request(
+    runtime_id: &str,
+    payload: &serde_json::Value,
+    budget: Duration,
+) -> std::io::Result<serde_json::Value> {
+    let started = Instant::now();
+    let control_deadline = if matches!(
+        payload.get("operation").and_then(serde_json::Value::as_str),
+        Some("cancel" | "steer")
+    ) {
+        // Local adapter processes share Fabric's existing epoch-millisecond deadline convention.
+        let control_budget = payload
+            .get("timeout_seconds")
+            .and_then(serde_json::Value::as_f64)
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+            .unwrap_or(budget)
+            .min(budget);
+        let mut expires = SystemTime::now()
+            .checked_add(control_budget)
+            .and_then(|deadline| deadline.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+            .ok_or_else(|| std::io::Error::other("invalid control deadline"))?;
+        if let Some(original_expiry) = payload
+            .get("deadline_millis")
+            .and_then(serde_json::Value::as_u64)
+        {
+            expires = expires.min(original_expiry);
+        }
+        Some((expires, control_budget))
+    } else {
+        None
+    };
+    let remaining = || {
+        let relative = budget.saturating_sub(started.elapsed());
+        control_deadline.map_or(relative, |(expiry, _)| {
+            let now = SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            relative.min(Duration::from_millis(expiry).saturating_sub(now))
+        })
+    };
+    let path = crate::runtime::local_host_directory(runtime_id)
+        .map_err(|_| std::io::Error::other("default host storage unavailable"))?
+        .join("health.endpoint.json");
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() || file.metadata()?.len() > LIMIT {
+        return Err(std::io::Error::other("invalid health endpoint file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        if metadata.uid() != unsafe { libc::getuid() } || metadata.mode() & 0o077 != 0 {
+            return Err(std::io::Error::other("invalid health endpoint permissions"));
+        }
+    }
+    let endpoint: Endpoint = serde_json::from_reader(file.take(LIMIT))?;
+    if endpoint.runtime_id != runtime_id || endpoint.port == 0 || endpoint.token.len() != 64 {
+        return Err(std::io::Error::other("invalid health endpoint"));
+    }
+    let _ = endpoint.protocol_version;
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
+    let mut stream = TcpStream::connect_timeout(&address, remaining())?;
+    let mut challenge = [0; 32];
+    getrandom::fill(&mut challenge)
+        .map_err(|_| std::io::Error::other("health challenge unavailable"))?;
+    let nonce = hex(&challenge);
+    let mut payload = payload.clone();
+    if let Some((expires, control_budget)) = control_deadline {
+        payload["deadline_millis"] = serde_json::json!(expires);
+        payload["timeout_seconds"] = serde_json::json!(
+            control_budget
+                .saturating_sub(started.elapsed())
+                .as_secs_f64()
+        );
+        if payload["timeout_seconds"].as_f64().unwrap_or(0.0) <= 0.0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "control deadline",
+            ));
+        }
+    }
+    refresh_adapter_timeout(&mut payload, remaining())?;
+    let payload = serde_json::to_string(&payload)?;
+    let proof = hex(&health_mac(&endpoint.token, "request", &nonce, &payload)
+        .finalize()
+        .into_bytes());
+    let mut encoded = serde_json::to_vec(
+        &serde_json::json!({"nonce": nonce, "payload": payload, "proof": proof}),
+    )?;
+    // Match the adapter receiver; count both JSON layers and the line terminator.
+    // This covers the public character limits, including JSON-escaped text.
+    if encoded.len() + 1 > 128 * 1024 {
+        return Err(std::io::Error::other("oversized adapter request"));
+    }
+    encoded.push(b'\n');
+    let mut frame = encoded.as_slice();
+    while !frame.is_empty() {
+        let budget = remaining();
+        if budget.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "control deadline",
+            ));
+        }
+        stream.set_write_timeout(Some(budget))?;
+        match stream.write(frame) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "adapter request closed",
+                ));
+            }
+            Ok(count) => frame = &frame[count..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    let mut line = Vec::new();
+    loop {
+        let budget = remaining();
+        if budget.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "health deadline",
+            ));
+        }
+        stream.set_read_timeout(Some(budget))?;
+        let mut chunk = [0; 1024];
+        let count = stream.read(&mut chunk)?;
+        if count == 0 {
+            return Err(std::io::Error::other("truncated health response"));
+        }
+        line.extend_from_slice(&chunk[..count]);
+        if line.len() > LIMIT as usize {
+            return Err(std::io::Error::other("oversized health response"));
+        }
+        if let Some(end) = line.iter().position(|byte| *byte == b'\n') {
+            if end + 1 != line.len() {
+                return Err(std::io::Error::other("invalid health framing"));
+            }
+            break;
+        }
+    }
+    let response: SignedResponse = serde_json::from_slice(&line)?;
+    if !verify_health_mac(
+        &endpoint.token,
+        "response",
+        &nonce,
+        &response.payload,
+        &response.proof,
+    ) {
+        return Err(std::io::Error::other("unauthenticated health response"));
+    }
+
+    crate::strict_json::validate(response.payload.as_bytes()).map_err(std::io::Error::other)?;
+    let value = serde_json::from_str(&response.payload).map_err(std::io::Error::other)?;
+    if remaining().is_zero() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "health deadline",
+        ));
+    }
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_payload_uses_budget_after_connection_setup() {
+        let mut payload =
+            serde_json::json!({"runtime_id":"r", "level":"live", "timeout_seconds":1.0});
+        refresh_adapter_timeout(&mut payload, Duration::from_millis(700)).unwrap();
+        assert_eq!(payload["timeout_seconds"], 0.7);
+        assert!(payload.get("deadline_millis").is_none());
+        assert!(refresh_adapter_timeout(&mut payload, Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn health_request_does_not_require_control_wire_deadline() {
+        let runtime = runtime();
+        let error = adapter_request(
+            &runtime.runtime_id,
+            &serde_json::json!({"operation":"check"}),
+            Duration::from_secs(20_000_000_000_000_000),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn adapter_request_rejects_oversized_frame_before_writing() {
+        let runtime = runtime();
+        let listener = endpoint(&runtime);
+        let payload = serde_json::json!({"timeout_seconds":1.0, "message": "x".repeat(128 * 1024)});
+        let error =
+            adapter_request(&runtime.runtime_id, &payload, Duration::from_secs(2)).unwrap_err();
+        assert_eq!(error.to_string(), "oversized adapter request");
+        listener.set_nonblocking(true).unwrap();
+        match listener.accept() {
+            Ok((mut socket, _)) => {
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                socket.read_to_end(&mut bytes).unwrap();
+                assert!(bytes.is_empty());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => panic!("accept failed: {error}"),
+        }
+        cleanup(&runtime);
+    }
+
+    #[test]
+    fn adapter_request_transports_maximum_steering_text() {
+        for character in ["😀", "\u{0001}"] {
+            let runtime = runtime();
+            let listener = endpoint(&runtime);
+            let payload = serde_json::json!({
+                "operation": "steer", "runtime_id": runtime.runtime_id,
+                "request_id": character.repeat(1024), "invocation_id": character.repeat(1024),
+                "message": character.repeat(2048), "timeout_seconds": 1.0
+            });
+            let mut payload = payload;
+            if character == "😀" {
+                let expiry = SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as u64
+                    + 500;
+                payload["deadline_millis"] = serde_json::json!(expiry);
+            }
+            let expected = payload.clone();
+            listener.set_nonblocking(true).unwrap();
+            let worker = thread::spawn(move || {
+                let started = Instant::now();
+                let (mut socket, _) = loop {
+                    match listener.accept() {
+                        Ok(connection) => break connection,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && started.elapsed() < Duration::from_secs(5) =>
+                        {
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(error) => panic!("test peer accept: {error}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut line = String::new();
+                BufReader::new(socket.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let envelope: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let nonce = envelope["nonce"].as_str().unwrap();
+                let body = envelope["payload"].as_str().unwrap();
+                assert!(verify_health_mac(
+                    &"1".repeat(64),
+                    "request",
+                    nonce,
+                    body,
+                    envelope["proof"].as_str().unwrap()
+                ));
+                let mut received: serde_json::Value = serde_json::from_str(body).unwrap();
+                assert!(received["deadline_millis"].as_u64().unwrap() > 0);
+                assert!(
+                    0.0 < received["timeout_seconds"].as_f64().unwrap()
+                        && received["timeout_seconds"].as_f64().unwrap() <= 1.0
+                );
+                if expected.get("deadline_millis").is_some() {
+                    assert_eq!(received["deadline_millis"], expected["deadline_millis"]);
+                } else {
+                    received.as_object_mut().unwrap().remove("deadline_millis");
+                }
+                received["timeout_seconds"] = expected["timeout_seconds"].clone();
+                assert_eq!(received, expected);
+                let response = r#"{"outcome":"accepted","reason_code":null}"#;
+                let proof = hex(&health_mac(&"1".repeat(64), "response", nonce, response)
+                    .finalize()
+                    .into_bytes());
+                writeln!(
+                    socket,
+                    "{}",
+                    serde_json::json!({"payload":response, "proof":proof})
+                )
+                .unwrap();
+            });
+            let response = adapter_request(&runtime.runtime_id, &payload, Duration::from_secs(2));
+            let joined = worker.join();
+            assert_eq!(response.unwrap()["outcome"], "accepted");
+            joined.unwrap();
+            cleanup(&runtime);
+        }
+    }
 
     #[test]
     fn completion_does_not_precede_submillisecond_evidence() {
@@ -1616,6 +1865,23 @@ mod tests {
     }
 
     #[test]
+    fn saturated_health_timeout_still_contacts_the_adapter() {
+        let runtime = runtime();
+        register(&runtime, vec![CheckLevel::Live]);
+        let peer = peer(&runtime, 1, |_, level| passed(level));
+        let report = probe_target(
+            &runtime.runtime_id,
+            CheckLevel::Live,
+            2e19,
+            CheckScope::Runtime,
+        );
+        let calls = peer.join().unwrap();
+        cleanup(&runtime);
+        assert_eq!(report.outcome, CheckOutcome::Passed);
+        assert_eq!(calls, vec![CheckLevel::Live]);
+    }
+
+    #[test]
     fn a_probe_timeout_does_not_invalidate_or_terminate_the_runtime() {
         let runtime = runtime();
         register(&runtime, vec![CheckLevel::Live]);
@@ -1678,6 +1944,30 @@ mod tests {
         assert_eq!(report.reason_code, Some(CheckReason::ProbeError));
         peer.join().unwrap();
         cleanup(&runtime);
+    }
+
+    #[test]
+    fn signed_responses_reject_duplicate_fields() {
+        let runtime = runtime();
+        register(&runtime, vec![CheckLevel::Live]);
+        let peer = peer_messages(&runtime, 1, |_, level, nonce| {
+            let payload = passed(level)
+                .to_string()
+                .replacen("{", "{\"outcome\":\"failed\",", 1);
+            let proof = hex(&health_mac(&"1".repeat(64), "response", nonce, &payload)
+                .finalize()
+                .into_bytes());
+            serde_json::json!({"payload": payload, "proof": proof})
+        });
+        let report = check_environment(
+            &runtime.environment,
+            &request(&runtime, CheckLevel::Live, 3.0),
+        )
+        .unwrap();
+        peer.join().unwrap();
+        cleanup(&runtime);
+        assert_eq!(report.outcome, CheckOutcome::Unknown);
+        assert_eq!(report.reason_code, Some(CheckReason::ProbeError));
     }
 
     #[test]
