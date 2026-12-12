@@ -504,17 +504,9 @@ lock-python:
         uv lock --project "$project"
     done
 
-# Audit every maintained Python lockfile, including optional and dev dependencies.
+# Audit every maintained Python lockfile; High/Critical findings fail by default.
 audit-python:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    projects=({{ python_projects }})
-    status=0
-    for project in "${projects[@]}"; do
-        printf '\nAuditing Python dependencies: %s\n' "$project"
-        uv audit --locked --project "$project" || status=1
-    done
-    exit "$status"
+    python3 scripts/ci/check_dependency_audits.py python {{ python_projects }}
 
 # Refresh the metadata-only catalog from adapter-owned descriptors.
 adapter-catalog:

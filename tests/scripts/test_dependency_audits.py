@@ -32,6 +32,7 @@ def test_python_audit_covers_every_lock_and_preserves_failure(
         "import json, os, sys\n"
         "with open(os.environ['AUDIT_LOG'], 'a') as output:\n"
         "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "print(json.dumps({'summary': {'vulnerabilities': 0}, 'vulnerabilities': [], 'adverse_statuses': []}))\n"
         "raise SystemExit(7 if sys.argv[-1] == os.environ.get('FAIL_PROJECT') else 0)\n"
     )
     uv.chmod(0o755)
@@ -46,7 +47,7 @@ def test_python_audit_covers_every_lock_and_preserves_failure(
     result = subprocess.run(
         ["just", "audit-python"], cwd=ROOT, env=env, capture_output=True, text=True
     )
-    assert result.returncode == (1 if failure_project else 0), result.stderr
+    assert result.returncode == (2 if failure_project else 0), result.stderr
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     tracked = subprocess.check_output(
         ["git", "ls-files", "--", "uv.lock", "*/uv.lock"], cwd=ROOT, text=True
@@ -54,7 +55,10 @@ def test_python_audit_covers_every_lock_and_preserves_failure(
     expected = {str(Path(path).parent) for path in tracked}
     assert {call[-1] for call in calls} == expected
     assert len(calls) == len(expected)
-    assert all(call[:3] == ["audit", "--locked", "--project"] for call in calls)
+    assert all(
+        call[:5] == ["audit", "--locked", "--output-format", "json", "--project"]
+        for call in calls
+    )
 
 
 @pytest.mark.parametrize("exit_code", [0, 7])
@@ -63,8 +67,10 @@ def test_rust_audit_clears_git_context_and_preserves_failure(tmp_path, exit_code
     cargo.write_text(
         f"#!{sys.executable}\n"
         "import json, os, sys\n"
-        "print(json.dumps({'args': sys.argv[1:], 'git': {key: os.environ.get(key) "
-        "for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')}}))\n"
+        "with open(os.environ['CARGO_AUDIT_LOG'], 'w') as output:\n"
+        "    json.dump({'args': sys.argv[1:], 'git': {key: os.environ.get(key) "
+        "for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')}}, output)\n"
+        "print(json.dumps({'vulnerabilities': [], 'warnings': {}}))\n"
         f"raise SystemExit({exit_code})\n"
     )
     cargo.chmod(0o755)
@@ -74,6 +80,7 @@ def test_rust_audit_clears_git_context_and_preserves_failure(tmp_path, exit_code
         GIT_DIR=str(tmp_path / "other.git"),
         GIT_WORK_TREE=str(tmp_path),
         GIT_INDEX_FILE=str(tmp_path / "other.index"),
+        CARGO_AUDIT_LOG=str(tmp_path / "cargo.json"),
     )
     result = subprocess.run(
         ["bash", "scripts/lint/check_cargo_dependencies.sh"],
@@ -82,14 +89,17 @@ def test_rust_audit_clears_git_context_and_preserves_failure(tmp_path, exit_code
         capture_output=True,
         text=True,
     )
-    assert result.returncode == exit_code, result.stderr
-    recorded = json.loads(result.stdout)
+    assert result.returncode == (2 if exit_code else 0), result.stderr
+    recorded = json.loads((tmp_path / "cargo.json").read_text())
     assert recorded["args"] == [
         "deny",
         "--locked",
         "--all-features",
+        "--format",
+        "json",
         "check",
         "advisories",
+        "--audit-compatible-output",
     ]
     assert all(value is None for value in recorded["git"].values())
 

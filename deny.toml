@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# RustSec vulnerability advisories fail CI without a severity threshold.
+# Emit every advisory; check_dependency_audits.py enforces the CI severity threshold.
 # No advisory exceptions are introduced by this gate.
 [advisories]
 ignore = []

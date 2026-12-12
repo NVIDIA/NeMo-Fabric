@@ -69,11 +69,9 @@ jobs:
         run: uv run --no-sync pre-commit run --all-files --show-diff-on-failure
 
   dependency-audits:
-    name: Dependency audits (baseline remediation)
+    name: Dependency audits (High/Critical)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # Remove this allowance after the existing advisory baseline is remediated.
-    continue-on-error: true
     permissions:
       contents: read
     steps:
@@ -116,9 +114,9 @@ jobs:
           RUST_OUTCOME: ${{ steps.rust.outcome }}
         run: |
           {
-            echo '### Dependency audits — baseline remediation'
+            echo '### Dependency audits — High/Critical gate'
             echo "Python: $PYTHON_OUTCOME"
             echo "Rust: $RUST_OUTCOME"
-            echo 'Audit failures are nonblocking until the baseline is remediated.'
+            echo 'High/Critical findings and audit errors fail this job.'
           } >> "$GITHUB_STEP_SUMMARY"
           [[ "$PYTHON_OUTCOME" == success && "$RUST_OUTCOME" == success ]]

@@ -55,7 +55,7 @@ repos:
         files: '(^|/)(pyproject\.toml|uv\.lock)$'
         pass_filenames: false
 
-  # Dependency vulnerabilities are opt-in locally during baseline remediation.
+  # Dependency vulnerabilities are opt-in locally; CI enforces High/Critical.
   - repo: local
     hooks:
       - id: uv-audit

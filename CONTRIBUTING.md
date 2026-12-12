@@ -95,7 +95,7 @@ uv sync --all-groups --all-extras
 just no_uv=true build-all
 ```
 
-The all-packages build installs NOOA, which requires Python 3.12 or 3.13. Keep the default 3.13 or use 3.12. For other supported Python versions, follow [Development Setup and Building from Source](docs/contributing/setup.mdx).
+The development environment requires Python 3.11.5 or newer because its patched CSS selector parser no longer supports earlier patch releases. The published SDK continues to support Python 3.11. The all-packages build installs NOOA, which requires Python 3.12 or 3.13. Keep the default 3.13 or use 3.12. For other supported Python versions, follow [Development Setup and Building from Source](docs/contributing/setup.mdx).
 
 Verify the checkout by running the test suites described in [Testing](#testing).
 

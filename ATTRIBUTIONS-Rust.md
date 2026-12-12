@@ -26281,7 +26281,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ```
 
-## pulldown-cmark - 0.13.4
+## pulldown-cmark - 0.13.6
 
 **Repository URL**: https://github.com/raphlinus/pulldown-cmark
 **License Type(s)**: MIT
@@ -26525,7 +26525,7 @@ THE SOFTWARE.
 
 ```
 
-## pyo3 - 0.28.3
+## pyo3 - 0.29.0
 
 **Repository URL**: https://github.com/pyo3/pyo3
 **License Type(s)**: Apache-2.0
@@ -26609,7 +26609,7 @@ limitations under the License.
 
 ```
 
-## pyo3-build-config - 0.28.3
+## pyo3-build-config - 0.29.0
 
 **Repository URL**: https://github.com/pyo3/pyo3
 **License Type(s)**: Apache-2.0
@@ -26693,7 +26693,7 @@ limitations under the License.
 
 ```
 
-## pyo3-ffi - 0.28.3
+## pyo3-ffi - 0.29.0
 
 **Repository URL**: https://github.com/pyo3/pyo3
 **License Type(s)**: Apache-2.0
@@ -26777,7 +26777,7 @@ limitations under the License.
 
 ```
 
-## pyo3-macros - 0.28.3
+## pyo3-macros - 0.29.0
 
 **Repository URL**: https://github.com/pyo3/pyo3
 **License Type(s)**: Apache-2.0
@@ -26861,7 +26861,7 @@ limitations under the License.
 
 ```
 
-## pyo3-macros-backend - 0.28.3
+## pyo3-macros-backend - 0.29.0
 
 **Repository URL**: https://github.com/pyo3/pyo3
 **License Type(s)**: Apache-2.0

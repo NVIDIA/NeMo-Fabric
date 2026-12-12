@@ -12,4 +12,4 @@ while IFS= read -r git_local_variable; do
 done <<< "$git_local_variables"
 
 # License policy and evidence remain with cargo-about and the attribution hooks.
-exec cargo deny --locked --all-features check advisories
+exec python3 scripts/ci/check_dependency_audits.py rust

@@ -77,23 +77,25 @@ reliability, or reproducibility.
 
 ## Validation
 
-The separate, nonblocking dependency-audits CI job audits every maintained Python project with
-`just audit-python` (`uv audit --locked`, including optional and development
-dependencies), and the full Rust feature graph with
-`bash scripts/lint/check_cargo_dependencies.sh` (`cargo deny ... check advisories`).
-Use uv 0.13.4 and cargo-deny 0.19.1, pinned in `ci_check.yml`.
-Audit failures remain visible in the job logs and summary but do not block other
-checks while the existing advisory baseline is remediated. Remove the job-level
-`continue-on-error` only after baseline remediation; do not add suppressions
-merely to enable a new gate.
+The blocking dependency-audits CI job runs every maintained Python project with
+`just audit-python` and the full Rust feature graph with
+`bash scripts/lint/check_cargo_dependencies.sh`. These commands use uv 0.13.4
+and cargo-deny 0.19.1, pinned in `ci_check.yml`, then apply
+`scripts/ci/check_dependency_audits.py` to their structured findings.
 
-Local audit hooks use the manual stage so ordinary commits do not require these
-tools. Install the pinned uv and cargo-deny versions before running
+High and Critical ratings fail by default. Scanner errors, malformed output and
+severity lookup failures also fail. Lower ratings and unrated advisories remain
+visible without blocking. Published OSV/GitHub ratings take precedence; records
+without a rating use CVSS v3 base scores. Scored formats without a supported
+rating/calculator fail instead of being silently skipped. The disclosed orjson
+critical-priority CVEs explicitly block even without a published severity.
+No advisory is hidden and no ignored-advisory list is added.
+
+Local hooks remain manual: install the pinned tools, then run
 `pre-commit run --hook-stage manual uv-audit --all-files` or
 `pre-commit run --hook-stage manual cargo-deny --all-files`.
-The direct audit commands still return nonzero on findings or scanner errors. Python/Rust license and
-attribution checks remain separate in the existing `attributions-python`,
-`attributions-rust`, and `license-diff` hooks.
+Python/Rust license and attribution checks remain separate in the existing
+`attributions-python`, `attributions-rust` and `license-diff` hooks.
 
 Start with the narrowest useful checks:
 
