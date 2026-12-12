@@ -153,6 +153,10 @@ def test_credentials_stay_on_origin(
         ]
 
 
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="Native FreeHand CLI qualification requires a supported POSIX adapter environment",
+)
 @pytest.mark.usefixtures("requires_freehand")
 @pytest.mark.parametrize(
     "header", ["Authorization", "User-Agent", "session_id", "x-session-id"]
@@ -190,7 +194,7 @@ def test_native_mcp_cli_blocks_credential_redirect(redirect_servers, tmp_path, h
         timeout=10,
     )
     assert result.returncode != 0
-    assert len(redirects) == 1
+    assert len(redirects) == 1, result.stderr
     assert {k.lower(): v for k, v in redirects[0].items()}[
         header.lower()
     ] == "Bearer fixture"
@@ -341,6 +345,10 @@ def test_anthropic_loopback_credentials_do_not_reach_proxy(
         client.close()
 
 
+@pytest.mark.skipif(
+    os.name != "posix",
+    reason="Native FreeHand CLI qualification requires a supported POSIX adapter environment",
+)
 @pytest.mark.usefixtures("requires_freehand")
 def test_mcp_gateway_credentials_are_scoped_to_selected_server(
     redirect_servers, tmp_path
@@ -374,6 +382,6 @@ def test_mcp_gateway_credentials_are_scoped_to_selected_server(
         text=True,
         timeout=10,
     )
-    assert len(redirects) == 1
+    assert len(redirects) == 1, result.stderr
     assert received == [(target, None)]
     assert "HTTP 403" not in result.stderr + result.stdout
