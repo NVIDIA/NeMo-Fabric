@@ -23,6 +23,7 @@ from nemo_fabric import (
     EnvironmentReference,
     Fabric,
     FabricConfig,
+    ResponseLimits,
     RunRequest,
     ToolsConfig,
 )
@@ -69,7 +70,18 @@ def build_config(args: argparse.Namespace) -> FabricConfig:
         config.tools = ToolsConfig(enabled=["terminal"])
         config.runtime.max_turns = 6
     else:
-        config.harness.settings = {"capture_native_artifacts": True}
+        config.runtime.response_limits = (
+            config.runtime.response_limits or ResponseLimits()
+        )
+        config.harness.settings = {
+            "capture_native_artifacts": True,
+            # Bound the entire optional export by both receiver limits so a
+            # large native trace produces a capture warning, not a lost result.
+            "native_artifact_max_bytes": min(
+                config.runtime.response_limits.max_artifact_file_bytes,
+                config.runtime.response_limits.max_artifact_bytes,
+            ),
+        }
         config.runtime.timeout_seconds = 900
     if relay_enabled:
         config = with_relay(config)

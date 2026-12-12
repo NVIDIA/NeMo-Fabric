@@ -98,6 +98,11 @@ def test_code_review_consumer_uses_sdk_lifecycle_and_preserves_two_turn_context(
                 "OPENAI_API_KEY" if harness == "hermes" else None
             )
             assert config.skills.paths == ["/sandbox/code-review/skills/code-review"]
+            if harness == "freehand":
+                capture_budget = config.harness.settings["native_artifact_max_bytes"]
+                limits = config.runtime.response_limits
+                assert 0 < capture_budget <= limits.max_artifact_file_bytes
+                assert capture_budget <= limits.max_artifact_bytes
             return FakeRuntime()
 
         async def release_environment(self, environment):

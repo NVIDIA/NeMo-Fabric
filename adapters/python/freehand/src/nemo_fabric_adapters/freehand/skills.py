@@ -1,7 +1,24 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Expose explicitly selected skills using Freehand's native metadata format."""
+"""Make explicitly configured skills discoverable to FreeHand.
+
+Each skills.paths entry may identify a SKILL.md file, a skill directory, or a
+parent containing skill directories. Relative paths resolve against the
+configuration's base directory. FreeHand's native front-matter parser extracts
+metadata from the first 8,000 characters of each file; descriptions are limited
+to 500 characters. Duplicate names collapse to one entry, with the last winning.
+
+The resulting <skills> catalog lists names, descriptions, and file paths rather
+than full skill instructions. The adapter prepends it to the first invocation
+so FreeHand can read relevant files through bash as needed. Missing or unreadable
+skills fail explicitly. Files are not copied, so their paths must be accessible
+inside the execution environment.
+
+This module handles only explicit skills. It does not manage FreeHand's bundled
+or agent-generated skills, and rejects Fabric's directories, bundled, duplicates,
+and skill extension options when supplied.
+"""
 
 from pathlib import Path
 

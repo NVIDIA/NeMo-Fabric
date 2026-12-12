@@ -25,6 +25,8 @@ def _finite(value):
         return False
 
 
+# These transport hooks are internal to the pinned FreeHand release. Protect
+# model credentials while retaining the native providers and request handling.
 _native_opener = getattr(
     providers, "_fabric_native_opener", providers._abortable_opener
 )
@@ -57,6 +59,8 @@ providers.anthropic_client = _credential_safe_anthropic_client
 class ObservedChat(Chat):
     def body(self, agent):
         body = super().body(agent)
+        # When bash is disabled, omit the empty tool list for providers that
+        # reject tools=[]; keep FreeHand's request construction otherwise.
         if not body["tools"]:
             body.pop("tools")
         return body
@@ -99,6 +103,7 @@ class ObservedChat(Chat):
 class FabricResponses(Responses):
     def body(self, agent, plan):
         body = super().body(agent, plan)
+        # Apply the same empty-tool compatibility rule to the Responses API.
         if not body["tools"]:
             body.pop("tools")
         return body
@@ -107,6 +112,7 @@ class FabricResponses(Responses):
 class FabricAnthropic(Anthropic):
     def params(self, agent):
         params = super().params(agent)
+        # Apply the same empty-tool compatibility rule to the Anthropic API.
         if not params["tools"]:
             params.pop("tools")
         return params
@@ -115,6 +121,8 @@ class FabricAnthropic(Anthropic):
 class FabricAgent(Agent):
     """Retain native context while observing only invocation-local usage."""
 
+    # Enforce Fabric's global bash policy both when advertising tools and when
+    # executing a call. Enabled bash retains FreeHand's native behavior.
     @property
     def tools(self):
         return super().tools if getattr(self, "bash_enabled", True) else []
@@ -125,6 +133,8 @@ class FabricAgent(Agent):
         return super().tool_bash(args, k)
 
     def reset_usage(self):
+        # Each Fabric invocation gets separate totals without resetting the
+        # native conversation. Missing or invalid usage is reported as unknown.
         self.usage_totals = {
             "input_tokens": 0,
             "cached_input_tokens": 0,
@@ -135,6 +145,8 @@ class FabricAgent(Agent):
         self.observed_calls = 0
 
     def start(self):
+        # FreeHand owns startup and the agent loop; substitute only the provider
+        # subclasses needed for request compatibility and usage observation.
         resumed = super().start()
         if self.provider.name == "openai-chat":
             self.provider = ObservedChat()
@@ -146,6 +158,8 @@ class FabricAgent(Agent):
         return resumed
 
     def credentials(self, force_refresh=False):
+        # Honor Fabric's explicit auth mode rather than falling back to the
+        # user's saved FreeHand credentials or interactive sign-in.
         if self.cfg["auth"] == "none":
             return None, "none"
         # API-key mode must never fall back to the user's saved sign-in/keys.
@@ -155,6 +169,8 @@ class FabricAgent(Agent):
         return key, "api_key"
 
     def account(self, response):
+        # Observe usage across model calls in this invocation, then let FreeHand
+        # update its own meter. Optional usage must not discard a valid answer.
         usage = response.get("usage") or {}
         values = {
             "input_tokens": usage.get("input_tokens"),
