@@ -1,7 +1,18 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Keep credentials on the explicitly configured native HTTP origin."""
+"""Protect credentials in FreeHand's integrated model and MCP HTTP clients.
+
+Resolve whole-value environment references and validate endpoints: credentials
+require HTTPS except on canonical loopback HTTP addresses. Treat non-protocol
+headers and explicitly configured MCP headers as potentially sensitive, and
+block credential-bearing redirects across origins (scheme, hostname, or port).
+Credentialed loopback HTTP bypasses urllib proxies; the Anthropic client rejects
+proxy use and requires NO_PROXY instead.
+
+These checks wrap existing native transports. They do not restrict arbitrary
+bash commands; environment-level controls govern that network boundary.
+"""
 
 import os
 import re

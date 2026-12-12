@@ -1,7 +1,17 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run FreeHand's MCP CLI with origin-scoped credential transport."""
+"""Run FreeHand's native MCP CLI with credential transport protection.
+
+The adapter advertises this entry point to the model for MCP access through
+bash. Discovery and tool calls delegate to FreeHand's existing MCP command;
+this wrapper adds no tool filtering or separate MCP client. For HTTP servers,
+it prevents cross-origin credential forwarding and sends credentialed local
+HTTP requests directly rather than through a proxy.
+
+The wrapper temporarily patches FreeHand's internal Http constructor inside
+this CLI process, so it depends on the pinned FreeHand runtime's internal API.
+"""
 
 import sys
 from urllib.request import build_opener, install_opener
