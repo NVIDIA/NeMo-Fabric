@@ -99,7 +99,7 @@ After preparing the host above, run the helper with that Harbor executable and a
 
 ```bash
 (
-  export FABRIC_WHEELS_DIR="$PWD/dist"
+  export FABRIC_WHEELS_DIR="$TASK_DIR/environment/wheels"
   export HARBOR_BIN="$FREEHAND_RUN_ROOT/host/bin/harbor"
   unset FREEHAND_RUN_ROOT
   bash examples/harbor/calculator/freehand/run.sh
