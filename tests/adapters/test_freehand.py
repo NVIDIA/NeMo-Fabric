@@ -1345,3 +1345,28 @@ async def test_capture_deadline_returns_answer_during_blocked_io(
         if runtime._capture_task is not None:
             await runtime._capture_task
         await runtime.stop()
+
+
+@pytest.mark.parametrize("provider", ["openai-responses", "openai-chat"])
+async def test_no_auth_native_session_headers_are_not_credentials(
+    payload, api_server, provider, monkeypatch
+):
+    from nemo_fabric_adapters.freehand import transport
+
+    # Apply the remote HTTPS rule even to the fixture's loopback URL, so a
+    # session-affinity header misclassified as a credential fails the request.
+    monkeypatch.setattr(transport, "CREDENTIAL_URL_PATTERN", r"^https://")
+    model = payload["config"].models["default"]
+    model.provider = provider
+    model.base_url = f"{api_server}/v1"
+    model.settings = {"auth": "none"}
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        result = await runtime.invoke(
+            contract.AgentRunRequest(input="Say hello."),
+            contract.RuntimeContext.from_mapping(payload["runtime_context"]),
+        )
+        assert result.status == "succeeded", result.to_mapping()
+    finally:
+        await runtime.stop()

@@ -27,6 +27,8 @@ _PROTOCOL_HEADERS = {
     "content-type",
     "host",
     "user-agent",
+    "session_id",
+    "x-session-id",
     "mcp-session-id",
     "mcp-protocol-version",
 }
