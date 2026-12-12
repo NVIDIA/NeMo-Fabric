@@ -516,9 +516,13 @@ Both ownership modes run two review turns through `fabric-agent-ctl`, preserving
 
 After building the Freehand example image, select an endpoint that accepts unauthenticated Chat Completions requests. The qualification fixture always uses `auth="none"`; an endpoint requiring an API key will not work, even if the earlier code-review example used authenticated access. The opt-in qualification checks MCP transports, policy enforcement, warm context, separate runtimes, busy-stop behavior and total deadlines:
 
+Set `UV_PROJECT_ENVIRONMENT` to the installed NeMo Fabric host environment, then install the qualification test dependencies there:
+
 ```bash
+export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-$PWD/.venv}"
+uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" --group test
 OPENSHELL_CODE_REVIEW_AUTH=none OPENSHELL_EXAMPLE_MODE=fabric_owned \
   bash examples/openshell/run-demo.sh tests/e2e/openshell-freehand-workload.sh
 ```
 
-Use the same model environment variables and a host environment with pytest installed. This fixture uses only nonsecret MCP header markers. It saves native evidence and a qualification report; the ordinary code-review example remains separate from these diagnostics.
+Use the same model environment variables. This fixture uses only nonsecret MCP header markers. It saves native evidence and a qualification report; the ordinary code-review example remains separate from these diagnostics.

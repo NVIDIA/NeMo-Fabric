@@ -536,24 +536,40 @@ export FABRIC_WHEELS_DIR="$PWD/dist"
 mkdir -p "$PWD/.tmp"
 FREEHAND_SWEBENCH_RUN_ROOT="$(mktemp -d "$PWD/.tmp/freehand-swebench.XXXXXX")"
 export FREEHAND_SWEBENCH_RUN_ROOT
-# Use the isolated host environment prepared in the shared Harbor setup.
-# Set FREEHAND_HOST_ENV to its actual path if it is not .venv.
-export FREEHAND_HOST_ENV="${FREEHAND_HOST_ENV:-$PWD/.venv}"
+# Install the same seven noneditable wheels used by the task.
+export FREEHAND_HOST_ENV="$FREEHAND_SWEBENCH_RUN_ROOT/host"
+uv venv --python 3.12 "$FREEHAND_HOST_ENV"
+freehand_wheels=()
+for package in nemo_fabric nemo_fabric_runtime nemo_fabric_evidence nemo_fabric_adapter_contract nemo_fabric_adapter_catalog nemo_fabric_adapters_common nemo_fabric_adapters_freehand; do
+  freehand_wheels+=("$FABRIC_WHEELS_DIR/${package}-"*.whl)
+done
+uv pip install --python "$FREEHAND_HOST_ENV/bin/python" \
+  "${freehand_wheels[@]}" 'harbor==0.24.0' 'freehand-ai==0.1.2'
 export HARBOR_BIN="$FREEHAND_HOST_ENV/bin/harbor"
 test -x "$HARBOR_BIN"
 bash examples/harbor/swebench/prepare_freehand_swebench.sh
 export TMPDIR="$FREEHAND_SWEBENCH_RUN_ROOT/tmp"
 mkdir -p "$TMPDIR"
 export FREEHAND_MODEL="your-served-model-id"
-export FREEHAND_BASE_URL="http://model-server:8000/v1"
+export FREEHAND_BASE_URL="${FREEHAND_BASE_URL:-http://model-server:8000/v1}"
+export FREEHAND_AUTH="${FREEHAND_AUTH:-none}"
 export FREEHAND_MODEL_CONFIG="$(python3 - <<'PY'
 import json, os
-print(json.dumps({"provider": "openai-chat", "model": os.environ["FREEHAND_MODEL"],
-                  "base_url": os.environ["FREEHAND_BASE_URL"],
-                  "settings": {"auth": "none"}, "max_tokens": 4096}))
+model = {"provider": "openai-chat", "model": os.environ["FREEHAND_MODEL"],
+         "base_url": os.environ["FREEHAND_BASE_URL"],
+         "settings": {"auth": os.environ["FREEHAND_AUTH"]}, "max_tokens": 4096}
+if model["settings"]["auth"] == "api_key":
+    model["api_key_env"] = "MODEL_API_KEY"
+print(json.dumps(model))
 PY
 )"
-"${HARBOR_BIN:-harbor}" run --path "$FREEHAND_SWEBENCH_RUN_ROOT/task" \
+freehand_agent_env=()
+if [[ "$FREEHAND_AUTH" == api_key ]]; then
+  : "${MODEL_API_KEY:?Export MODEL_API_KEY from your credential source}"
+  freehand_agent_env=(--ae 'MODEL_API_KEY=${MODEL_API_KEY}')
+fi
+"$HARBOR_BIN" run "${freehand_agent_env[@]}" \
+  --path "$FREEHAND_SWEBENCH_RUN_ROOT/task" \
   --agent nemo_fabric.integrations.harbor:FabricAgent \
   --model "$FREEHAND_MODEL" --ak fabric_adapter_id=nvidia.fabric.freehand \
   --ak "fabric_model_config=$FREEHAND_MODEL_CONFIG" \
@@ -565,6 +581,6 @@ PY
   --n-concurrent 1 --n-attempts 1 --force-build
 ```
 
-This example explicitly selects an unauthenticated endpoint. For an authenticated remote service, first set `FREEHAND_BASE_URL` to its HTTPS URL, then use `settings.auth="api_key"`, add `api_key_env="MODEL_API_KEY"`, and pass `--ae 'MODEL_API_KEY=${MODEL_API_KEY}'` using an existing credential source. Freehand's command durations and retry behavior retain their native defaults; the invocation has an explicit total deadline.
+The default is an unauthenticated endpoint. For an authenticated run, export its HTTPS `FREEHAND_BASE_URL`, set `FREEHAND_AUTH=api_key`, and obtain `MODEL_API_KEY` through your credential source **before** running the block above. The block then generates the authenticated JSON and passes the credential reference to Harbor. Freehand's command durations and retry behavior retain their native defaults; the invocation has an explicit total deadline.
 
 Inspect the trial's NeMo Fabric result, native artifacts, exception information and verifier output separately. A completed integration with reward zero records an unsuccessful solution, while a missing verifier or failed invocation leaves qualification incomplete. One task does not qualify the SWE-Bench dataset. Harbor owns this task environment; this profile does not exercise OpenShell.

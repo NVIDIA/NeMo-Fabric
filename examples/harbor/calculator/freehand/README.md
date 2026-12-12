@@ -40,23 +40,30 @@ The workspace-local `TMPDIR` keeps Harbor's generated Compose files visible to S
 
 ## Prepare the Host and Model
 
-Install the same wheels into an isolated host environment and select the live model. The example below selects explicit no-auth mode. For an authenticated remote endpoint, first set `FREEHAND_BASE_URL` to its HTTPS URL, then select `settings.auth="api_key"`, add `api_key_env="MODEL_API_KEY"`, and pass `--ae 'MODEL_API_KEY=${MODEL_API_KEY}'` to Harbor using your normal credential source.
+Install the same wheels into an isolated host environment and select the live model. The example below selects explicit no-auth mode. For an authenticated endpoint, export its HTTPS `FREEHAND_BASE_URL`, set `FREEHAND_AUTH=api_key`, and obtain `MODEL_API_KEY` through your normal credential source before running the setup below. Existing URL and authentication selections are preserved.
 
 ```bash
 uv venv --python 3.12 "$FREEHAND_RUN_ROOT/host"
 uv pip install --python "$FREEHAND_RUN_ROOT/host/bin/python" \
   "$TASK_DIR/environment/wheels/"*.whl 'harbor==0.24.0' 'freehand-ai==0.1.2'
 export FREEHAND_MODEL="your-served-model-id"
-export FREEHAND_BASE_URL="http://your-model-host:8000/v1"
-# For an unauthenticated endpoint only:
-export FREEHAND_AUTH=none
+export FREEHAND_BASE_URL="${FREEHAND_BASE_URL:-http://your-model-host:8000/v1}"
+export FREEHAND_AUTH="${FREEHAND_AUTH:-none}"
 export FREEHAND_MODEL_CONFIG="$(python3 - <<'PY'
 import json, os
-print(json.dumps({"provider": "openai-chat", "model": os.environ["FREEHAND_MODEL"],
-    "base_url": os.environ["FREEHAND_BASE_URL"], "settings": {"auth": "none"},
-    "max_tokens": 4096}))
+model = {"provider": "openai-chat", "model": os.environ["FREEHAND_MODEL"],
+         "base_url": os.environ["FREEHAND_BASE_URL"],
+         "settings": {"auth": os.environ["FREEHAND_AUTH"]}, "max_tokens": 4096}
+if model["settings"]["auth"] == "api_key":
+    model["api_key_env"] = "MODEL_API_KEY"
+print(json.dumps(model))
 PY
 )"
+freehand_agent_env=()
+if [[ "$FREEHAND_AUTH" == api_key ]]; then
+  : "${MODEL_API_KEY:?Export MODEL_API_KEY from your credential source}"
+  freehand_agent_env=(--ae 'MODEL_API_KEY=${MODEL_API_KEY}')
+fi
 ```
 
 ## Run One Trial
@@ -65,6 +72,7 @@ Run the public Harbor CLI with one attempt and explicit NeMo Fabric settings:
 
 ```bash
 "$FREEHAND_RUN_ROOT/host/bin/harbor" run \
+  "${freehand_agent_env[@]}" \
   --path "$TASK_DIR" \
   --agent nemo_fabric.integrations.harbor:FabricAgent \
   --model "$FREEHAND_MODEL" \
