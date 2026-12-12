@@ -63,8 +63,25 @@ class ObservedChat(Chat):
 
     @staticmethod
     def usage(value):
-        # Freehand substitutes zero for absent Chat Completions counters. Keep
-        # missing observations distinct from genuine zero before accounting.
+        # Native Chat parsing casts counters and cost before account() runs.
+        # Sanitize only optional usage, preserving the reply and valid values.
+        value = dict(value) if isinstance(value, dict) else {}
+        for name in ("prompt_tokens_details", "completion_tokens_details"):
+            details = value.get(name)
+            value[name] = dict(details) if isinstance(details, dict) else {}
+        groups = (
+            (value, ("prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens")),
+            (value["prompt_tokens_details"], ("cached_tokens", "cache_write_tokens")),
+            (value["completion_tokens_details"], ("reasoning_tokens",)),
+        )
+        for counters, names in groups:
+            for name in names:
+                if type(counters.get(name)) is not int or counters[name] < 0:
+                    counters[name] = None
+        cost = value.get("cost")
+        if type(cost) not in (int, float) or cost < 0 or not _finite(cost):
+            value.pop("cost", None)
+        # Native missing counters become zero; keep public unknowns distinct.
         result = Chat.usage(value)
         if type(value.get("prompt_tokens")) is not int:
             result["input_tokens"] = None

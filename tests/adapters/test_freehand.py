@@ -1391,3 +1391,92 @@ async def test_no_auth_native_session_headers_are_not_credentials(
         assert result.status == "succeeded", result.to_mapping()
     finally:
         await runtime.stop()
+
+
+@pytest.mark.parametrize(
+    "cost,expected",
+    [
+        (10**400, None),
+        (float("inf"), None),
+        (float("nan"), None),
+        (-1, None),
+        (True, None),
+        ("0.25", None),
+        (0.0, 0.0),
+        (0.25, 0.25),
+    ],
+)
+async def test_raw_chat_usage_preserves_answer_counters_and_warm_runtime(
+    payload, monkeypatch, cost, expected
+):
+    payload["config"].models["default"].provider = "openai-chat"
+    raw = {
+        "model": "fixture-model",
+        "choices": [
+            {
+                "message": {"role": "assistant", "content": "done"},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": 8,
+            "completion_tokens": 4,
+            "prompt_tokens_details": {"cached_tokens": 2},
+            "cost": cost,
+        },
+    }
+
+    def send(provider, *_):
+        # Parse an actual Chat reply rather than returning normalized usage.
+        return provider.from_json(raw)
+
+    monkeypatch.setattr("freehand.runtime.providers.Chat.send", send)
+    runtime = adapter.FreehandRuntime()
+    context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
+    try:
+        await runtime.start(payload)
+        for _ in range(2):
+            result = await runtime.invoke(
+                contract.AgentRunRequest(input="Finish."), context
+            )
+            assert result.status == "succeeded", result.to_mapping()
+            assert result.output["response"] == "done"
+            assert result.usage.input_tokens == 8
+            assert result.usage.output_tokens == 4
+            assert result.usage.cached_input_tokens == 2
+            assert result.usage.total_tokens == 12
+            assert result.usage.cost_usd == expected
+        assert raw["usage"]["cost"] is cost
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"prompt_tokens": float("inf"), "completion_tokens": 4},
+        {
+            "prompt_tokens": "invalid",
+            "completion_tokens": 4,
+            "prompt_tokens_details": {"cached_tokens": float("inf")},
+        },
+        ["invalid"],
+    ],
+)
+def test_raw_chat_usage_invalid_optional_counters(usage):
+    from nemo_fabric_adapters.freehand.native import ObservedChat
+
+    parsed = ObservedChat().from_json(
+        {
+            "choices": [
+                {
+                    "message": {"role": "assistant", "content": "done"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": usage,
+        }
+    )
+    assert parsed["output"]["content"] == "done"
+    assert parsed["usage"]["input_tokens"] is None
+    assert parsed["usage"]["input_tokens_details"]["cached_tokens"] is None
