@@ -66,6 +66,38 @@ def test_compare_inventories_classifies_dependency_changes():
     ]
 
 
+def test_python_inventory_retains_each_version_in_conflicting_lock_branches(tmp_path):
+    lock = tmp_path / "uv.lock"
+    lock.write_text(
+        """
+[[package]]
+name = "mcp"
+version = "1.28.1"
+source = { registry = "https://pypi.org/simple" }
+[[package]]
+name = "mcp"
+version = "2.3.0"
+source = { registry = "https://pypi.org/simple" }
+[[package]]
+name = "nemo-fabric"
+version = "0.8.0"
+source = { editable = "sdk/python/nemo-fabric" }
+"""
+    )
+    module = license_diff.attributions_lockfile_md
+    with (
+        patch.object(module, "ROOT", tmp_path),
+        patch.object(
+            module, "_artifact_metadata_from_lockfile", return_value=("MIT", [])
+        ),
+    ):
+        entries = module._python_license_inventory()
+    assert entries == [
+        _entry("mcp", "1.28.1", "MIT"),
+        _entry("mcp", "2.3.0", "MIT"),
+    ]
+
+
 def test_parse_languages_rejects_unsupported_ecosystems():
     with pytest.raises(ValueError, match=r"Unsupported language.*javascript"):
         license_diff._parse_languages(["javascript"])
