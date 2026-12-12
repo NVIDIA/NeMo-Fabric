@@ -487,11 +487,15 @@ Check `result.status` and `result.error` before consuming output or artifact pat
 
 ## Freehand Variant
 
-Install `nemo-fabric[freehand]` and separately install `freehand-ai==0.1.2` in the adapter environment, export `NVIDIA_API_KEY`, and run the buffered variant from the repository root:
+Install the adapter and the separately managed harness in the host environment, export `NVIDIA_API_KEY`, and run from the repository root:
 
 ```bash
-python -m examples.code_review_agent --variant freehand
+uv pip install --python .venv/bin/python 'nemo-fabric[freehand]' 'freehand-ai==0.1.2'
+ADAPTER_PYTHON="$PWD/.venv/bin/python" \
+  .venv/bin/python -m examples.code_review_agent --variant freehand
 ```
+
+For a separate adapter environment, install the adapter and FreeHand there and point `ADAPTER_PYTHON` to its interpreter instead. The consumer still runs with `.venv/bin/python`.
 
 This variant appends review instructions, loads the explicit code-review skill, allows native bash, and sets temperature, top-p, output-token and retry limits. Use `--model`, `--base-url`, and `--api-key-env` for an authenticated self-hosted endpoint, or `--model-auth none` for an unauthenticated service without a dummy key. MCP can be composed through the Python configuration; native interfaces, Relay, and streaming remain deferred. Refer to the [Freehand adapter guide](../../adapters/python/freehand/README.md) for lifecycle limits.
 
@@ -519,7 +523,7 @@ After building the Freehand example image, select an endpoint that accepts unaut
 Set `UV_PROJECT_ENVIRONMENT` to the installed NeMo Fabric host environment, then install the qualification test dependencies there:
 
 ```bash
-export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-$PWD/.venv}"
+export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-$PWD/.tmp/host-stack-tests}"
 uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" --group test
 OPENSHELL_CODE_REVIEW_AUTH=none OPENSHELL_EXAMPLE_MODE=fabric_owned \
   bash examples/openshell/run-demo.sh tests/e2e/openshell-freehand-workload.sh

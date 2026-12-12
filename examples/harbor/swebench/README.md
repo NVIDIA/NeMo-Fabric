@@ -529,7 +529,16 @@ respects model and Docker resource limits.
 
 ## Freehand
 
-The Freehand profile uses the same Django task and verifier with a separate Python 3.12 NeMo Fabric environment and `freehand-ai==0.1.2`. Benchmark commands retain the testbed Python on `PATH`. Build portable NeMo Fabric wheels from the committed revision first; complete the shared Harbor host setup, using the same noneditable wheel set on the host and task.
+The Freehand profile uses the same Django task and verifier with a separate Python 3.12 NeMo Fabric environment and `freehand-ai==0.1.2`. Benchmark commands retain the testbed Python on `PATH`. Build portable NeMo Fabric wheels from the committed revision in a subshell outside the shared Harbor environment:
+
+```bash
+(
+  unset UV_PROJECT_ENVIRONMENT VIRTUAL_ENV
+  just wheels
+)
+```
+
+The setup below installs that same noneditable wheel set on the host and task:
 
 ```bash
 export FABRIC_WHEELS_DIR="$PWD/dist"
