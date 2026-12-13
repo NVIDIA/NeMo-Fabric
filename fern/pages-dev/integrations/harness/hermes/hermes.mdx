@@ -250,7 +250,7 @@ When the SDK agent is enabled, runtime health and `idle`/`busy` activity describ
 
 With `sdk.enabled: false`, runtime checks inspect the enabled native children and endpoints. Native activity remains `unknown` because native turns are not fully aggregated. There is no unified live-agent inventory.
 
-Stop removes API/TUI credentials and attachment descriptors, sends SIGTERM to owned interface process groups, and escalates to SIGKILL after five seconds. API gateway drain is three seconds. The configuration snapshot is removed and owned SDK resources are closed. Cleanup errors are logged; failed private-file removal is retried on a later stop.
+Stop attempts to remove API/TUI credentials and attachment descriptors, sends SIGTERM to owned interface process groups, and escalates to SIGKILL after five seconds. API gateway drain is three seconds. Stop also attempts to remove the configuration snapshot and closes owned SDK resources. Private-file removal is best-effort; refer to [Stop With a Terminal Attached](./hermes-tui.mdx#stop-with-a-terminal-attached) for cleanup guidance.
 
 ## Limitations and Planned Work
 
@@ -258,7 +258,7 @@ Stop removes API/TUI credentials and attachment descriptors, sends SIGTERM to ow
 - Child crash recovery, listener process-ownership checks, and stronger descendant cleanup when process-group signals are denied remain planned. HTTP/RPC readiness is not a live model or tool execution check.
 - Browser chat is restricted to the managed runtime profile. Named-profile switching, gateway restart/migrate controls, and other dashboard operations can escape the supported ownership/configuration model. Do not use those controls to replace managed processes.
 - Dashboard pages have no separate NeMo Fabric sign-in on loopback. Terminal credentials do not add a browser sign-in gate. Clients share filesystem/tools; separate conversations do not provide user isolation.
-- TUI approvals and client detach/cancellation behavior need their own qualification; the adapter currently inherits `HERMES_YOLO_MODE` (defaulting to enabled). Detaching is not an explicit stop/cancel operation.
+- TUI approvals and detaching during an active turn need their own qualification; the adapter currently inherits `HERMES_YOLO_MODE` (defaulting to enabled). Detaching is not an explicit stop/cancel operation. Stopping the runtime interrupts active turns but leaves attached terminal clients open; see [Stop With a Terminal Attached](./hermes-tui.mdx#stop-with-a-terminal-attached).
 - Relay export errors are logged without replacing the execution outcome. Verify completed artifacts. Standard formatting does not establish complete telemetry coverage for every native control or background operation.
 - Runtime-wide native activity discovery, same-conversation multi-client policy, cold resume, and SDK/native conversation handoff remain planned work.
 
