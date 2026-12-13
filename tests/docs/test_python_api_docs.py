@@ -416,8 +416,7 @@ def test_landing_page_routes_new_users_through_the_product():
     assert "```python" in quickstart
 
 
-def test_steering_example_compiles_as_script():
-    guide = (ROOT / "docs/sdk/python.mdx").read_text(encoding="utf-8")
-    section = guide.split("## Steer an Active Turn", 1)[1]
-    example = section.split("```python\n", 1)[1].split("```", 1)[0]
-    compile(example, "steering-example.py", "exec")
+def test_turn_control_example_compiles_as_script():
+    guide = (ROOT / "docs/sdk/control-active-turns.mdx").read_text(encoding="utf-8")
+    example = guide.split("```python\n", 1)[1].split("```", 1)[0]
+    compile(example, "turn-control-example.py", "exec")

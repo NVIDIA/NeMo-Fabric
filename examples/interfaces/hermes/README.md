@@ -156,11 +156,11 @@ The host example enables terminal attachment alongside the dashboard, sharing on
 
 ### Stop the Dashboard
 
-Press Enter in the owner terminal. The runtime stops its TUI service and removes the attachment files. Browser and terminal output remains native; it does not become a NeMo Fabric `RunResult`.
+Press Enter in the owner terminal. The runtime stops its TUI service and attempts to remove the attachment files. Refer to [Stop With a Terminal Attached](../../../docs/integrations/harness/hermes/hermes-tui.mdx#stop-with-a-terminal-attached) for cleanup guidance. Browser and terminal output remains native; it does not become a NeMo Fabric `RunResult`.
 
 ## 4. Terminal TUI
 
-**Experimental:** The terminal configuration, attachment files, and helper may change across releases. Read the [terminal interface notice](../../../docs/integrations/harness/hermes/hermes-tui.mdx) before relying on their compatibility.
+**Experimental:** Before NeMo Fabric 1.0, the terminal configuration, attachment files, and helper may change without backward compatibility guarantees. Read the [terminal interface notice](../../../docs/integrations/harness/hermes/hermes-tui.mdx) before relying on their compatibility.
 
 Architecture: [Hermes Terminal TUI](../../../docs/integrations/harness/hermes/hermes-tui.mdx). Terminal-only mode uses the managed TUI backend without serving the browser dashboard.
 
@@ -191,7 +191,9 @@ The attachment helper reads a TUI credential separate from the API bearer token.
 
 ### Detach and Stop
 
-Enter `/quit` in the Hermes terminal UI to close the client. The owner process and backend remain running. Press Enter in the owner terminal to stop the runtime and remove its attachment files. For this test, let the turn complete before detaching.
+Enter `/quit` in the Hermes terminal UI to close the client. The owner process and backend remain running. Press Enter in the owner terminal to stop the runtime. Attachment-file removal is best-effort, as described in [Stop With a Terminal Attached](../../../docs/integrations/harness/hermes/hermes-tui.mdx#stop-with-a-terminal-attached). For this test, let the turn complete before detaching.
+
+If you stop the runtime first, the Hermes terminal UI stays open and reports that it lost its connection. It cannot reconnect to a later runtime; close it and attach again with the new runtime's command. Refer to [Stop With a Terminal Attached](../../../docs/integrations/harness/hermes/hermes-tui.mdx#stop-with-a-terminal-attached).
 
 ## Inspect NeMo Relay Trajectories
 
