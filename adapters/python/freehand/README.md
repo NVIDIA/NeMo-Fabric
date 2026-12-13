@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Freehand Adapter for NVIDIA NeMo Fabric
 
-Run Microsoft Freehand 0.1.2 through the buffered NeMo Fabric lifecycle. One runtime owns one temporary native session and retains its conversation across ordered invocations.
+Run Microsoft Freehand 0.1.2 through the NeMo Fabric lifecycle. One runtime owns one temporary native session and retains its conversation across ordered invocations.
 
 ## Installation
 
@@ -51,7 +51,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Startup initializes the native agent without inference. Each invocation submits input to the retained conversation. Successful output has the shape `{"response": "..."}`. Stop releases the agent and deletes its temporary session and sibling call trace, including after partial startup. The configured workspace is preserved.
+Startup initializes the native agent. Each invocation submits input to the retained conversation. Successful output has the shape `{"response": "..."}`. Stop releases the agent and deletes its temporary session and sibling call trace. The configured workspace is preserved.
 
 ## Supported Configuration
 
@@ -69,7 +69,7 @@ The [adapter descriptor](./freehand.fabric-adapter.json) defines the supported m
 | `runtime.timeout_seconds` | NeMo Fabric's total invocation deadline. Expiry aborts native work and requires a new runtime. |
 | `environment.workspace` | Existing working directory for native shell commands. |
 
-The adapter rejects registered workflows and custom tool definitions. It does not load the user's project instruction files or attach user lifecycle hooks. Calls default to API-key authentication. Explicit `models.<name>.settings.auth="none"` selects an unauthenticated OpenAI-compatible endpoint without a dummy key or ambient credential lookup. Anthropic requires an API key; interactive sign-in remains outside this adapter's scope.
+The adapter rejects custom tool definitions. It does not load the user's project instruction files or attach user lifecycle hooks. Calls default to API-key authentication. Explicit `models.<name>.settings.auth="none"` selects an unauthenticated OpenAI-compatible endpoint without a dummy key or ambient credential lookup. Anthropic requires an API key; interactive sign-in remains outside this adapter's scope.
 
 ## System Instructions
 
