@@ -31,4 +31,4 @@ Source packages live under `adapters/python/<name>`. Adapter wheels continue to
 install descriptors under `share/nemo-fabric/adapters/<name>` so discovery is
 stable across editable and packaged installations.
 
-The [Freehand adapter](freehand/README.md) provides the buffered phase-1 lifecycle with a pinned Freehand harness and no Relay dependency.
+The [Freehand adapter](freehand/README.md) runs a separately installed FreeHand harness through the buffered start, invoke, and stop lifecycle.
