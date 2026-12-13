@@ -609,7 +609,7 @@ async def _handle_start(
         check = getattr(candidate, "check", None)
         directory = os.environ.get("FABRIC_HOME")
         if directory is not None and (
-            callable(check) or callable(getattr(candidate, "steer", None))
+            callable(check) or callable(getattr(candidate, "steer", None)) or callable(getattr(candidate, "cancel", None))
         ):
 
             async def observe(level: str) -> dict[str, Any]:
@@ -645,7 +645,7 @@ async def _handle_start(
                     directory,
                     observe,
                     control=lambda request: _control_invocation(
-                        state, "steer", request
+                        state, request["operation"], request
                     ),
                 )
             except Exception:
@@ -677,9 +677,11 @@ async def _control_invocation(state, operation, request):
     """Check identity and signal on the host event loop before another invoke can start."""
     context, done = state.active_context, state.active_result
     result = {"outcome": "rejected", "reason_code": "target_inactive"}
+    if operation == "cancel":
+        result.update(session_readiness="unknown", tool_effects="unknown")
 
     if (
-        operation == "steer"
+        operation in {"steer", "cancel"}
         and not state.stopping
         and not state.failed
         and request.get("runtime_id") == state.runtime_id
@@ -701,7 +703,7 @@ async def _control_invocation(state, operation, request):
                 "reason_code": "streaming_unsupported",
             }
     if (
-        operation != "steer"
+        operation not in {"steer", "cancel"}
         or state.stopping
         or state.failed
         or context is None
@@ -732,23 +734,68 @@ async def _control_invocation(state, operation, request):
         # Reserve time for the signed reply after observing native context.
         reply_margin = max(0.05, 4 * getattr(loop, "_clock_resolution", 0.0))
         deadline = loop.time() + max(0.0, expires / 1000 - time.time() - reply_margin)
+        if operation == "steer":
+            async with asyncio.timeout_at(deadline):
+                accepted = await callback(context, request["message"])
+            if not accepted:
+                return result
+            confirm = getattr(state.runtime, "steer_applied", None)
+            remaining = deadline - loop.time()
+            if callable(confirm) and remaining > 0:
+                try:
+                    applied = await asyncio.wait_for(
+                        confirm(context, request["message"]), remaining
+                    )
+                    if applied is True:
+                        return {"outcome": "applied", "reason_code": None}
+                except Exception:
+                    # Native acceptance remains known when observation is unavailable.
+                    pass
+            return {"outcome": "accepted", "reason_code": None}
         async with asyncio.timeout_at(deadline):
-            accepted = await callback(context, request["message"])
+            accepted = await callback(context)
         if not accepted:
             return result
-        confirm = getattr(state.runtime, "steer_applied", None)
         remaining = deadline - loop.time()
-        if callable(confirm) and remaining > 0:
+        if not done.done() and remaining > 0:
+            # Waiting observes completion without cancelling the original invocation.
+            await asyncio.wait({done}, timeout=remaining)
+        if not done.done():
+            return {
+                **result,
+                "outcome": "pending",
+                "reason_code": "turn_result_pending",
+                "session_readiness": "blocked",
+            }
+        finished = done.result()
+        if finished is None:
+            return {
+                **result,
+                "outcome": "unknown",
+                "reason_code": "turn_result_unavailable",
+            }
+        readiness = "unknown"
+        inspect_readiness = getattr(state.runtime, "cancel_readiness", None)
+        if callable(inspect_readiness):
             try:
-                applied = await asyncio.wait_for(
-                    confirm(context, request["message"]), remaining
+                observed = await asyncio.wait_for(
+                    inspect_readiness(),
+                    max(0.0, deadline - asyncio.get_running_loop().time()),
                 )
-                if applied is True:
-                    return {"outcome": "applied", "reason_code": None}
+                if observed in ("ready", "blocked", "unknown"):
+                    readiness = observed
             except Exception:
-                # Native acceptance remains known when observation is unavailable.
                 pass
-        return {"outcome": "accepted", "reason_code": None}
+        return {
+            **result,
+            "outcome": "cancelled"
+            if finished["status"] == "cancelled"
+            else "failed"
+            if finished["status"] == "failed"
+            else "already_completed",
+            "reason_code": "turn_failed" if finished["status"] == "failed" else None,
+            "session_readiness": readiness,
+        }
     except Exception:
         return {**result, "outcome": "unknown", "reason_code": "control_unconfirmed"}
 

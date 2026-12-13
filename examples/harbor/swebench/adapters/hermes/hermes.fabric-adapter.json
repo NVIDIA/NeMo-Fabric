@@ -424,6 +424,9 @@
       "properties": {
         "provider": {
           "type": "string"
+        },
+        "effects": {
+          "const": "unknown"
         }
       },
       "additionalProperties": false
@@ -524,7 +527,8 @@
       ]
     },
     "session_resume": true,
-    "steering": true
+    "steering": true,
+    "cancellation": true
   },
   "config_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -698,6 +702,17 @@
             }
           }
         }
+      }
+    ]
+  },
+  "maintenance": {
+    "tier": 0,
+    "status": "Maintained",
+    "maintainers": [
+      {
+        "name": "Sara Tadayon",
+        "email": "stadayon@nvidia.com",
+        "github": "sara-tadayon-nv"
       }
     ]
   }

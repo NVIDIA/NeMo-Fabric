@@ -9,7 +9,7 @@ Start with [hermes.mdx](../../../docs/integrations/harness/hermes/hermes.mdx) fo
 
 This adapter hosts Hermes Agent SDK, API, browser, and terminal invocation paths within one NeMo Fabric runtime. All four use normalized `FabricConfig`, translated into Hermes's native configuration and agent settings.
 
-**Experimental terminal interface:** `interfaces.terminal` (including `terminal.port`), the `tui.json` / `tui.token` attachment files, and the `nemo_fabric_adapters.hermes.terminal` helper may change across releases as the [#579 launcher contract](https://github.com/NVIDIA/NeMo-Fabric/issues/579) is adopted. Compatibility is not guaranteed for these surfaces; see the [terminal guide](../../../docs/integrations/harness/hermes/hermes-tui.mdx).
+**Experimental terminal interface:** Before NeMo Fabric 1.0, `interfaces.terminal` (including `terminal.port`), the `tui.json` / `tui.token` attachment files, and the `nemo_fabric_adapters.hermes.terminal` helper may change without backward compatibility guarantees. Refer to the [terminal stability criteria](../../../docs/integrations/harness/hermes/hermes-tui.mdx#stability-criteria) and [terminal guide](../../../docs/integrations/harness/hermes/hermes-tui.mdx).
 
 ## Execution Paths
 
@@ -248,7 +248,7 @@ The runtime owns the enabled execution backends:
 
 SDK invocations return normalized NeMo Fabric `RunResult` objects. API, browser, and terminal responses remain native. With NeMo Relay enabled, the adapter finalizes and flushes SDK invocation evidence and managed native turn segments while preserving conversation history. Standard ATOF/ATIF formats do not imply normalized native results or complete session-scoped artifact collection.
 
-Detaching a client leaves the runtime running. Runtime stop shuts down its owned native services, removes private attachment files and the configuration snapshot, and closes any embedded SDK resources. Sharing persisted files does not establish cross-runtime resume.
+Detaching a client leaves the runtime running. Runtime stop shuts down its owned native services, attempts to remove private attachment files and the configuration snapshot, and closes any embedded SDK resources. Private-file removal is best-effort; refer to [Stop With a Terminal Attached](../../../docs/integrations/harness/hermes/hermes-tui.mdx#stop-with-a-terminal-attached) for cleanup guidance. Sharing persisted files does not establish cross-runtime resume.
 
 See [Limitations and Planned Work](../../../docs/integrations/harness/hermes/hermes.mdx#limitations-and-planned-work) for approvals, active-turn detach behavior, remote attachment, process cleanup, and native activity/inventory boundaries.
 

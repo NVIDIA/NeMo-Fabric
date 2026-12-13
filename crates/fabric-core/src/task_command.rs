@@ -36,6 +36,12 @@ pub(crate) enum TaskCommand {
         #[serde(skip_serializing_if = "Option::is_none")]
         deadline_millis: Option<u64>,
     },
+    Cancel {
+        agent: String,
+        runtime_id: String,
+        request_id: String,
+        timeout_seconds: f64,
+    },
     Steer {
         agent: String,
         runtime_id: String,

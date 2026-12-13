@@ -128,7 +128,7 @@ async def client(
             }
             request["request"] = payload.to_mapping()
             encoded = encode_request(request)
-        if operation in ("check", "steer"):
+        if operation in ("check", "steer", "cancel"):
             timeout = min(
                 timeout if timeout is not None else CALL_SECONDS,
                 request.get("timeout_seconds", CHECK_SECONDS),
@@ -136,7 +136,7 @@ async def client(
         elif operation != "invoke" and timeout is None:
             timeout = CALL_SECONDS
         deadline = started + timeout if timeout is not None else None
-        if operation == "steer" and "deadline_monotonic" in request:
+        if operation in {"steer", "cancel"} and "deadline_monotonic" in request:
             deadline = min(deadline, request["deadline_monotonic"])
             if deadline <= time.monotonic():
                 raise TimeoutError()
@@ -149,12 +149,12 @@ async def client(
             reader, writer = await asyncio.open_unix_connection(
                 socket_path, limit=response_limit
             )
-            if operation in ("check", "steer"):
+            if operation in ("check", "steer", "cancel"):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError()
                 forwarded = {**request, "timeout_seconds": remaining}
-                if operation == "steer":
+                if operation in {"steer", "cancel"}:
                     # Both ends of this Unix socket share the host monotonic clock.
                     forwarded["deadline_monotonic"] = deadline
                 encoded = encode_request(forwarded)
@@ -177,7 +177,7 @@ async def client(
                     )
                 ):
                     raise ProtocolError("invalid_response", "transport")
-            if operation == "steer" and response["status"] == "succeeded":
+            if operation in {"steer", "cancel"} and response["status"] == "succeeded":
                 result = response["result"]
                 if (
                     result["runtime_id"],
@@ -225,7 +225,7 @@ async def client(
                     "runtime_id": request["runtime_id"],
                     "request_id": request["request"]["request_id"],
                 }
-            if operation == "steer" and time.monotonic() >= deadline:
+            if operation in {"steer", "cancel"} and time.monotonic() >= deadline:
                 raise TimeoutError()
             return response
     except (OSError, ValueError, TypeError, KeyError, TimeoutError) as error:
@@ -250,9 +250,9 @@ async def client(
                 server_report("unknown", started),
                 error=ProtocolError("probe_timeout", "check"),
             )
-        if operation == "steer" and isinstance(error, TimeoutError):
+        if operation in {"steer", "cancel"} and isinstance(error, TimeoutError):
             control_timed_out = True
-            error = ProtocolError("control_timeout", "steer")
+            error = ProtocolError("control_timeout", operation)
         if not isinstance(error, ProtocolError):
             error = ProtocolError(
                 "invocation_timeout"
@@ -262,7 +262,7 @@ async def client(
                 else "host_unavailable",
                 "transport",
             )
-        uncertain = sent and operation in (*LIFECYCLE_OPERATIONS, "invoke", "steer")
+        uncertain = sent and operation in (*LIFECYCLE_OPERATIONS, "invoke", "steer", "cancel")
         recovery = None
         if uncertain and operation == "invoke" and "request" in request:
             recovery = {
@@ -279,7 +279,7 @@ async def client(
     finally:
         if writer is not None:
             writer.close()
-            if operation == "steer":
+            if operation in {"steer", "cancel"}:
                 remaining = max(0.0, deadline - time.monotonic())
                 if control_timed_out or remaining <= 0:
                     writer.transport.abort()
