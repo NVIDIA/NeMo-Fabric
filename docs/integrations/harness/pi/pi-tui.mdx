@@ -7,9 +7,9 @@ slug: /integrations/harness-integrations/pi-terminal-tui
 {/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 SPDX-License-Identifier: Apache-2.0 */}
 
-Start with [pi.mdx](./pi.mdx) for shared setup and an overview of both execution paths.
+Start with the [Pi overview](./pi.mdx) for shared setup and an overview of both execution paths.
 
-NVIDIA NeMo Fabric's Pi terminal path opens Pi's own terminal UI, the stock `pi` CLI, on a runtime's configuration. Pi has no backend for a terminal client to attach to, so each terminal TUI runs the agent in its own process, which a person starts with the runtime's launcher. Unlike the Hermes and OpenClaw terminal TUIs, it takes no port.
+NVIDIA NeMo Fabric's Pi terminal path opens Pi's own terminal UI, the stock `pi` CLI, on a runtime's configuration. Each launch runs an agent in its own process, rather than attaching to a managed backend as Hermes and OpenClaw terminal clients do. The terminal interface takes no port.
 
 **Experimental terminal interface:** The `interfaces.terminal` configuration, the launcher, the `interfaces/tui.json` attachment file, and the `interfaces/tui.clients` registrations may change as NeMo Fabric adopts the [launcher contract in #579](https://github.com/NVIDIA/NeMo-Fabric/issues/579). Compatibility across releases is not guaranteed for these surfaces.
 
@@ -42,25 +42,50 @@ The same `FabricConfig` works on both paths. A setting that only the SDK session
 
 With the terminal interface enabled, `api_key_env` must be a valid environment variable name that the launcher doesn't set itself (`pi_api_key_env_invalid`), and MCP headers can't reference such a variable either (`pi_mcp_header_variable_reserved`).
 
-## Runtime Environment
-
-A terminal TUI runs Pi itself, in a process a person starts, so it gets the runtime's environment from the running runtime rather than from a backend. The launcher holds no secrets. It runs a launch helper that fetches the runtime's `environment.env` and model key over an owner-only Unix socket and starts Pi with them, so you don't export the key before running the launcher.
-
-- **Precedence:** The runtime's values win for their names, except the variables the launcher sets itself and those that describe your terminal, such as `TERM` and `COLUMNS`.
-- **Shell variables:** Proxy or certificate variables that aren't in `environment.env` come from the environment that runs the launcher.
-- **Storage:** Nothing is written to disk. Stopping the runtime closes the socket, so a launcher run after stop can't start Pi.
-
-## Attachment File
-
-After the runtime is ready, it publishes an owner-only `interfaces/tui.json` attachment file. It shares `version`, `mode`, and `workspace` with the Hermes adapter's `tui.json`. Its `launcher` mode names the launcher, the runtime ID, Pi's agent and session directories, and the environment socket instead of a backend port and token. The launcher refuses to start without it, or with one that another runtime of the agent published at the same path.
-
 ## Open a Terminal TUI
 
-The runtime writes the launcher at `interfaces/terminal` in its Pi directory: `<artifact root>/.fabric/pi/runtimes/<runtime-id>`, or the agent's state folder with `runtime.keep_state`. Run it from an interactive terminal as the user that runs the runtime. In an OpenShell sandbox, run it with:
+Start a runtime using the shared `config` with the terminal harness above. Set an artifact directory so the launcher has a predictable location. This example keeps the runtime running while you use a second terminal:
+
+```python
+import asyncio
+from pathlib import Path
+
+from nemo_fabric import Fabric
+
+config.harness = harness
+config.runtime.artifacts = str(Path("./artifacts/pi").resolve())
+config.runtime.keep_state = False
+
+async def main():
+    async with await Fabric().start_runtime(config) as runtime:
+        launcher = (
+            Path(config.runtime.artifacts)
+            / ".fabric/pi/runtimes"
+            / runtime.runtime_id
+            / "interfaces/terminal"
+        )
+        print(f"Run in a second terminal: {launcher}", flush=True)
+        await asyncio.to_thread(input, "Press Enter here to stop the runtime.\n")
+
+
+asyncio.run(main())
+```
+
+Run the printed launcher from an interactive terminal as the user that runs the runtime:
 
 ```bash
-openshell sandbox exec -n SANDBOX --tty -- <launcher path>
+/path/to/interfaces/terminal
 ```
+
+Replace the path with the printed value. The launcher supplies the runtime's model key automatically; you do not need to export it again in the second terminal.
+
+For a runtime inside an OpenShell sandbox, run the launcher with a TTY:
+
+```bash
+openshell sandbox exec -n SANDBOX --tty -- /path/to/interfaces/terminal
+```
+
+Replace `SANDBOX` and the launcher path with your runtime's values. With [`runtime.keep_state`](./pi.mdx#keep-state-across-runtimes), the launcher lives in the agent's state folder instead of the per-runtime directory used above.
 
 The launcher passes Pi's own arguments through. Its flags reproduce the SDK session's isolation and tool policy, and it loads NeMo Fabric module tools through a generated extension, so each terminal TUI loads them in its own process.
 
@@ -85,6 +110,33 @@ With NeMo Relay telemetry enabled, the launcher loads the Relay Pi extension on 
 
 ## Stop and Health
 
+Quitting a terminal TUI leaves the runtime available for other terminal launches. Stop the owning runtime to close all terminal TUIs it launched and prevent new launches. Exiting the `async with` block above stops the runtime.
+
+Passing health checks report `unknown` activity; they do not establish that terminal conversations are idle. The `active` and `ready` checks require the launcher and attachment file, and `ready` also checks that the selected model resolves from `models.json`. Refer to [Health Checks](../../../sdk/health-checks.mdx).
+
+## Try It and Review Limitations
+
+Use the [Pi interface example](../../../../examples/interfaces/pi/README.md) to open a terminal TUI by hand or run a scripted demo across two kept-state runtimes. Read the [shared limitations](./pi.mdx#limitations-and-planned-work).
+
+- Processes that a terminal TUI's tools start can outlive the runtime in an OpenShell sandbox, because process-group signals are denied there ([#568](https://github.com/NVIDIA/NeMo-Fabric/issues/568)).
+- Terminal TUIs share the runtime's filesystem and tools; separate conversations do not provide user isolation.
+
+## Advanced Launcher Behavior
+
+### Runtime Environment
+
+A terminal TUI runs Pi itself, in a process a person starts, so it gets the runtime's environment from the running runtime rather than from a backend. The launcher holds no secrets. It runs a launch helper that fetches the runtime's `environment.env` and model key over an owner-only Unix socket and starts Pi with them, so you don't export the key before running the launcher.
+
+- **Precedence:** The runtime's values win for their names, except the variables the launcher sets itself and those that describe your terminal, such as `TERM` and `COLUMNS`.
+- **Shell variables:** Proxy or certificate variables that aren't in `environment.env` come from the environment that runs the launcher.
+- **Storage:** The environment handoff writes no credentials to disk. Stopping the runtime closes the socket, so a launcher run after stop can't start Pi.
+
+### Attachment File
+
+After the runtime is ready, it publishes an owner-only `interfaces/tui.json` attachment file. It shares `version`, `mode`, and `workspace` with the Hermes adapter's `tui.json`. Its `launcher` mode names the launcher, the runtime ID, Pi's agent and session directories, and the environment socket instead of a backend port and token. The launcher refuses to start without it, or with one that another runtime of the agent published at the same path.
+
+### Shutdown and Cleanup Errors
+
 Each terminal TUI registers itself, with its process identity, in `interfaces/tui.clients` before it fetches the runtime's environment. It closes itself when `tui.json` disappears or names another runtime. A terminal TUI that can't identify or register itself closes instead of running unmanaged.
 
 Stopping the runtime:
@@ -96,12 +148,3 @@ Stop signals only processes whose recorded identity it verifies, and checks agai
 
 - **`pi_interface_cleanup_incomplete`:** Stop can't verify a terminal TUI, a signal is denied, or a terminal TUI still runs 2 seconds after SIGKILL, for example while it waits on a slow disk. Stop keeps the terminal TUI's registration, so a retried stop can try again.
 - **`pi_interface_cleanup_failed`:** Stop can't remove `tui.json`. When closing terminal TUIs fails too, the error lists both causes.
-
-For a terminal TUI runtime, `active` and `ready` health checks also require the launcher and `interfaces/tui.json`, and passing checks report `unknown` activity, as for Hermes. `ready` also loads `models.json` as it is at each check, as a new terminal TUI would, and requires the selected model to resolve from it.
-
-## Try It and Review Limitations
-
-Use the [Pi interface example](../../../../examples/interfaces/pi/README.md) to open a terminal TUI by hand or run a scripted demo across two kept-state runtimes. Read the [shared limitations](./pi.mdx#limitations-and-planned-work).
-
-- Processes that a terminal TUI's tools start can outlive the runtime in an OpenShell sandbox, because process-group signals are denied there ([#568](https://github.com/NVIDIA/NeMo-Fabric/issues/568)).
-- Terminal TUIs share the runtime's filesystem and tools; separate conversations do not provide user isolation.

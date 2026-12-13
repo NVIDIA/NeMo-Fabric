@@ -12,7 +12,7 @@ You can use Pi through the NVIDIA NeMo Fabric `nvidia.fabric.pi` adapter in two 
 - **SDK:** Invoke an embedded Pi session programmatically and receive normalized NeMo Fabric results.
 - **Terminal TUI:** Chat with Pi in its own terminal UI, the stock `pi` CLI, on the runtime's configuration.
 
-SDK execution is enabled by default; the terminal TUI is an explicit option. A runtime runs one of the two. Both paths use the normalized `FabricConfig`, which the adapter translates into Pi's own configuration files.
+SDK execution is enabled by default. To use the terminal TUI, disable the SDK session and enable the terminal interface. Both paths use the normalized `FabricConfig`, which the adapter translates into Pi's configuration files.
 
 ![Two client invocation paths share one Pi configuration within a NeMo Fabric runtime: the embedded SDK session by default, or one pi CLI process for each terminal TUI when the SDK session is off.](../../../../assets/pi-invocation-paths.png)
 
@@ -21,9 +21,7 @@ SDK execution is enabled by default; the terminal TUI is an explicit option. A r
 | SDK | Embedded Pi SDK session in the adapter's Node.js process | [Pi SDK](./pi-sdk.mdx) |
 | Terminal TUI | One `pi` CLI process for each terminal TUI, started by a person with the runtime's launcher | [Pi Terminal TUI](./pi-tui.mdx) |
 
-- **Agent execution:** Both paths run the same Pi version on the same configuration files. Pi has no backend that a terminal client attaches to, so each terminal TUI runs the agent in its own process.
-- **One path for each runtime:** The SDK session and terminal TUIs keep separate conversations, and NeMo Fabric's stream collector can't tell their NeMo Relay records apart. Use separate runtimes when you need both paths.
-- **Runtime ownership:** A runtime owns its SDK session, or the terminal TUIs it launched, and stops them when it stops.
+Pi has no shared backend for terminal clients: each terminal launch runs its own agent process. Use separate runtimes when you need both SDK and terminal execution, because their conversations are separate and NeMo Fabric cannot distinguish their Relay records within one runtime. Stopping a runtime stops its SDK session or the terminal TUIs it launched.
 
 ## Install the Adapter
 
@@ -68,10 +66,10 @@ The full build installs the required dependencies.
 
 ### Install NeMo Relay
 
-Relay-enabled Pi runs require a NeMo Relay CLI in the `>=0.9.0,<0.12.0` range. Install the command-line tool:
+For Relay-enabled Pi runs, install the NeMo Relay 0.11 command-line tool:
 
 ```bash
-pip install "nemo-relay-cli-bin>=0.9.0,<0.12.0"
+pip install "nemo-relay-cli-bin>=0.11.0,<0.12.0"
 ```
 
 The adapter finds `nemo-relay` on `PATH` by default. To select a specific executable, set `FABRIC_NEMO_RELAY_COMMAND` to its absolute path:
@@ -80,7 +78,7 @@ The adapter finds `nemo-relay` on `PATH` by default. To select a specific execut
 FABRIC_NEMO_RELAY_COMMAND="/absolute/path/to/nemo-relay" uv run python your_app.py
 ```
 
-The adapter uses the selected executable to start the Relay gateway, and the Pi extension uses it to forward hook events. When the runtime stops, the adapter restores the extension's previous command setting. Relay 0.9 and 0.10 differ; refer to [Earlier NeMo Relay Versions](#earlier-nemo-relay-versions).
+The adapter uses the selected executable to start the Relay gateway, and the Pi extension uses it to forward hook events. When the runtime stops, the adapter restores the extension's previous command setting. The adapter also supports Relay 0.9 and 0.10; refer to [Earlier NeMo Relay Versions](#earlier-nemo-relay-versions).
 
 Use the [Pi extension](https://github.com/NVIDIA/NeMo-Relay/tree/0.11.0/crates/cli/assets/pi-extension) from the same Relay release as the command-line tool. Configure the extension path as shown in [NeMo Relay](#nemo-relay).
 
@@ -160,6 +158,8 @@ The adapter supports one selected model, an optional base URL override, `replace
 system instructions, tool policy, explicit skill paths, and explicit local Pi
 extensions. Set `models.<role>.api_key_env` to the name of the environment
 variable that contains the provider credential.
+
+Continue with [Invoke and Stream](./pi-sdk.mdx#invoke-and-stream) to send an SDK request, or [Open a Terminal TUI](./pi-tui.mdx#open-a-terminal-tui) for interactive use. The following sections cover optional configuration and model-specific requirements.
 
 ### Models
 
@@ -394,8 +394,8 @@ runtime, or a failed start, removes `mcp.json`.
 
 The directory's location depends on the runtime:
 
-- **Terminal TUI:** `<artifact root>/.fabric/pi/runtimes/<runtime-id>/pi-agent`, kept after the runtime stops, as for Hermes.
-- **`runtime.keep_state`:** the agent's state folder.
+- **With `runtime.keep_state`, on either path:** `<artifact root>/.fabric/state/nvidia.fabric.pi/<agent name>/pi-agent`.
+- **Terminal TUI without `runtime.keep_state`:** `<artifact root>/.fabric/pi/runtimes/<runtime-id>/pi-agent`, kept after the runtime stops, as for Hermes.
 - **Otherwise:** a private temporary directory that stopping the runtime removes.
 
 With the terminal interface or `runtime.keep_state`, startup refuses a
@@ -453,4 +453,4 @@ Refer to the [Pi interface example](../../../../examples/interfaces/pi/README.md
 
 ## Earlier NeMo Relay Versions
 
-**NeMo Relay 0.9 and 0.10:** The Pi extension sends hook events directly over HTTP instead of forwarding them through the selected `nemo-relay` executable.
+**NeMo Relay 0.9 and 0.10:** Install the CLI version your deployment requires and use the Pi extension from that same release. These extensions send hook events directly over HTTP instead of forwarding them through the selected `nemo-relay` executable. Credential-free remote HTTP model gateways require Relay 0.11.
