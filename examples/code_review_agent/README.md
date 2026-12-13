@@ -473,7 +473,7 @@ egress to its DNS hostname, and provide its credential through
 `OPENAI_API_KEY`. OpenShell 0.1.2 rejects IP-literal endpoints for
 policy-controlled TCP; for a private service, use a hostname that resolves to
 the service from the sandbox and scope the profile's `allowed_ips` to its
-address (for example, `10.0.0.10/32`). The Freehand unauthenticated example below uses a REST policy, which also supports an explicit IP endpoint.
+address (for example, `10.0.0.10/32`).
 
 The [custom LangGraph example](../langgraph_custom_agent/README.md#run-the-custom-agent-in-openshell) uses the same SDK and launcher with an application-owned agent and dedicated adapter.
 
@@ -501,26 +501,56 @@ This variant appends review instructions, loads the explicit code-review skill, 
 
 ### Run Freehand in OpenShell
 
-Complete the [OpenShell launcher prerequisites](../openshell/README.md), then run from the repository root with an explicit model connection:
+This example runs two review turns in one FreeHand conversation inside an OpenShell sandbox. The launcher supports both caller-owned and NeMo Fabric-owned environments and collects native execution artifacts on the host.
+
+#### Prerequisites
+
+Complete the [OpenShell launcher setup](../openshell/README.md). Run the following commands from the repository root. If your installed NeMo Fabric host environment is not `.tmp/host-stack-tests`, set `UV_PROJECT_ENVIRONMENT` to its path.
+
+Choose a model endpoint reachable from the sandbox and use the exact model ID that it serves.
+
+#### Run Without an API Key
+
+Set the model connection and launch the example:
 
 ```bash
 export OPENSHELL_CODE_REVIEW_MODEL="your-served-model"
-export OPENSHELL_CODE_REVIEW_BASE_URL="http://model-server:8000/v1"
+export OPENSHELL_CODE_REVIEW_BASE_URL="http://your-model-host:8000/v1"
 export OPENSHELL_CODE_REVIEW_AUTH=none
 bash examples/openshell/run-demo.sh \
   examples/code_review_agent/demo-openshell-freehand-sdk.sh
 ```
 
-The model address must be reachable from the sandbox. Unauthenticated mode needs no dummy API key. The launcher generates an endpoint-specific network policy; all command binaries may use that destination, leaving Freehand free to choose its commands. Set `OPENSHELL_CODE_REVIEW_POLICY` to an explicit policy file when the task needs additional network destinations or different filesystem access. Policy controls the environment; it does not filter individual MCP tools.
+No dummy API key is required. The launcher generates a network policy for this endpoint; it accepts a hostname or an explicit IP address. All command binaries can use that destination, so FreeHand remains free to choose its commands.
 
-For authenticated access, select an HTTPS model endpoint allowed by the provider profile, then set `OPENSHELL_CODE_REVIEW_AUTH=api_key` and use the provider profile setup described above. The default profile uses `NVIDIA_API_KEY`; a custom `OPENSHELL_MODEL_PROVIDER_PROFILE` uses `OPENAI_API_KEY`. Credentials are supplied through OpenShell's provider mechanism rather than copied from the host's Freehand home. The supplied provider profile targets NVIDIA's HTTPS endpoint on port 443 and gives the agent a shadow credential. A custom profile must protect the external hop carrying the real credential; the unauthenticated HTTP example above must not be reused for a credentialed remote service.
+To customize the run:
 
-Both ownership modes run two review turns through `fabric-agent-ctl`, preserving the native session between calls. `OPENSHELL_EXAMPLE_MODE` selects one mode or both. Reports and declared native evidence are saved under `.tmp/code-review-freehand/`; the task uses native command/retry defaults and an explicit 900-second invocation deadline. NeMo Fabric-owned release deletes its sandbox; caller-owned release detaches, and the launcher subsequently cleans up the sandbox it created. Freehand Relay and NeMo Fabric event streaming are not supported.
+- Set `OPENSHELL_EXAMPLE_MODE=caller_owned` or `fabric_owned` to select one ownership mode; the default runs both.
+- Set `OPENSHELL_CODE_REVIEW_POLICY` to a policy file when the task needs additional network destinations or different filesystem access. This policy controls the environment, not individual MCP tools.
 
+#### Use an API Key
 
-After building the Freehand example image, select an endpoint that accepts unauthenticated Chat Completions requests. The qualification fixture always uses `auth="none"`; an endpoint requiring an API key will not work, even if the earlier code-review example used authenticated access. The opt-in qualification checks MCP transports, policy enforcement, warm context, separate runtimes, busy-stop behavior and total deadlines:
+Use an HTTPS model endpoint and the [provider profile setup](#run-hermes-in-openshell). Before launching the same command, set:
 
-Set `UV_PROJECT_ENVIRONMENT` to the installed NeMo Fabric host environment, then install the qualification test dependencies there:
+- `OPENSHELL_CODE_REVIEW_AUTH=api_key`.
+- `OPENSHELL_CODE_REVIEW_MODEL` and `OPENSHELL_CODE_REVIEW_BASE_URL` for the provider.
+- `NVIDIA_API_KEY` for the default NVIDIA profile, or `OPENSHELL_MODEL_PROVIDER_PROFILE` and `OPENAI_API_KEY` for a custom profile.
+
+The default profile targets NVIDIA's HTTPS endpoint on port 443. OpenShell supplies a shadow credential to the sandbox; the real credential stays with the provider mechanism. A custom profile must also secure the external connection carrying the credential. The unauthenticated HTTP example above is not suitable for sending a credential to a remote service.
+
+#### Results and Cleanup
+
+The launcher writes reports under `.tmp/code-review-freehand/` and collects declared native artifacts. Inspect both reviews in each report: the second turn should recall the first turn's review tag.
+
+Each invocation has a 900-second deadline. Command timeouts and retry behavior use FreeHand's native defaults. Relay and NeMo Fabric event streaming are not supported.
+
+For NeMo Fabric-owned environments, release deletes the sandbox. For caller-owned environments, release detaches; the launcher then deletes the sandbox it created.
+
+#### Optional Native Qualification
+
+After building the FreeHand example image, select an endpoint that accepts unauthenticated Chat Completions requests. This fixture always uses `auth="none"`, including when the code-review example used API-key access.
+
+Set `UV_PROJECT_ENVIRONMENT` to the installed NeMo Fabric host environment, then install the test dependencies and run:
 
 ```bash
 export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-$PWD/.tmp/host-stack-tests}"
@@ -529,4 +559,4 @@ OPENSHELL_CODE_REVIEW_AUTH=none OPENSHELL_EXAMPLE_MODE=fabric_owned \
   bash examples/openshell/run-demo.sh tests/e2e/openshell-freehand-workload.sh
 ```
 
-Use the same model environment variables. This fixture uses only nonsecret MCP header markers. It saves native evidence and a qualification report; the ordinary code-review example remains separate from these diagnostics.
+Keep the model connection variables set. The fixture checks MCP transports, environment policy enforcement, warm context, separate runtimes, busy-stop behavior, and invocation deadlines. It uses only nonsecret MCP header markers and saves native evidence and a qualification report.

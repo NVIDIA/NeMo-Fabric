@@ -16,7 +16,7 @@ pip install 'nemo-fabric[freehand]'
 pip install 'freehand-ai==0.1.2'
 ```
 
-For a separate adapter environment, install `nemo-fabric-adapters-freehand` and FreeHand there, then set `ADAPTER_PYTHON` to its interpreter. NeMo Fabric packages do not install or upgrade FreeHand and provide no `harness` or `full` extra for this adapter. Startup requires the qualified `freehand-ai==0.1.2` installation and reports missing or unsupported versions before creating a session. Example OpenShell and Harbor images install the harness explicitly during their build.
+For a separate adapter environment, install `nemo-fabric-adapters-freehand` and FreeHand there, then set `ADAPTER_PYTHON` to its interpreter. NeMo Fabric packages do not install or upgrade FreeHand and provide no `harness` or `full` extra for this adapter. Startup requires the qualified `freehand-ai==0.1.2` installation and reports missing or unsupported versions before creating a session.
 
 Freehand requires POSIX bash on Linux or macOS. Use WSL for Windows execution.
 
@@ -46,7 +46,7 @@ async def main():
     async with await Fabric().start_runtime(config) as runtime:
         await runtime.invoke(input="Remember that the project codename is Bluebird.")
         result = await runtime.invoke(input="What is the project codename?")
-        print(result.status, result.output)
+        print(result.status, result.output.to_mapping() if result.output else None)
 
 asyncio.run(main())
 ```
@@ -94,15 +94,38 @@ Instructions are applied once at startup and remain unchanged across warm invoca
 
 Set `models.<name>.max_tokens` to limit output tokens per model request, including requests after tool execution. The adapter maps it to Freehand’s native `max_output_tokens`; Freehand selects the appropriate Responses, Chat Completions, or Anthropic request field. This is separate from `runtime.max_turns` and is not a total invocation budget. Omission preserves native defaults; endpoint-specific limits are validated by the provider.
 
-The code-review example sets a 4,096-token limit. Chat Completions supports `temperature` from 0 to 2 and `top_p` from 0 to 1. Responses and Anthropic sampling overrides are rejected because pinned Freehand has no native mapping. Supported native model settings are described below; other fields fail validation.
+Chat Completions supports `temperature` from 0 to 2 and `top_p` from 0 to 1. Responses and Anthropic sampling overrides are rejected because pinned Freehand has no native mapping. Supported native model settings are described below; other fields fail validation.
 
-`models.<name>.settings.reasoning_effort` passes a nonempty effort name through Freehand's native protocol mapping. Omission preserves the native default; the selected service validates model support without adapter downgrading. `settings.service_tier` selects a Responses processing tier; null or omission leaves it unspecified. Tier names pass through unchanged, with no fallback if the service rejects them. `settings.context_window` supplies positive token-count metadata to the native status meter and optional compaction; it does not enable compaction or impose an adapter history limit. `settings.stream` controls native model API streaming (enabled by default), while NeMo Fabric results remain buffered. Chat-only `settings.request_extra` forwards provider-specific JSON parameters. It cannot replace the model, conversation, tools or transport, or contradict explicitly configured normalized controls.
+Configure native model controls under `models.<name>.settings`:
+
+| Setting | Behavior |
+| --- | --- |
+| `reasoning_effort` | Nonempty effort name passed through the native protocol mapping. Omission preserves the native default; the selected service validates support. |
+| `service_tier` | Responses processing tier. Names pass through unchanged; null or omission leaves it unspecified. |
+| `context_window` | Positive token-count metadata for the native status meter and optional compaction. It does not enable compaction or impose a history limit. |
+| `stream` | Native model API streaming, enabled by default. NeMo Fabric results remain buffered. |
+| `request_extra` | Chat Completions request parameters. Cannot replace the model, conversation, tools, or transport, or contradict explicitly configured controls. |
 
 ## Harness Settings
 
-`harness.settings` accepts `bash_timeout_s` (1–86,400 seconds), `tool_output_max_chars` (positive character count, native default 40,000), `request_max_retries` (0–100), `stream_max_retries` (0–100), `stream_idle_timeout_ms` (positive milliseconds), `unbounded_connection_retries` (boolean), and `retry_budget_s` (nonnegative seconds or null). Omitted values preserve native defaults. Unknown settings fail before runtime state is created. `shell_environment_policy` supports native inheritance, include/exclude patterns and explicit string assignments. The adapter preserves its private Freehand home; session path variables cannot be reassigned. This optional filter is not a sandbox. `compaction` exposes native opt-in summarization and token budgets, including per-model budget overrides. It is disabled by default; summary requests contribute to invocation usage.
+Configure native behavior and optional artifact capture under `harness.settings`. Omitted values preserve native defaults; unknown settings fail before runtime state is created. Refer to the [adapter descriptor](./freehand.fabric-adapter.json) for the full schemas, including nested settings.
 
-The shell timeout is a default; a native bash call can supply its own timeout. The output setting truncates the transcript view while Freehand saves full output in temporary runtime files. The retry budget limits accumulated retry waits, not request duration. NeMo Fabric's invocation deadline remains the overall bound, and native unbounded connection retries remain enabled unless explicitly disabled.
+| Setting | Values and Behavior |
+| --- | --- |
+| `bash_timeout_s` | Default shell-command timeout, 1–86,400 seconds. A native bash call can supply its own timeout. |
+| `tool_output_max_chars` | Positive character limit for the transcript view; native default 40,000. FreeHand saves full output in temporary runtime files. |
+| `request_max_retries` | Request retry limit, 0–100. |
+| `stream_max_retries` | Stream retry limit, 0–100. |
+| `stream_idle_timeout_ms` | Positive stream-idle timeout in milliseconds. |
+| `unbounded_connection_retries` | Boolean; native default is enabled. |
+| `retry_budget_s` | Nonnegative limit on accumulated retry waits, or null. It does not limit request duration. |
+| `shell_environment_policy` | Environment inheritance, include/exclude patterns, and explicit string assignments. The adapter's private home and session path variables cannot be reassigned. This filter is not a sandbox. |
+| `compaction` | Optional native summarization and token budgets, including per-model overrides. Disabled by default; summary requests contribute to usage. |
+| `capture_native_artifacts` | Save native transcripts, journals, and available call traces. Disabled by default. |
+| `native_artifact_max_bytes` | Nonnegative byte budget for copied files per invocation; default 64 MiB. |
+| `native_artifact_timeout_s` | Nonnegative export timeout; default ten seconds, bounded by the remaining invocation deadline. |
+
+NeMo Fabric's invocation deadline remains the overall execution bound. Artifact capture settings limit optional copies, not the native conversation.
 
 ## Skills
 
@@ -120,7 +143,7 @@ MCP support covers server configuration only. Per-server `allowed_tools` and `bl
 
 Freehand exposes one native tool: `bash`. Use `tools.enabled: ["bash"]` to allow it, `tools.enabled: []` to disable all tools, or `tools.blocked: ["bash"]` to block it. Omission preserves native tool access. Unknown tool names and custom tool definitions fail validation.
 
-A disabled tool is removed from model requests and rejected again at execution, including a forged tool call. Disabling bash also disables command-based MCP access and skill-file reads. Server configuration may remain present under that global policy; it stays dormant rather than making the configuration invalid. Allowing bash allows arbitrary shell commands; command-level allowlists, read-only shell policies, and per-MCP-tool filters are not claimed. Use process/container isolation for workspace security.
+A disabled tool is removed from model requests and rejected again at execution, including a forged tool call. Disabling bash also disables command-based MCP access and skill-file reads. Server configuration may remain present under that global policy; it stays dormant rather than making the configuration invalid.
 
 Credentialed remote model endpoints and HTTP MCP servers with custom headers require HTTPS. Canonical loopback URLs (`localhost`, `.localhost`, `127.0.0.1`, and `[::1]`) remain available over HTTP for local clients and proxies. Explicit no-auth mode requires a supplied `base_url`; unauthenticated remote HTTP remains supported. Native model requests and the adapter-advertised MCP command block credential-bearing redirects to a different origin. Configure the final endpoint URL when a service redirects across origins.
 
@@ -128,21 +151,20 @@ The MCP command shown to the model uses `python -m nemo_fabric_adapters.freehand
 
 ## Results and Limits
 
-Only native `done` and `replied` statuses count as success. Turn limits, refusal, context exhaustion, and native errors return failed results. Available usage is invocation-local, including on failed runs. Missing counters remain unknown; provider-reported cost is separate from Freehand's price-table estimates and only the former populates normalized cost.
+- **Completion:** Native `done` and `replied` statuses count as success. Turn limits, refusal, context exhaustion, and native errors return failed results.
+- **Usage:** Counters are invocation-local, including on failed runs. Missing counters and unreported costs remain unknown. Normalized cost uses provider-reported cost, not FreeHand's price-table estimates.
+- **Conversation:** FreeHand manages its editable transcript without an additional adapter history cap. Native model context limits still apply; shell output and transcript edits follow FreeHand's behavior.
+- **Execution:** Local commands run with the adapter user's permissions. Use NeMo Fabric's OpenShell environment provider or another process/container boundary for isolation.
+- **Concurrency and stop:** Each runtime supports one active invocation. The OpenShell bridge rejects stop during an active invocation with `runtime_busy`; stop after completion or configure an invocation deadline.
+- **Native artifacts:** Set `harness.settings.capture_native_artifacts=true` and configure an artifact root to save a separate transcript, journal, and available call traces for each invocation. Saved files survive runtime stop. Configuration and credential stores are excluded, but evidence can contain task data.
+- **Export budgets:** Choose artifact byte and time budgets that fit the caller's transfer limits. Export failures and overruns are reported through `native_artifact_errors` in adapter result metadata while preserving the model result. Files are not silently truncated, and export limits do not cap the conversation.
+- **Unsupported capabilities:** User-facing cancellation/steering, cold resume, native interfaces, Relay, and NeMo Fabric event streaming are not supported. Internal timeout cleanup does not advertise the optional cancellation capability.
 
-Freehand manages its editable native transcript without an additional adapter history cap. Native model context limits still apply; shell output and transcript edits follow Freehand's behavior. Local execution uses the adapter user's permissions. Select NeMo Fabric's OpenShell environment provider for managed sandbox isolation, or use an appropriate process/container boundary.
+## Examples
 
-Set `harness.settings.capture_native_artifacts=true` and configure an artifact root to save a separate native transcript, journal, and available call traces for each invocation. Capture is disabled by default. Saved artifacts survive runtime stop; configuration and credential stores are excluded. Native evidence can contain task data.
+- [Code review](../../../examples/code_review_agent/README.md#freehand-variant): Run FreeHand locally with review instructions, an explicit skill, and native bash.
+- [Code review in OpenShell](../../../examples/code_review_agent/README.md#run-freehand-in-openshell): Run inside a managed sandbox through `fabric-agent-ctl`, with two warm invocations, both environment ownership modes, and native artifacts collected on the host.
+- [Harbor calculator](../../../examples/harbor/calculator/freehand/README.md): Run the calculator task with packaged installs and its unchanged verifier.
+- [Harbor SWE-Bench](../../../examples/harbor/swebench/README.md#freehand): Run the Django task with packaged installs and its unchanged verifier.
 
-`native_artifact_max_bytes` limits copied files to 64 MiB per invocation by default. `native_artifact_timeout_s` defaults to ten seconds, bounded by the remaining invocation deadline. Set these harness settings to fit the caller's artifact-transfer limits. Export failures and budget overruns are reported through `native_artifact_errors` in adapter result metadata while preserving the model result. Files are not silently truncated, and export limits do not cap the native conversation.
-
-The adapter supports one active invocation per runtime. User-facing cancellation/steering, cold resume, native interfaces, Relay, and NeMo Fabric event streaming are not supported. Internal timeout cleanup does not advertise the optional cancellation capability.
-
-
-## OpenShell and Harbor
-
-The [Freehand OpenShell example](../../../examples/code_review_agent/README.md#run-freehand-in-openshell) runs the adapter, native shell and MCP clients inside a managed sandbox through `fabric-agent-ctl`. It covers both environment ownership modes and collects declared native artifacts on the host. The buffered bridge rejects stop during an active invocation with `runtime_busy`; stop after completion, or configure a total invocation deadline. User-directed cancellation is not supported.
-
-The [calculator profile](../../../examples/harbor/calculator/freehand/README.md) and [SWE-Bench profile](../../../examples/harbor/swebench/README.md#freehand) use packaged installs and unchanged task verifiers. These Harbor profiles run in Harbor's task environment; their results do not establish OpenShell coverage or a dataset-wide benchmark score.
-
-These profiles select `nemo_fabric.integrations.harbor:FabricAgent`, the bridge packaged with this NeMo Fabric checkout. Install the same NeMo Fabric wheels on the host and task as shown in the profile instructions; these examples do not use Harbor's built-in Fabric agent.
+The Harbor profiles select `nemo_fabric.integrations.harbor:FabricAgent`, the bridge packaged with this NeMo Fabric checkout. Install the same NeMo Fabric wheels on the host and task as shown in the profile instructions. These profiles use Harbor's task environment, not OpenShell, and do not establish a dataset-wide benchmark score.
