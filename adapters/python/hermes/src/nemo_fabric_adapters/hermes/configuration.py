@@ -294,7 +294,18 @@ def write_hermes_config(
         skill_plan=skill_plan,
     )
     config_path = hermes_home / "config.yaml"
-    config_path.write_text(common_utils.dump_yaml(config), encoding="utf-8")
+    settings = _settings(agent_config)
+    shadowed: dict[str, list[str]] = {}
+    plugins = hermes_plugins.merge_native_section(
+        hermes_home, settings, shadowed=shadowed
+    )
+    if plugins:
+        config["plugins"] = plugins
+    else:
+        config.pop("plugins", None)
+    hermes_plugins.publish_configuration(
+        hermes_home, common_utils.dump_yaml(config), settings, shadowed=shadowed
+    )
     return config_path, config
 
 
