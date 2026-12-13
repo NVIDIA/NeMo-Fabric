@@ -9,7 +9,7 @@ Experimental: Pi's terminal TUI as a native interface of a NeMo Fabric runtime, 
 
 ## Set Up
 
-Run commands from the NeMo Fabric repository root. Build the Python SDK, then the adapter contract, the shared adapter package, and the Pi adapter:
+Run commands from the NeMo Fabric repository root. Terminal execution requires a POSIX host with `/proc` or `ps`, and Node.js 22.19.0 or newer; refer to [Pi terminal installation](../../../docs/integrations/harness/pi/pi-tui.mdx#installation). Build the Python SDK, then the adapter contract, the shared adapter package, and the Pi adapter:
 
 ```bash
 just build-python
@@ -62,4 +62,4 @@ Every runtime of the agent uses the same Pi directory, `<artifacts>/.fabric/stat
 .venv/bin/python -m examples.interfaces.pi.pi_tui --demo --output-dir "outputs/interfaces/pi-demo-$(date +%s)"
 ```
 
-The second runtime's answer names the word from the first runtime. Add `--no-keep-state` for contrast: each runtime then has its own Pi directory, and `--continue` finds nothing to continue.
+The second runtime should recall the word from the first runtime. The demo prints the response; inspect it to confirm recall. Add `--no-keep-state` for contrast: each runtime then has its own Pi directory, and `--continue` finds nothing to continue.
