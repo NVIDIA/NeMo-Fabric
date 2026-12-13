@@ -1,4 +1,15 @@
 {
+  "maintenance": {
+    "tier": 0,
+    "status": "Maintained",
+    "maintainers": [
+      {
+        "name": "Ajay Thorve",
+        "email": "athorve@nvidia.com",
+        "github": "AjayThorve"
+      }
+    ]
+  },
   "contract_version": "fabric.adapter/v1alpha2",
   "adapter_id": "nvidia.fabric.codex",
   "adapter_kind": "python",

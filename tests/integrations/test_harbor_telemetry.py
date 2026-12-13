@@ -151,7 +151,9 @@ def test_finalized_relay_atif_rejects_unsafe_or_invalid_artifacts(
         path.rename(target)
         path.symlink_to(target)
     elif mode == "ambiguous":
-        path.with_name("trajectory-second.atif.json").write_bytes(path.read_bytes())
+        second = json.loads(path.read_text())
+        second["session_id"] = "other-relay-session"
+        path.with_name("trajectory-second.atif.json").write_text(json.dumps(second))
     elif mode == "plugin-symlink":
         target = logs / "outside-plugins.toml"
         plugin.rename(target)
@@ -405,19 +407,120 @@ def test_publish_telemetry_records_quality_failure_without_changing_run(tmp_path
         publish_telemetry_evidence(result, logs, strict=True)
 
 
+def test_malformed_atof_does_not_block_a_valid_trajectory(tmp_path: Path):
+    logs = tmp_path / "agent"
+    logs.mkdir()
+    malformed = logs / "events.atof.jsonl"
+    malformed.write_text("{}\n", encoding="utf-8")
+    atif = logs / "relay" / "trajectory-run.atif.json"
+    atif.parent.mkdir()
+    atif.write_text(
+        json.dumps(
+            {
+                "schema_version": "ATIF-v1.7",
+                "session_id": "runtime-1",
+                "agent": {"name": "fabric", "version": "0.1.0"},
+                "steps": [{"step_id": 1, "source": "agent", "message": "done"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = make_result(
+        task_artifact("atof", "atof", malformed, logs),
+        task_artifact("atif", "atif", atif, logs),
+    )
+
+    summary = publish_telemetry_evidence(result, logs)
+
+    assert summary["status"] == "failed"
+    assert "ATOF record missing" in summary["atof"]["error"]
+    assert summary["trajectory"]["status"] == "valid"
+    assert (logs / "trajectory.json").read_bytes() == atif.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        {"schema_version": ["ATIF-v1.7"]},
+        {"schema_version": {"v": 1}},
+        {"steps": [{"step_id": 1, "source": ["agent"], "message": "done"}]},
+        {"steps": [{"step_id": 1, "source": {"a": 1}, "message": "done"}]},
+    ],
+)
+def test_unhashable_atif_fields_are_invalid_trajectories(tmp_path: Path, mutation):
+    logs = tmp_path / "agent"
+    logs.mkdir()
+    trajectory = {
+        "schema_version": "ATIF-v1.7",
+        "session_id": "runtime-1",
+        "agent": {"name": "fabric", "version": "0.1.0"},
+        "steps": [{"step_id": 1, "source": "agent", "message": "done"}],
+        **mutation,
+    }
+    atif = logs / "relay" / "trajectory-run.atif.json"
+    atif.parent.mkdir()
+    atif.write_text(json.dumps(trajectory), encoding="utf-8")
+    result = make_result(task_artifact("atif", "atif", atif, logs))
+
+    summary = publish_telemetry_evidence(result, logs)
+
+    assert summary["status"] == "failed"
+    assert summary["trajectory"]["code"] == "trajectory_invalid"
+    assert not (logs / "trajectory.json").exists()
+
+
+def test_invalid_atof_path_does_not_block_a_valid_trajectory(tmp_path: Path):
+    logs = tmp_path / "agent"
+    logs.mkdir()
+    atif = logs / "relay" / "trajectory-run.atif.json"
+    atif.parent.mkdir()
+    atif.write_text(
+        json.dumps(
+            {
+                "schema_version": "ATIF-v1.7",
+                "session_id": "runtime-1",
+                "agent": {"name": "fabric", "version": "0.1.0"},
+                "steps": [{"step_id": 1, "source": "agent", "message": "done"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = make_result(
+        artifact("atof", "atof", Path("/etc/events.atof.jsonl")),
+        task_artifact("atif", "atif", atif, logs),
+    )
+
+    summary = publish_telemetry_evidence(result, logs)
+
+    assert summary["status"] == "failed"
+    assert "escapes /logs/agent" in summary["atof"]["error"]
+    assert summary["trajectory"]["status"] == "valid"
+    assert (logs / "trajectory.json").read_bytes() == atif.read_bytes()
+
+
 def test_publish_telemetry_rejects_ambiguous_atif(tmp_path: Path):
     logs = tmp_path / "agent"
     logs.mkdir()
     first = logs / "first.json"
     second = logs / "second.json"
-    first.write_text("{}", encoding="utf-8")
-    second.write_text("{}", encoding="utf-8")
+    for path in (first, second):
+        path.write_text(
+            json.dumps(
+                {
+                    "schema_version": "ATIF-v1.7",
+                    "session_id": path.stem,
+                    "agent": {"name": "fabric", "version": "0.1.0"},
+                    "steps": [{"step_id": 1, "source": "agent", "message": "done"}],
+                }
+            ),
+            encoding="utf-8",
+        )
     result = make_result(
         task_artifact("atif-1", "atif", first, logs),
         task_artifact("atif-2", "atif", second, logs),
     )
 
-    with pytest.raises(TelemetryValidationError, match="at most one ATIF"):
+    with pytest.raises(TelemetryValidationError, match="at most one ATIF session"):
         publish_telemetry_evidence(result, logs, strict=True)
 
 

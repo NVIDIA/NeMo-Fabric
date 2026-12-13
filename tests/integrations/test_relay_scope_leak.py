@@ -145,13 +145,13 @@ class _RecordingScope:
         self.parent_uuids: list[str] = []
         self.metadata: list[object] = []
 
-    @contextlib.contextmanager
-    def scope(self, name: str, scope_type: object, **kwargs: object):
+    pop = staticmethod(nemo_relay.scope.pop)
+
+    def push(self, name: str, scope_type: object, **kwargs: object):
         self.opened.append(name)
         self.parent_uuids.append(str(nemo_relay.scope.get_handle().uuid))
         self.metadata.append(kwargs.get("metadata"))
-        with nemo_relay.scope.scope(name, scope_type, **kwargs):
-            yield
+        return nemo_relay.scope.push(name, scope_type, **kwargs)
 
 
 class _NoopPlugin:
@@ -200,6 +200,70 @@ async def test_uuid_request_id_seeds_real_relay_parent(
         }
     ]
     assert nemo_relay.scope.get_handle().uuid == baseline.uuid
+
+
+@pytest.mark.parametrize(
+    ("failure", "recover"),
+    [
+        (LookupError("model not found"), False),
+        (LookupError("model not found"), True),
+        (asyncio.CancelledError(), False),
+    ],
+)
+async def test_request_scope_reports_the_agent_outcome(
+    monkeypatch, make_runtime_context, failure, recover
+):
+    async def rejecting_chain(agent, user_message, thread_id, callbacks):
+        (handler,) = callbacks
+        run_id = uuid.uuid4()
+        handler.on_chain_start({}, {}, run_id=run_id, name="inner-chain")
+        try:
+            raise failure
+        except (LookupError, asyncio.CancelledError) as exc:
+            handler.on_chain_error(exc, run_id=run_id)
+            if not recover:
+                raise
+        return {"messages": []}, [], []
+
+    monkeypatch.setattr(adapter, "invoke_compiled_agent", rejecting_chain)
+    runtime = adapter.DeepAgentsRuntime()
+    runtime._relay_plugin = _NoopPlugin()
+    runtime._relay_scope = nemo_relay.scope
+    runtime._relay_scope_type = nemo_relay.ScopeType
+    runtime._callback_handler_type = NemoRelayCallbackHandler
+    ends = {}
+
+    def record(event):
+        if event.scope_category == "end":
+            ends[event.name] = event.metadata
+
+    nemo_relay.subscribers.register("fabric-request-status", record)
+    try:
+        turn = runtime._invoke_with_telemetry(
+            "hello", make_runtime_context("request-1", "invocation-1"), None
+        )
+        if isinstance(failure, asyncio.CancelledError):
+            with pytest.raises(asyncio.CancelledError):
+                await turn
+        else:
+            outcome = await turn
+            assert outcome.telemetry_error is None
+            assert outcome.error == (
+                None if recover else "LookupError: model not found"
+            )
+        await nemo_relay.subscribers.flush_async()
+    finally:
+        nemo_relay.subscribers.deregister("fabric-request-status")
+
+    assert ends["inner-chain"]["otel.status_code"] == "ERROR"
+    root = ends["deepagents-request"]
+    if recover:
+        assert root["otel.status_code"] == "OK"
+        assert "exception.type" not in root
+    else:
+        assert root["otel.status_code"] == "ERROR"
+        assert root["exception.type"] == type(failure).__name__
+        assert root["otel.status_description"] == (str(failure) or "cancelled")
 
 
 async def test_overlapping_turns_stay_telemetry_clean(

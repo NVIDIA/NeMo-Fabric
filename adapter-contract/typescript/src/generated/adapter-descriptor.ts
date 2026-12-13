@@ -148,6 +148,10 @@ export type RuntimeCapabilities = {
    */
   session_resume?: boolean;
   /**
+   * Whether an in-flight invocation can receive corrections.
+   */
+  steering?: boolean;
+  /**
    * Whether invocations can emit progressive output.
    */
   streaming?: boolean;

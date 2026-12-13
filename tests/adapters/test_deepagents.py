@@ -416,24 +416,18 @@ def fake_relay_fixture(monkeypatch):
     # one too: a scope that fails to unwind stays current for later turns, which is the
     # state the adapter has to detect.
     stack: list[_Handle] = [_Handle("root")]
-    calls["stack"] = stack
-    calls["handle_type"] = _Handle
 
-    @contextlib.contextmanager
-    def scope_ctx(
-        name: str,
-        scope_type: object,
-        **kwargs: object,
-    ) -> Iterator[None]:
+    def push(name: str, scope_type: object, **kwargs: object) -> _Handle:
         # Record every scope entered so tests can assert the top-level
         # ``deepagents-request`` Agent scope wraps the invocation.
         calls.setdefault("scopes", []).append((name, scope_type))
         calls.setdefault("scope_metadata", []).append(kwargs.get("metadata"))
-        stack.append(_Handle(name))
-        try:
-            yield
-        finally:
-            stack.pop()
+        handle = _Handle(name)
+        stack.append(handle)
+        return handle
+
+    def pop(handle: _Handle, **kwargs: object) -> None:
+        assert stack.pop() is handle
 
     def get_handle() -> _Handle:
         return stack[-1]
@@ -460,7 +454,8 @@ def fake_relay_fixture(monkeypatch):
     plugin_mod = types.ModuleType("nemo_relay.plugin")
     plugin_mod.activate = plugin_ctx
     scope_mod = types.ModuleType("nemo_relay.scope")
-    scope_mod.scope = scope_ctx
+    scope_mod.push = push
+    scope_mod.pop = pop
     scope_mod.get_handle = get_handle
     relay_root.plugin = plugin_mod
     relay_root.scope = scope_mod
@@ -944,6 +939,10 @@ def relay_payload_fixture(make_payload, monkeypatch):
     return build
 
 
+def _reject_scope_pop(*_args, **_kwargs):
+    raise RuntimeError("scope handle is not at the top of the stack")
+
+
 async def test_relay_scope_teardown_failure_keeps_the_invocation_completed(
     tmp_path, relay_payload, monkeypatch, fake_sdks, fake_relay
 ):
@@ -954,16 +953,7 @@ async def test_relay_scope_teardown_failure_keeps_the_invocation_completed(
     scope can raise after the agent has already produced its final response.
     """
 
-    import contextlib
-
-    @contextlib.contextmanager
-    def exploding_scope(name: str, scope_type: object, **kwargs: object):
-        yield
-        raise RuntimeError(
-            "invalid argument: scope handle is not at the top of the stack"
-        )
-
-    monkeypatch.setattr(sys.modules["nemo_relay.scope"], "scope", exploding_scope)
+    monkeypatch.setattr(sys.modules["nemo_relay.scope"], "pop", _reject_scope_pop)
 
     output = await invoke_once(relay_payload(tmp_path))
 
@@ -1017,22 +1007,7 @@ async def test_a_dirty_scope_stack_quarantines_telemetry_for_later_turns(
     nesting its trajectory under a stale scope.
     """
 
-    import contextlib
-
-    entered: list[str] = []
-
-    @contextlib.contextmanager
-    def leaking_scope(name: str, scope_type: object, **kwargs: object):
-        # Mirrors the real failure: the child scope is never popped, so the outer close
-        # raises and the scope pushed here stays current for every later turn.
-        entered.append(name)
-        fake_relay["stack"].append(fake_relay["handle_type"](name))
-        yield
-        raise RuntimeError(
-            "invalid argument: scope handle is not at the top of the stack"
-        )
-
-    monkeypatch.setattr(sys.modules["nemo_relay.scope"], "scope", leaking_scope)
+    monkeypatch.setattr(sys.modules["nemo_relay.scope"], "pop", _reject_scope_pop)
     # A recognisable artifact so the faulting turn's publication can be checked by value
     # rather than by the key merely existing: real collection over an empty evidence dir
     # returns [], which would pass a presence-only assertion either way.
@@ -1054,7 +1029,7 @@ async def test_a_dirty_scope_stack_quarantines_telemetry_for_later_turns(
     assert second["telemetry"]["degraded"] is True
     assert "unreliable" in second["telemetry"]["error"]
     # Only turn 1 opened a request scope; turn 2 must not push onto the dirty stack.
-    assert entered == ["deepagents-request"]
+    assert fake_relay["scopes"] == [("deepagents-request", "agent")]
     # Turn 1 opened a scope and produced its own (partial) artifacts, so it still
     # publishes them; turn 2 has none of its own and must not claim turn 1's.
     assert first["relay_artifacts"] == artifacts
@@ -1075,17 +1050,7 @@ async def test_an_agent_failure_on_a_quarantined_turn_keeps_both_domains(
 ):
     """Quarantine must not swallow, or be swallowed by, a real agent failure."""
 
-    import contextlib
-
-    @contextlib.contextmanager
-    def leaking_scope(name: str, scope_type: object, **kwargs: object):
-        fake_relay["stack"].append(fake_relay["handle_type"](name))
-        yield
-        raise RuntimeError(
-            "invalid argument: scope handle is not at the top of the stack"
-        )
-
-    monkeypatch.setattr(sys.modules["nemo_relay.scope"], "scope", leaking_scope)
+    monkeypatch.setattr(sys.modules["nemo_relay.scope"], "pop", _reject_scope_pop)
     payload = relay_payload(tmp_path)
 
     runtime = adapter.DeepAgentsRuntime()
@@ -1117,29 +1082,15 @@ async def test_quarantine_survives_a_stop_and_restart(
     hand the next runtime a clean bill of health on a stack that is still corrupt.
     """
 
-    import contextlib
+    relay_scope = sys.modules["nemo_relay.scope"]
+    original_pop = relay_scope.pop
 
-    entries = {"count": 0}
+    def leaks_once(handle, **kwargs):
+        if len(fake_relay["scopes"]) == 1:
+            _reject_scope_pop(handle, **kwargs)
+        original_pop(handle, **kwargs)
 
-    @contextlib.contextmanager
-    def leaks_once(name: str, scope_type: object, **kwargs: object):
-        # Only the first turn leaks. A later turn would unwind cleanly and report itself
-        # clean, so this test fails unless the quarantine itself carried across the
-        # restart — the stack is still dirty even though nothing new damages it.
-        entries["count"] += 1
-        handle = fake_relay["handle_type"](name)
-        fake_relay["stack"].append(handle)
-        if entries["count"] == 1:
-            yield
-            raise RuntimeError(
-                "invalid argument: scope handle is not at the top of the stack"
-            )
-        try:
-            yield
-        finally:
-            fake_relay["stack"].remove(handle)
-
-    monkeypatch.setattr(sys.modules["nemo_relay.scope"], "scope", leaks_once)
+    monkeypatch.setattr(relay_scope, "pop", leaks_once)
     payload = relay_payload(tmp_path)
 
     runtime = adapter.DeepAgentsRuntime()
@@ -1160,7 +1111,7 @@ async def test_quarantine_survives_a_stop_and_restart(
     assert after_restart["telemetry"]["degraded"] is True
     assert "unreliable" in after_restart["telemetry"]["error"]
     # The restarted runtime never opened a scope of its own; it inherited the verdict.
-    assert entries["count"] == 1
+    assert fake_relay["scopes"] == [("deepagents-request", "agent")]
 
 
 async def test_an_unreadable_scope_handle_counts_as_dirty(monkeypatch):
@@ -1217,17 +1168,12 @@ async def test_scope_and_plugin_teardown_faults_are_both_reported(
 
     import contextlib
 
-    @contextlib.contextmanager
-    def exploding_scope(name: str, scope_type: object, **kwargs: object):
-        yield
-        raise RuntimeError("scope handle is not at the top of the stack")
-
     @contextlib.asynccontextmanager
     async def exploding_plugin(config: object):
         yield _activation()
         raise RuntimeError("relay plugin flush failed")
 
-    monkeypatch.setattr(sys.modules["nemo_relay.scope"], "scope", exploding_scope)
+    monkeypatch.setattr(sys.modules["nemo_relay.scope"], "pop", _reject_scope_pop)
     monkeypatch.setattr(sys.modules["nemo_relay.plugin"], "activate", exploding_plugin)
 
     output = await invoke_once(relay_payload(tmp_path))
@@ -1303,17 +1249,10 @@ async def test_teardown_and_artifact_faults_are_both_reported(
 ):
     """Two telemetry faults in one turn: neither may silently swallow the other."""
 
-    import contextlib
-
-    @contextlib.contextmanager
-    def exploding_scope(name: str, scope_type: object, **kwargs: object):
-        yield
-        raise RuntimeError("scope handle is not at the top of the stack")
-
     def boom(_config: object) -> list[dict[str, str]]:
         raise OSError("artifact directory disappeared")
 
-    monkeypatch.setattr(sys.modules["nemo_relay.scope"], "scope", exploding_scope)
+    monkeypatch.setattr(sys.modules["nemo_relay.scope"], "pop", _reject_scope_pop)
     monkeypatch.setattr(adapter.common_utils, "collect_relay_artifacts", boom)
 
     output = await invoke_once(relay_payload(tmp_path))
@@ -1329,14 +1268,11 @@ async def test_relay_setup_failure_before_the_agent_runs_stays_an_invocation_fai
 ):
     """Telemetry that fails on the way *in* leaves no functional outcome to preserve."""
 
-    import contextlib
-
-    @contextlib.contextmanager
-    def failing_scope(name: str, scope_type: object, **kwargs: object):
-        raise RuntimeError("relay scope push failed")
-        yield  # pragma: no cover - unreachable, keeps this a generator
-
-    monkeypatch.setattr(sys.modules["nemo_relay.scope"], "scope", failing_scope)
+    monkeypatch.setattr(
+        sys.modules["nemo_relay.scope"],
+        "push",
+        MagicMock(side_effect=RuntimeError("relay scope push failed")),
+    )
     invoke_agent = AsyncMock()
     monkeypatch.setattr(adapter, "invoke_compiled_agent", invoke_agent)
 
@@ -1377,18 +1313,11 @@ async def test_agent_failure_and_teardown_failure_keep_their_own_domains(
 ):
     """When both fail, the invocation error stays the agent's, not the telemetry one."""
 
-    import contextlib
-
     async def boom(*_args: object, **_kwargs: object):
         raise RuntimeError("model call failed")
 
-    @contextlib.contextmanager
-    def exploding_scope(name: str, scope_type: object, **kwargs: object):
-        yield
-        raise RuntimeError("scope handle is not at the top of the stack")
-
     monkeypatch.setattr(adapter, "invoke_compiled_agent", boom)
-    monkeypatch.setattr(sys.modules["nemo_relay.scope"], "scope", exploding_scope)
+    monkeypatch.setattr(sys.modules["nemo_relay.scope"], "pop", _reject_scope_pop)
 
     output = await invoke_once(relay_payload(tmp_path))
 

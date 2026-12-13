@@ -194,10 +194,11 @@ The run report has the shape that [Configure Skills](../skills.mdx#run-report) d
 
 ### Plugins
 
-Use retained runtime state on durable storage and enable the Hermes SDK.
-`runtime.artifacts` holds agent-installed plugins, their dependencies, and
-session history.
-NeMo Fabric writes the plugin settings to Hermes's `config.yaml`.
+Plugins add tools and hooks to Hermes. You can select plugins in the agent configuration or let the SDK agent install and enable them during a task. Retained state keeps agent-installed plugins and their dependencies available when you resume the conversation.
+
+#### Configure Plugins
+
+Enable the SDK and retain state on durable storage before asking the agent to install plugins:
 
 ```yaml
 runtime:
@@ -208,41 +209,60 @@ harness:
   settings:
     sdk:
       enabled: true
-    plugins:
-      bundled:
-        entries:
-          security-guidance: {enabled: true}
-          browser/firecrawl: {enabled: false}
-      external:
-        paths: [/sandbox/plugins/my-plugin]
-        entries:
-          my-plugin: {enabled: true, config: {greeting: hi}}
-      load_timeout_seconds: 20
 ```
 
-- **`bundled.entries`:** Plugins that ship with Hermes, keyed by registry key or manifest name. `enabled: false` turns off a plugin Hermes loads by default.
-- **`external`:** Plugin folders that something else provides, such as a mounted volume. The adapter links each folder into `$HERMES_HOME/plugins` for the runtime's lifetime. Keep the folder mounted across restarts, make its Python dependencies importable, and set `enabled: true` to load the plugin.
-- **Agent-installed plugins** use Hermes's native install and enable commands. Settings in `harness.settings` take precedence over the agent's saved choices.
-- **Entries:** Each takes `enabled`, `config` (written to `plugins.entries.<id>.settings`), and `capabilities` (written to `plugins.entries.<id>.granted_capabilities`). A plugin id may appear in only one section.
-- **Hermes controls:** `load_timeout_seconds`, `hook_callback_timeout`, `clone_timeout_seconds`, `auto_update_check_hours`, `auto_apply`, `isolation`, and `host.launcher` are written as they are.
+The artifact path must remain available across restarts. For NemoClaw, allow plugin commands, access to plugin and package sources, and writes to retained storage in the sandbox policy.
 
-In a managed Hermes environment, the bundled `fabric-runtime-support` plugin
-keeps the exact adapter version and required extras available.
+You can also select bundled plugins or plugins provided in mounted folders. For example, add these settings under `harness.settings`:
 
-NeMo Fabric checks committed plugin changes by default. When a change needs a
-restart, `Runtime.invoke()` and `Fabric.run()` cold-resume the saved session
-and continue from its history, including completed tool results. Resume
-explicitly for streaming calls or when `plugins.auto_inspect` is `false`.
-Hermes v0.22.5 checks plugin activation. Use v0.22.7 to also verify dependencies.
+```yaml
+plugins:
+  bundled:
+    entries:
+      security-guidance: {enabled: true}
+      browser/firecrawl: {enabled: false}
+  external:
+    paths: [/sandbox/plugins/my-plugin]
+    entries:
+      my-plugin: {enabled: true, config: {greeting: hi}}
+```
 
-Command failures appear in tool results. `RunResult.output.plugins` lists
-plugin status. `RunResult.output.plugin_error` reports runtime inspection errors.
+Use bundled registry keys or manifest names for `bundled.entries`. For an external plugin, provide a folder with a readable `plugin.yaml`, make its Python dependencies available, and keep the folder mounted across restarts. Enable plugins by name; adding a folder alone does not enable it. Each entry accepts `enabled`, `config`, and `capabilities`. A plugin name can appear in only one section.
 
-NemoClaw callers configure the sandbox so Hermes can run plugin commands,
-reach plugin and package sources, and write to retained storage.
+#### Install and Use Plugins
 
-Startup and readiness fail when an enabled plugin fails to load. Readiness
-reports `unknown` when plugin state is unavailable.
+Ask the SDK agent to install or create a plugin and enable it using Hermes's plugin commands. Settings you specify in `harness.settings` take precedence over the agent's saved choices.
+
+With the default `plugins.auto_inspect: true`, `Runtime.invoke()` and `Fabric.run()` resume the saved conversation automatically when a plugin change requires a restart. The conversation retains completed tool results so the agent can continue its task. For later result lookups, use the runtime and request IDs returned in `RunResult`.
+
+For streaming calls, finish or close the stream before resuming. If `plugins.auto_inspect` is `false`, restart explicitly after installing or enabling a plugin. In either case:
+
+1. Save the runtime's `session_ref` and stop the runtime.
+2. Start a runtime with the same configuration, retained storage, and `session_ref`.
+3. Inspect any recovery warnings before sending a new message to continue. Avoid repeating completed tool actions.
+
+Refer to [Resume a Hermes Conversation](../../../sdk/requests-and-runtimes.mdx#resume-a-hermes-conversation) for the SDK example and recovery guidance.
+
+#### Check Plugin Status
+
+`RunResult.output.plugins` lists each observed plugin's name, enabled state, loaded state, and any error. Installation and enablement failures appear in tool results. Runtime inspection errors appear in `RunResult.output.plugin_error`.
+
+Use the following outcomes to decide whether to continue or fix the plugin:
+
+| Outcome | Behavior |
+| --- | --- |
+| Installation fails or enablement is refused | The plugin does not activate. The existing agent can remain healthy. |
+| An enabled plugin fails to load | Startup or readiness fails. Fix or disable the plugin before continuing. |
+| Plugin state cannot be inspected | Readiness is `unknown`. Check the inspection error before relying on the plugin. |
+| Activation still requires a restart after an automatic resume | The call reports `hermes_plugin_restart_loop`. Inspect the plugin before trying again. |
+
+#### Limitations
+
+Agent-driven installation and enablement are supported in SDK conversations. Managed API, dashboard, and terminal conversations cannot perform this install-and-resume flow.
+
+Disabling `plugins.auto_inspect` turns off automatic inspection and continuation. Startup validation and readiness checks still apply. Hermes v0.22.5 checks activation; v0.22.7 also verifies dependencies.
+
+The following errors identify configuration or startup problems:
 
 | Error | When |
 | --- | --- |
@@ -250,9 +270,9 @@ reports `unknown` when plugin state is unavailable.
 | `hermes_plugin_unavailable` | The named plugin failed to load, or its entry disables it. |
 | `hermes_plugin_invalid` | An external path isn't a folder or has no readable `plugin.yaml`. |
 | `hermes_plugin_duplicate` | Two external folders share a name, or the Hermes home already holds a plugin of that name. |
-| `hermes_invalid_config` | A plugin id is in both sections, or a `bundled` entry doesn't ship with Hermes. |
-| `hermes_plugin_persistence_required` | Plugin enablement failed the retained-state or SDK requirement. |
-| `hermes_support_environment_failed` | Managed environment preparation or adapter package verification failed. |
+| `hermes_invalid_config` | A plugin name is in both sections, or a `bundled` entry doesn't ship with Hermes. |
+| `hermes_plugin_persistence_required` | Plugin enablement requires retained state, durable artifact storage, and the SDK. |
+| `hermes_support_environment_failed` | Hermes could not prepare its managed environment or verify the adapter package. |
 
 ### Shared Runtime Home
 
@@ -274,7 +294,7 @@ When the SDK agent is enabled, runtime health and `idle`/`busy` activity describ
 
 With `sdk.enabled: false`, runtime checks inspect the enabled native children and endpoints. Native activity remains `unknown` because native turns are not fully aggregated. There is no unified live-agent inventory.
 
-Stop removes API/TUI credentials and attachment descriptors, sends SIGTERM to owned interface process groups, and escalates to SIGKILL after five seconds. API gateway drain is three seconds. The configuration snapshot is removed and owned SDK resources are closed. Cleanup errors are logged; failed private-file removal is retried on a later stop.
+Stop attempts to remove API/TUI credentials and attachment descriptors, sends SIGTERM to owned interface process groups, and escalates to SIGKILL after five seconds. API gateway drain is three seconds. Stop also attempts to remove the configuration snapshot and closes owned SDK resources. Private-file removal is best-effort; refer to [Stop With a Terminal Attached](./hermes-tui.mdx#stop-with-a-terminal-attached) for cleanup guidance.
 
 ## Limitations and Planned Work
 
@@ -282,7 +302,7 @@ Stop removes API/TUI credentials and attachment descriptors, sends SIGTERM to ow
 - Child crash recovery, listener process-ownership checks, and stronger descendant cleanup when process-group signals are denied remain planned. HTTP/RPC readiness is not a live model or tool execution check.
 - Browser chat is restricted to the managed runtime profile. Named-profile switching, gateway restart/migrate controls, and other dashboard operations can escape the supported ownership/configuration model. Do not use those controls to replace managed processes.
 - Dashboard pages have no separate NeMo Fabric sign-in on loopback. Terminal credentials do not add a browser sign-in gate. Clients share filesystem/tools; separate conversations do not provide user isolation.
-- TUI approvals and client detach/cancellation behavior need their own qualification; the adapter currently inherits `HERMES_YOLO_MODE` (defaulting to enabled). Detaching is not an explicit stop/cancel operation.
+- TUI approvals and detaching during an active turn need their own qualification; the adapter currently inherits `HERMES_YOLO_MODE` (defaulting to enabled). Detaching is not an explicit stop/cancel operation. Stopping the runtime interrupts active turns but leaves attached terminal clients open; see [Stop With a Terminal Attached](./hermes-tui.mdx#stop-with-a-terminal-attached).
 - Relay export errors are logged without replacing the execution outcome. Verify completed artifacts. Standard formatting does not establish complete telemetry coverage for every native control or background operation.
 - Runtime-wide native activity discovery, same-conversation multi-client policy, cold resume, and SDK/native conversation handoff remain planned work.
 

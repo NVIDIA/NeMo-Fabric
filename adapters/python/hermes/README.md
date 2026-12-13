@@ -9,7 +9,7 @@ Start with [hermes.mdx](../../../docs/integrations/harness/hermes/hermes.mdx) fo
 
 This adapter hosts Hermes Agent SDK, API, browser, and terminal invocation paths within one NeMo Fabric runtime. All four use normalized `FabricConfig`, translated into Hermes's native configuration and agent settings.
 
-**Experimental terminal interface:** `interfaces.terminal` (including `terminal.port`), the `tui.json` / `tui.token` attachment files, and the `nemo_fabric_adapters.hermes.terminal` helper may change across releases as the [#579 launcher contract](https://github.com/NVIDIA/NeMo-Fabric/issues/579) is adopted. Compatibility is not guaranteed for these surfaces; see the [terminal guide](../../../docs/integrations/harness/hermes/hermes-tui.mdx).
+**Experimental terminal interface:** Before NeMo Fabric 1.0, `interfaces.terminal` (including `terminal.port`), the `tui.json` / `tui.token` attachment files, and the `nemo_fabric_adapters.hermes.terminal` helper may change without backward compatibility guarantees. Refer to the [terminal stability criteria](../../../docs/integrations/harness/hermes/hermes-tui.mdx#stability-criteria) and [terminal guide](../../../docs/integrations/harness/hermes/hermes-tui.mdx).
 
 ## Execution Paths
 
@@ -134,7 +134,7 @@ The descriptor validates the following `harness.settings` fields:
 | `reasoning_config` | object | `{"effort": "none"}` | Configures Hermes model reasoning. The closed object accepts an optional `enabled` boolean and an optional `effort` value of `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. |
 | `plugins` | object | None | To enable plugins at startup or during a task, set `runtime.keep_state: true`, put `runtime.artifacts` on durable storage, and enable the Hermes SDK. See [plugin setup and cold resume](../../../docs/integrations/harness/hermes/hermes.mdx#plugins). |
 | `plugins_enabled` | array of nonempty strings | `[]` | Native Hermes plugin identifiers to enable. |
-| `plugins.auto_inspect` | boolean | `true` | Check committed plugin changes before SDK calls and after completed tool batches. |
+| `plugins.auto_inspect` | boolean | `true` | Resume SDK conversations automatically when plugin changes require a restart. Set to `false` to resume explicitly; startup validation and readiness checks still apply. |
 | `save_trajectories` | boolean | `false` | Enables Hermes-native JSONL conversation trajectory saving. This is separate from normalized NeMo Fabric telemetry. |
 | `max_tokens` | positive integer | Hermes native default | Used when the selected model has no explicit `max_tokens`. A model-level limit takes precedence; if both are omitted, Hermes uses its native default. |
 | `terminal_timeout` | positive number | `60` | Limits a Hermes terminal tool operation in seconds; it does not enable a TUI. |
@@ -248,7 +248,7 @@ The runtime owns the enabled execution backends:
 
 SDK invocations return normalized NeMo Fabric `RunResult` objects. API, browser, and terminal responses remain native. With NeMo Relay enabled, the adapter finalizes and flushes SDK invocation evidence and managed native turn segments while preserving conversation history. Standard ATOF/ATIF formats do not imply normalized native results or complete session-scoped artifact collection.
 
-Detaching a client leaves the runtime running. Runtime stop shuts down its owned native services, removes private attachment files and the configuration snapshot, and closes any embedded SDK resources. Sharing persisted files does not establish cross-runtime resume.
+Detaching a client leaves the runtime running. Runtime stop shuts down its owned native services, attempts to remove private attachment files and the configuration snapshot, and closes any embedded SDK resources. Private-file removal is best-effort; refer to [Stop With a Terminal Attached](../../../docs/integrations/harness/hermes/hermes-tui.mdx#stop-with-a-terminal-attached) for cleanup guidance. Sharing persisted files does not establish cross-runtime resume.
 
 See [Limitations and Planned Work](../../../docs/integrations/harness/hermes/hermes.mdx#limitations-and-planned-work) for approvals, active-turn detach behavior, remote attachment, process cleanup, and native activity/inventory boundaries.
 

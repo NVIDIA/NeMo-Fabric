@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
@@ -2165,6 +2165,7 @@ dependencies = [
     { name = "httpx", extra = ["http2"] },
     { name = "nemo-fabric-adapter-contract" },
     { name = "nemo-fabric-adapters-common" },
+    { name = "tomli-w" },
     { name = "websockets" },
 ]
 
@@ -2173,6 +2174,7 @@ requires-dist = [
     { name = "httpx", extras = ["http2"], specifier = "~=0.28" },
     { name = "nemo-fabric-adapter-contract", editable = "../../../adapter-contract/python" },
     { name = "nemo-fabric-adapters-common", editable = "../../../adapters/python/common" },
+    { name = "tomli-w", specifier = ">=1.2,<2" },
     { name = "websockets", specifier = "~=15.0" },
 ]
 
