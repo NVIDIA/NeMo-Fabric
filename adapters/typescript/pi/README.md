@@ -5,12 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # NVIDIA NeMo Fabric Pi Adapter
 
-This package provides a Pi harness adapter for NVIDIA NeMo Fabric. It embeds the
-Pi SDK in the Node process of the adapter and maps one NeMo Fabric runtime to one
-Pi session, or, with the terminal interface, offers Pi's own terminal UI on the
-runtime's configuration instead (see [Terminal TUI](#terminal-tui)). The
-session is in memory unless `runtime.keep_state` retains it for
-[cold resume](#cold-resume).
+This package provides the Pi adapter for NVIDIA NeMo Fabric. A runtime either embeds one Pi SDK session in the adapter's Node.js process or offers Pi's terminal UI through a generated launcher. SDK conversations are in memory unless `runtime.keep_state` enables [cold resume](#cold-resume). Refer to [Terminal TUI](#terminal-tui) for interactive execution.
 
 The adapter supports:
 
@@ -45,32 +40,11 @@ The adapter supports:
 - Durable native sessions with `runtime.keep_state` and explicit `SessionRef`
   cold resume
 
-Ambient Pi settings, context files, packages, extensions, skills, prompts,
-themes, model files, credentials, and session files are disabled: the session
-loads only the files the adapter writes from `FabricConfig` to the runtime's
-agent directory (see [Agent Directory](#agent-directory)), and the SDK session saves conversations only with `runtime.keep_state`. Terminal conversations are written to the runtime's `pi-sessions` directory even without retained state; enable `runtime.keep_state` to reuse that store across runtimes. Explicitly configured extensions
-are trusted code. The adapter raises the compaction
-reserve toward the selected model's maximum output while retaining at least
-half of the context window for input.
+Ambient Pi settings, context files, packages, extensions, skills, prompts, themes, model files, credentials, and session files are disabled. The adapter loads explicitly configured resources and writes Pi's configuration to its [agent directory](#agent-directory). SDK conversations are saved only with `runtime.keep_state`. Terminal conversations are written to `pi-sessions` even without retained state; enable `runtime.keep_state` to reuse that store across runtimes.
 
-Planning validates supplied model metadata against the descriptor, including supported API names, input modalities, and complete cost-rate objects. Whether a provider/model exists in Pi's installed catalog is checked at startup. Native catalog entries can supply omitted metadata; unknown models require an explicit `base_url`, `api`, `context_window`, `max_tokens`, `input`, and all four `cost` rates. Supply adapter metadata as model extensions; planning success does not prove catalog membership or runtime health.
+Explicitly configured extensions are trusted code. The adapter raises the compaction reserve toward the selected model's maximum output while retaining at least half of the context window for input.
 
-## Invocation Usage
-
-Each invocation reads only new entries from Pi's raw session ledger, including
-retained failed attempts, compaction and branch summaries, nested tool usage,
-and auxiliary usage records. Automatic cache warming is disabled so background
-refresh calls cannot escape the invocation boundary. Session history and previous invocations are not
-counted again. Input totals include cache reads and cache writes; output totals
-already include reasoning tokens. Available breakdowns are returned through
-`nemo_fabric.detailed_token_usage.v1`.
-
-Missing or inconsistent usage leaves the complete counters unknown. Pi 1.0.3
-initializes unreported provider usage to zero, so an all-zero record also remains
-unknown. A failed or retried summary can omit attempt usage from the ledger;
-complete counters remain unknown in that case. Nonzero records can retain real
-zero input, output, or cache dimensions. Configured-rate SDK cost estimates are
-not published as provider-reported `cost_usd`.
+Planning validates supplied model metadata against the descriptor. Startup checks catalog membership and rejects an unknown model without the required gateway metadata listed above. Planning success does not establish runtime health.
 
 ## Install the Adapter
 
@@ -247,9 +221,7 @@ the default export.
 
 The export is called with `{ name, settings, workspace }` and must return a Pi
 `ToolDefinition` whose name matches the normalized `tools.definitions` key.
-Tool modules are trusted executable code. Their real paths must remain inside
-the NeMo Fabric workspace, and their names may not replace Pi built-in or
-extension tools. The following configuration registers a custom tool module:
+Tool modules are trusted executable code. Their real paths must remain inside the NeMo Fabric workspace, and their names cannot replace Pi built-in tools. The SDK session also rejects names shared with explicit extension tools. In the terminal TUI, Pi reports such a collision as a diagnostic and resolves it by load order. The following configuration registers a custom tool module:
 
 ```json
 {
@@ -303,6 +275,23 @@ redirects, then prints one JSON document containing `atof_records` and the
 separate terminal `result`. Redirect-decision marks remain in configured Relay
 ATOF artifacts; Pi's startup marks are not included in `atof_records`.
 
+## Invocation Usage
+
+Each invocation reads only new entries from Pi's raw session ledger, including
+retained failed attempts, compaction and branch summaries, nested tool usage,
+and auxiliary usage records. Automatic cache warming is disabled so background
+refresh calls cannot escape the invocation boundary. Session history and previous invocations are not
+counted again. Input totals include cache reads and cache writes; output totals
+already include reasoning tokens. Available breakdowns are returned through
+`nemo_fabric.detailed_token_usage.v1`.
+
+Missing or inconsistent usage leaves the complete counters unknown. Pi 1.0.3
+initializes unreported provider usage to zero, so an all-zero record also remains
+unknown. A failed or retried summary can omit attempt usage from the ledger;
+complete counters remain unknown in that case. Nonzero records can retain real
+zero input, output, or cache dimensions. Configured-rate SDK cost estimates are
+not published as provider-reported `cost_usd`.
+
 ## Agent Directory
 
 Each runtime writes Pi's own configuration files to a `pi-agent` directory,
@@ -319,10 +308,8 @@ and its Pi SDK session, or each terminal UI, loads them from there. Its location
 | `SYSTEM.md` | The configured system instruction, when one is set |
 | `mcp.json` | The configured MCP servers, written only with the terminal interface |
 
-The session keeps the model key in memory, and `models.json` only names its
-environment variable. With the terminal interface enabled, `api_key_env` must
-be a valid environment variable name that the launcher doesn't set itself (such
-as `PI_OFFLINE` or `TERM`), or startup fails with `pi_api_key_env_invalid`.
+The SDK session keeps the model key in memory, and `models.json` names its environment variable. With the terminal interface enabled, `api_key_env` must be a valid variable name and must not be reserved by the launcher or terminal, such as `PI_OFFLINE` or `TERM`. Invalid or reserved names fail startup with `pi_api_key_env_invalid`.
+
 With the terminal interface or `runtime.keep_state`, which keep the endpoint on
 disk, startup refuses a `base_url` that carries a user name or password
 (`pi_base_url_credentials_unsupported`) or doesn't parse (`pi_base_url_invalid`).
@@ -366,7 +353,7 @@ directories, as the Hermes adapter uses the state folder as its Hermes home:
   can be the conversation another terminal TUI is still writing. Pi doesn't lock conversation files, so two writers on one
   conversation interleave their entries. To choose a conversation, use
   `--resume` or `/resume`.
-- **Configuration is not.** Each start rewrites `settings.json` and
+- **Configuration is regenerated.** Each start rewrites `settings.json` and
   `models.json` from `FabricConfig`, writes or removes `SYSTEM.md` and
   `mcp.json` to match it, and removes `APPEND_SYSTEM.md`, so changes made from
   Pi, such as `/settings`, don't survive a new runtime.
@@ -393,13 +380,7 @@ them.
 
 ## Cold Resume
 
-Without `runtime.keep_state`, an SDK runtime uses an in-memory Pi session and returns no `session_ref`. Terminal runtimes write conversation files even without `keep_state`, but later runtimes use a different session directory. With `runtime.keep_state` and an artifact directory,
-NeMo Fabric supplies the agent's state folder and the adapter stores Pi's native
-JSONL sessions in its private `pi-sessions` folder, beside the conversations of
-Pi's terminal UI, so the terminal UI can also continue them. An embedded SDK
-start without a reference creates a new conversation and returns a durable
-`Runtime.session_ref`, including before the first prompt. A runtime that runs
-the terminal interface returns no `session_ref`:
+Enable `runtime.keep_state` and set an artifact directory to save SDK conversations in the agent's `pi-sessions` folder. An SDK runtime started without a reference creates a new conversation and returns a durable `Runtime.session_ref` before the first prompt. Without retained state, the SDK session is in memory and returns no reference. Terminal runtimes choose conversations through Pi's own controls; refer to [Choose a Conversation](#choose-a-conversation).
 
 ```yaml
 runtime:
@@ -469,9 +450,7 @@ it does in hooks after Pi records the final response, are outside the gate, and
 a crash during such hooks is not detected. Use only extensions you trust with
 retained conversations.
 
-The NeMo Fabric state lock allows one writer for the retained state. NeMo Fabric
-keeps that ownership after a failed start only when it cannot confirm that the
-adapter process ended, until a retried cleanup succeeds. The adapter syncs native
+The NeMo Fabric state lock allows one writer for the retained state. After a failed start, ownership remains held while adapter-process or host-file cleanup is unconfirmed. Retry cleanup before starting a replacement. The adapter syncs native
 history before stop completes. On POSIX systems it keeps its folders mode `0700`
 and its files mode `0600`, tightening a resumed conversation's files once startup
 succeeds.
@@ -533,17 +512,19 @@ delivers them through `invoke_stream()`.
 
 ### Open the Terminal TUI
 
-With `harness.settings.interfaces.terminal` present and `enabled` not `false`,
-the adapter writes an executable launcher to
-`<artifact root>/.fabric/pi/runtimes/<runtime-id>/interfaces/terminal`, or the
-agent's state folder with `runtime.keep_state`, after the runtime starts. It opens Pi's own terminal UI on the runtime's agent
-directory. In an OpenShell sandbox, a person runs it with:
+After startup, the runtime publishes an executable launcher at `<artifact root>/.fabric/pi/runtimes/<runtime-id>/interfaces/terminal`, or `<state folder>/interfaces/terminal` with `runtime.keep_state`. Run it from an interactive terminal as the user that runs the runtime:
 
 ```bash
-openshell sandbox exec -n SANDBOX --tty -- <launcher path>
+/path/to/interfaces/terminal
 ```
 
-On a `noexec` mount, run it as `sh <launcher path>`.
+Replace the path with your runtime's launcher. In an OpenShell sandbox, run it with a TTY:
+
+```bash
+openshell sandbox exec -n SANDBOX --tty -- /path/to/interfaces/terminal
+```
+
+Replace `SANDBOX` and the launcher path with your runtime's values. On a `noexec` mount, run the launcher with `sh /path/to/interfaces/terminal`.
 
 - The launcher runs the `pi` CLI from the Pi package the adapter uses, so the
   terminal UI runs the Pi version an SDK runtime uses; `pi` needn't be on `PATH`.
@@ -567,13 +548,7 @@ earlier runtimes of the agent, including SDK runtimes (see
 
 ### Runtime Environment and Credentials
 
-A terminal UI runs Pi
-itself, in a process a person starts, so it wouldn't otherwise see the
-runtime's `environment.env` or model key. The launcher holds paths and
-switches, never secrets. It runs a launch helper that registers the process
-with the runtime, fetches the runtime's `environment.env` and model key over
-an owner-only Unix socket, and starts `pi` in the same process with them.
-The person running the launcher doesn't need to export the key.
+The launcher fetches `environment.env`, the model key, and referenced MCP header values from the running runtime over an owner-only Unix socket. It stores paths and switches, never secrets, and starts Pi with the returned environment. You do not need to export the key again in the terminal that runs the launcher.
 
 - The runtime's values win for their names, except the variables the launcher
   sets itself (`PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, the
@@ -674,10 +649,10 @@ seconds later if Pi has deferred the shutdown, as it does while a command runs.
 - Changes made from the terminal UI, such as `/settings` or a model switch saved
   as the default, write to the runtime's agent directory. Other open terminal
   UIs loaded the files at start and don't see them, and a new runtime writes its
-  own directory from FabricConfig, or rewrites the kept one.
+  own directory from `FabricConfig`, or rewrites the kept one.
 - Terminal UI turns produce no NeMo Fabric run results or usage. With NeMo
   Relay telemetry enabled, Relay captures them as described in
-  [Open the Terminal TUI](#open-the-terminal-tui), but they
+  [Relay Capture](#relay-capture), but they
   aren't in any invocation's `relay_artifacts`.
 - Open terminal UIs don't change the runtime's health, and their turns aren't
   observed, so a passing check reports activity as `unknown`.
@@ -685,7 +660,7 @@ seconds later if Pi has deferred the shutdown, as it does while a command runs.
 ## Runtime Health
 
 Local SDK callers can use `Fabric.check()` with the runtime's environment and
-exact runtime ID. Pi supports three ordered health levels:
+exact runtime ID. The embedded SDK session supports three ordered health levels:
 
 | Level | Evidence |
 | --- | --- |
@@ -693,14 +668,7 @@ exact runtime ID. Pi supports three ordered health levels:
 | `active` | Liveness plus completed extension binding and an available request interface. |
 | `ready` | Earlier levels plus the selected model remaining configured, required tools remaining active or callable through other tools, and required MCP transports having no observed error or closure. |
 
-With the terminal interface enabled, `active` and `ready` also require the
-launcher and `interfaces/tui.json` to exist, and a passing check reports
-activity as `unknown`, as the Hermes adapter does for its native interfaces,
-because terminal UI turns aren't observed. With `sdk.enabled: false`, no session
-is inspected: `live` passes until stop, and `ready` requires the selected model
-to resolve from the agent directory's `models.json` as the file is at each
-check, without credentials or network, as a new terminal UI reads it; this is native-only
-evidence, not a check of an SDK session.
+For a terminal TUI runtime, `live` passes while the runtime has not stopped. The `active` and `ready` checks also require the launcher and `interfaces/tui.json`. The `ready` check loads the current `models.json` and requires the selected model to resolve, without checking credentials or making a network request. Passing checks report `unknown` activity because terminal turns are not observed. Open terminal clients do not establish readiness or idleness.
 
 Health probes use an authenticated channel during invocations. MCP failures and closures remain observable after startup. Stop and ownership changes invalidate observations collected in flight.
 
@@ -725,11 +693,11 @@ create divergent implementations.
 the published production dependency graph.
 
 
-## Credential-free HTTP model gateways
+## Credential-Free HTTP Model Gateways
 
 For Relay-enabled runs, set `harness.settings.insecure_http_model_hosts` to the exact bare DNS hostnames or IP addresses of trusted inference gateways. This requires NeMo Relay CLI 0.11.x.
 
-Remote HTTP model endpoints require `openai-completions`, `openai-responses`, or `anthropic-messages`. Other Pi model APIs, including `mistral-conversations`, require HTTPS or loopback HTTP because their requests bypass Relay's gateway. Fabric rejects unsupported remote HTTP APIs before session startup, including hosts listed in `insecure_http_model_hosts`.
+Remote HTTP model endpoints require `openai-completions`, `openai-responses`, or `anthropic-messages`. Other Pi model APIs, including `mistral-conversations`, require HTTPS or loopback HTTP because their requests bypass Relay's gateway. NeMo Fabric rejects unsupported remote HTTP APIs before session startup, including hosts listed in `insecure_http_model_hosts`.
 
 ```python
 config.harness.settings["insecure_http_model_hosts"] = ["inference.internal", "10.0.0.10"]

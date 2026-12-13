@@ -213,7 +213,7 @@ that runs the terminal interface (`harness.settings.sdk.enabled: false`) rejects
 `session_ref` with `session_resume_unsupported`. See the
 [Pi adapter README](https://github.com/NVIDIA/NeMo-Fabric/blob/main/adapters/typescript/pi/README.md#cold-resume).
 
-Hermes `SessionRef` resume requires the SDK backend to be enabled. Native-only Hermes runtimes can retain state and report `RunPlan.capabilities.session_resume: false`. Explicit SDK session selection then fails with `session_resume_unsupported` before native startup.
+Hermes `SessionRef` resume requires the SDK backend to be enabled. Native-only Hermes runtimes can retain state, but explicit SDK session selection fails with `session_resume_unsupported` before native startup. `RunPlan.capabilities.session_resume` reports the adapter's declared capability; it does not establish that the selected execution path supports resume.
 
 Pick the smallest lifecycle the consumer needs:
 

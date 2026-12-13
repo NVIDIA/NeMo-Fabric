@@ -183,10 +183,9 @@ conversations or accepts work.
 
 ### Resume a Pi Conversation
 
-The Pi adapter declares `session_resume` for its embedded SDK session. The `SessionRef` format, error codes, storage rules, and recovery acknowledgment described for Hermes also apply to Pi, with these differences:
+The Pi adapter declares `session_resume` for its embedded SDK session. The `SessionRef` format, error codes, storage rules, and recovery acknowledgment described for Hermes also apply to Pi, with the following Pi-specific behavior:
 
-- **Reference at startup:** With `runtime.keep_state` enabled, a Pi runtime returns a durable `Runtime.session_ref` at startup, before the first prompt.
-- **History only:** Pi restores conversation history only. The model, credentials, tools, skills, extensions, MCP servers, and Relay setup come from the current configuration, and the current workspace becomes the session's working directory.
+- **History only:** Pi restores conversation history only. The model, credentials, system instruction, tools, skills, extensions, MCP servers, and Relay setup come from the current configuration, and the current workspace becomes the session's working directory.
 - **SDK session only:** A Pi runtime that runs the terminal interface (`harness.settings.sdk.enabled: false`) rejects `session_ref` with `session_resume_unsupported`.
 
 Refer to [Resume a Saved SDK Conversation](../integrations/harness/pi/pi-sdk.mdx#resume-a-saved-sdk-conversation) for a Pi example, the state to retain, validation, and recovery details.

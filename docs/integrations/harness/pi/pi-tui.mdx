@@ -38,7 +38,7 @@ harness = HarnessConfig(
 
 A runtime runs either the SDK session or terminal TUIs; refer to [Select an Execution Path](./pi.mdx#select-an-execution-path). A terminal TUI runtime still writes the agent directory and the launcher, and your application can still start, check, and stop it. It runs no embedded session, so invocation returns a failed `RunResult` with `pi_sdk_disabled`.
 
-The same `FabricConfig` works on both paths. A setting that only the SDK session honors logs a `Pi warning:` line at startup instead of failing it; today that is only the Relay ATOF sink that `start_runtime(..., streaming=True)` adds, which delivers records through `invoke_stream()`.
+The shared model, tool, workspace, and telemetry fields apply to both paths. A setting that only the SDK session honors logs a `Pi warning:` line at startup instead of failing it; today that is only the Relay ATOF sink that `start_runtime(..., streaming=True)` adds, which delivers records through `invoke_stream()`.
 
 With the terminal interface enabled, `api_key_env` must be a valid environment variable name that the launcher doesn't set itself (`pi_api_key_env_invalid`), and MCP headers can't reference such a variable either (`pi_mcp_header_variable_reserved`).
 
@@ -56,7 +56,8 @@ config.harness = harness
 config.runtime.artifacts = str(Path("./artifacts/pi").resolve())
 config.runtime.keep_state = False
 
-async def main():
+
+async def main() -> None:
     async with await Fabric().start_runtime(config) as runtime:
         launcher = (
             Path(config.runtime.artifacts)
@@ -89,8 +90,6 @@ Replace `SANDBOX` and the launcher path with your runtime's values. With [`runti
 
 The launcher passes Pi's own arguments through. Its flags reproduce the SDK session's isolation and tool policy, and it loads NeMo Fabric module tools through a generated extension, so each terminal TUI loads them in its own process.
 
-Quitting a terminal TUI ends only that `pi` process; the runtime and any other terminal TUIs keep running, and the conversation stays in `pi-sessions`.
-
 ### Conversations
 
 Each launch starts a new conversation. To open a saved one, pass `--continue`, `--session <path|id>`, or `--resume`, or use `/resume`:
@@ -110,7 +109,7 @@ With NeMo Relay telemetry enabled, the launcher loads the Relay Pi extension on 
 
 ## Stop and Health
 
-Quitting a terminal TUI leaves the runtime available for other terminal launches. Stop the owning runtime to close all terminal TUIs it launched and prevent new launches. Exiting the `async with` block above stops the runtime.
+Quitting a terminal TUI ends only its `pi` process. Its conversation stays in `pi-sessions`, and the runtime and other terminal TUIs keep running. Stop the owning runtime to close all terminal TUIs it launched and prevent new launches. Exiting the `async with` block above stops the runtime.
 
 Passing health checks report `unknown` activity; they do not establish that terminal conversations are idle. The `active` and `ready` checks require the launcher and attachment file, and `ready` also checks that the selected model resolves from `models.json`. Refer to [Health Checks](../../../sdk/health-checks.mdx).
 

@@ -159,7 +159,7 @@ system instructions, tool policy, explicit skill paths, and explicit local Pi
 extensions. Set `models.<role>.api_key_env` to the name of the environment
 variable that contains the provider credential.
 
-Continue with [Invoke and Stream](./pi-sdk.mdx#invoke-and-stream) to send an SDK request, or [Open a Terminal TUI](./pi-tui.mdx#open-a-terminal-tui) for interactive use. The following sections cover optional configuration and model-specific requirements.
+Set `NVIDIA_API_KEY` in the environment that starts the runtime. Continue with [Invoke and Stream](./pi-sdk.mdx#invoke-and-stream) to send an SDK request, or [Pi Terminal TUI](./pi-tui.mdx#configuration) to configure and launch the terminal interface. The following sections cover optional configuration and model-specific requirements.
 
 ### Models
 
@@ -201,7 +201,7 @@ The following Pi-specific model fields are set directly on the model alongside `
 - `input` — the accepted input modalities, a list of `"text"` and/or `"image"`.
 - `name` — a display name for the model.
 
-Any field you set overrides. For a Pi-known model, any field you omit keeps that model's existing catalog value; the adapter supplies no defaults of its own. A gateway model Pi does not ship has no existing entry to fall back on, so a complete definition is required: `api`, `base_url`, `context_window`, `max_tokens`, `input`, and `cost`. Adapter startup rejects missing required metadata before invoking the model. The `reasoning` and `name` fields remain optional. The example below registers an NVIDIA Nemotron model from the OpenAI-compatible [NVIDIA Build](https://build.nvidia.com) API, which Pi does not ship:
+Explicit model fields override catalog values. For a Pi-known model, any field you omit keeps that model's existing catalog value; the adapter supplies no defaults of its own. A gateway model Pi does not ship has no existing entry to fall back on, so a complete definition is required: `api`, `base_url`, `context_window`, `max_tokens`, `input`, and `cost`. Adapter startup rejects missing required metadata before invoking the model. The `reasoning` and `name` fields remain optional. The example below registers an NVIDIA Nemotron model from the OpenAI-compatible [NVIDIA Build](https://build.nvidia.com) API, which Pi does not ship:
 
 ```python
 from nemo_fabric import ModelConfig
