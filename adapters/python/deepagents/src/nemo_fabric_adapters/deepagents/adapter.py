@@ -67,6 +67,9 @@ MCP_DISCOVERY_TIMEOUT_SECONDS = 60.0
 # startup moves on. Transport cleanup (for example a streamable HTTP session
 # DELETE) can otherwise hold startup well past the discovery timeout.
 MCP_DISCOVERY_CANCEL_GRACE_SECONDS = 5.0
+# How long a runtime stop waits for one MCP session to close its transport
+# (including the session DELETE) before the session's task is cancelled.
+MCP_SESSION_CLOSE_GRACE_SECONDS = 5.0
 # create_deep_agent arguments Fabric derives from normalized config; the
 # harness.settings.deepagents passthrough must not override them (doing so would
 # bypass the normalized model config, MCP tool resolution, workspace confinement,
@@ -423,14 +426,16 @@ def resolve_backend(
 async def resolve_tools(
     config: AgentConfig,
     unavailable_mcp_servers: list[dict[str, str]] | None = None,
+    mcp_sessions: list[PersistentMcpSession] | None = None,
 ) -> list[Any] | None:
     """Resolve Fabric MCP servers into Deep Agents tools.
 
     Servers skipped as unavailable are appended to ``unavailable_mcp_servers``
-    when a list is supplied.
+    when a list is supplied. Persistent MCP sessions are appended to
+    ``mcp_sessions`` when a list is supplied; see ``resolve_mcp_tools``.
     """
 
-    resolution = await resolve_mcp_tools(config)
+    resolution = await resolve_mcp_tools(config, mcp_sessions)
     if unavailable_mcp_servers is not None:
         unavailable_mcp_servers.extend(resolution.unavailable)
     return resolution.tools or None
@@ -764,14 +769,176 @@ class McpToolResolution(NamedTuple):
     unavailable: list[dict[str, str]]
 
 
+def _session_ended(error: BaseException) -> bool:
+    """Whether a call failed because the server no longer knows the session."""
+    from mcp.shared.exceptions import McpError
+
+    # The MCP client reports an HTTP 404 on a session request this way.
+    return isinstance(error, McpError) and error.error.message == "Session terminated"
+
+
+class PersistentMcpSession:
+    """One MCP session to a streamable HTTP server, owned by one runtime.
+
+    The session's transport is entered and exited in a dedicated task, so it can
+    be opened while the runtime starts and closed by whichever task stops it.
+    Concurrent tool calls share the session. When the server ends the session,
+    the failed call is not retried and the next call opens a new session.
+    """
+
+    def __init__(self, name: str, connection: dict[str, Any]) -> None:
+        self.name = name
+        self.session_id: str | None = None
+        self._connection = {
+            **connection,
+            "httpx_client_factory": self._http_client_factory,
+        }
+        self._lock = asyncio.Lock()
+        self._session: Any = None
+        self._owner: asyncio.Task[None] | None = None
+        self._release: asyncio.Event | None = None
+        self._closed = False
+
+    def _http_client_factory(self, **kwargs: Any) -> Any:
+        from mcp.shared._httpx_utils import create_mcp_http_client
+
+        client = create_mcp_http_client(**kwargs)
+
+        async def record_session_id(response: Any) -> None:
+            if session_id := response.headers.get("mcp-session-id"):
+                self.session_id = session_id
+
+        client.event_hooks["response"].append(record_session_id)
+        return client
+
+    @property
+    def stateful(self) -> bool:
+        """Whether the server assigned this client a session ID."""
+        return self.session_id is not None
+
+    async def session(self) -> Any:
+        """Return the open session, opening a new one if it has ended."""
+        async with self._lock:
+            if self._closed:
+                raise RuntimeError(f"MCP server {self.name!r} session is closed.")
+            owner = self._owner
+            if self._session is not None and owner is not None and not owner.done():
+                return self._session
+            await self._shut_down()
+            loop = asyncio.get_running_loop()
+            ready: asyncio.Future[Any] = loop.create_future()
+            release = asyncio.Event()
+            self._release = release
+            self._owner = asyncio.create_task(
+                self._own(ready, release), name=f"fabric-mcp-session-{self.name}"
+            )
+            try:
+                self._session = await ready
+            except BaseException:
+                await self._shut_down()
+                raise
+            return self._session
+
+    async def _own(self, ready: asyncio.Future[Any], release: asyncio.Event) -> None:
+        from langchain_mcp_adapters.sessions import create_session
+
+        try:
+            async with create_session(self._connection) as session:
+                await session.initialize()
+                ready.set_result(session)
+                await release.wait()
+        except asyncio.CancelledError:
+            if not ready.done():
+                ready.cancel()
+            raise
+        except BaseException as error:
+            # Before the session is ready the caller receives the failure. After
+            # that the task just ends, and the next call opens a new session.
+            if not ready.done():
+                ready.set_exception(error)
+
+    async def call_tool(self, *args: Any, **kwargs: Any) -> Any:
+        session = await self.session()
+        try:
+            return await session.call_tool(*args, **kwargs)
+        except Exception as error:
+            if _session_ended(error):
+                await self._discard(session)
+            raise
+
+    async def list_tools(self, *args: Any, **kwargs: Any) -> Any:
+        session = await self.session()
+        return await session.list_tools(*args, **kwargs)
+
+    async def _discard(self, session: Any) -> None:
+        async with self._lock:
+            if self._session is session:
+                await self._shut_down()
+
+    async def _shut_down(self) -> None:
+        owner, release = self._owner, self._release
+        self._session = self._owner = self._release = None
+        self.session_id = None
+        if owner is None:
+            return
+        if release is not None:
+            release.set()
+        done, _ = await asyncio.wait({owner}, timeout=MCP_SESSION_CLOSE_GRACE_SECONDS)
+        if not done:
+            owner.cancel()
+            await asyncio.wait({owner}, timeout=MCP_SESSION_CLOSE_GRACE_SECONDS)
+        if owner.done() and not owner.cancelled():
+            owner.exception()
+
+    async def close(self) -> None:
+        """Close the session; later tool calls fail instead of reconnecting."""
+        async with self._lock:
+            self._closed = True
+            await self._shut_down()
+
+
+async def close_mcp_sessions(sessions: Iterable[PersistentMcpSession]) -> None:
+    """Close runtime-owned MCP sessions concurrently; failures do not propagate."""
+    await asyncio.gather(
+        *(session.close() for session in sessions), return_exceptions=True
+    )
+
+
 async def _discover_server_tools(
-    client: Any, name: str, token_client: Any | None
+    client: Any,
+    name: str,
+    token_client: Any | None,
+    sessions: list[PersistentMcpSession] | None = None,
 ) -> list[Any]:
-    """Fetch the server's token, if it has one, then list its tools."""
+    """Fetch the server's token, if it has one, then list its tools.
+
+    With ``sessions``, a streamable HTTP server that assigns a session ID keeps
+    that session for the runtime, and its tools call through it. Other servers
+    keep a new session per tool call.
+    """
     if token_client is not None:
         # Fetch the token before connecting so a rejected client is reported as
         # needing authentication instead of as a generic connection failure.
         await token_client.get_access_token()
+    connection = client.connections[name]
+    if sessions is None or connection["transport"] != "streamable_http":
+        return await client.get_tools(server_name=name)
+    from langchain_mcp_adapters.tools import load_mcp_tools
+
+    persistent = PersistentMcpSession(name, connection)
+    # Register before connecting so a runtime stop closes it at any point.
+    sessions.append(persistent)
+    try:
+        await persistent.session()
+        if persistent.stateful:
+            return await load_mcp_tools(persistent, server_name=name)
+    except BaseException:
+        sessions.remove(persistent)
+        await persistent.close()
+        raise
+    # A stateless server keeps the per-call behavior.
+    sessions.remove(persistent)
+    await persistent.close()
     return await client.get_tools(server_name=name)
 
 
@@ -798,11 +965,15 @@ def _unavailable_reason(error: BaseException) -> str:
 
 
 async def _load_server_tools(
-    client: Any, name: str, transport: str, token_client: Any | None = None
+    client: Any,
+    name: str,
+    transport: str,
+    token_client: Any | None = None,
+    sessions: list[PersistentMcpSession] | None = None,
 ) -> tuple[list[Any], dict[str, str] | None]:
     """List one server's tools, reporting an unreachable server instead of raising."""
     task, timed_out = await mcp_availability.wait_bounded(
-        _discover_server_tools(client, name, token_client),
+        _discover_server_tools(client, name, token_client, sessions),
         timeout=MCP_DISCOVERY_TIMEOUT_SECONDS,
         grace=MCP_DISCOVERY_CANCEL_GRACE_SECONDS,
     )
@@ -834,13 +1005,18 @@ async def _load_server_tools(
     return list(tools), None
 
 
-async def resolve_mcp_tools(config: AgentConfig) -> McpToolResolution:
+async def resolve_mcp_tools(
+    config: AgentConfig, sessions: list[PersistentMcpSession] | None = None
+) -> McpToolResolution:
     """Load tools from every reachable MCP server.
 
     Invalid server configuration still fails startup. A server that cannot be
     reached or does not list its tools in time is skipped and reported, so the
     runtime starts with the tools of the remaining servers. Discovery runs again
     on every runtime start; a skipped server is not remembered.
+
+    When ``sessions`` is given, each stateful streamable HTTP server's session
+    is appended to it; the caller owns the sessions and must close them.
     """
     servers = config.mcp.servers if config.mcp is not None else {}
     connections = {name: _mcp_connection(name, spec) for name, spec in servers.items()}
@@ -856,6 +1032,7 @@ async def resolve_mcp_tools(config: AgentConfig) -> McpToolResolution:
                 name,
                 connection["transport"],
                 getattr(connection.get("auth"), "token_client", None),
+                sessions,
             )
             for name, connection in connections.items()
         )
@@ -1009,6 +1186,7 @@ async def build_agent_kwargs(
     settings: dict[str, Any],
     unavailable_mcp_servers: list[dict[str, str]] | None = None,
     skills_report: list[dict[str, Any]] | None = None,
+    mcp_sessions: list[PersistentMcpSession] | None = None,
 ) -> dict[str, Any]:
     """Build the ``create_deep_agent`` arguments from the normalized config."""
     instruction = common_instructions.system_instruction(
@@ -1051,7 +1229,7 @@ async def build_agent_kwargs(
     # Custom code is resolved before MCP discovery so a bad ref fails fast.
     custom_tools = resolve_custom_tools(config)
     custom_middleware = resolve_custom_middleware(extra.get("middleware") or [])
-    mcp_tools = await resolve_tools(config, unavailable_mcp_servers) or []
+    mcp_tools = await resolve_tools(config, unavailable_mcp_servers, mcp_sessions) or []
     custom_names = {tool.name for tool in custom_tools}
     mcp_names = {tool.name for tool in mcp_tools}
     clashes = sorted(custom_names & mcp_names)
@@ -1237,6 +1415,7 @@ class DeepAgentsRuntime:
         self._thread_id: str | None = None
         self._completed_invocations = 0
         self._mcp_unavailable: list[dict[str, str]] = []
+        self._mcp_sessions: list[PersistentMcpSession] = []
         self._skills_report: dict[str, Any] | None = None
         self._checkpointer: Any = None
         self._agent: Any = None
@@ -1306,6 +1485,7 @@ class DeepAgentsRuntime:
                 settings,
                 mcp_unavailable,
                 skills_report,
+                self._mcp_sessions,
             )
             self._mcp_unavailable = mcp_unavailable
             self._skills_report = skills_report[0] if skills_report else None
@@ -1760,9 +1940,10 @@ class DeepAgentsRuntime:
         return observed("passed", None)
 
     async def stop(self) -> None:
-        """Release the graph and checkpointer; safe to call more than once."""
+        """Release the graph, MCP sessions and checkpointer; safe to call more than once."""
         self._stopping = True
         checkpointer = self._checkpointer
+        mcp_sessions, self._mcp_sessions = self._mcp_sessions, []
         self._start_payload = None
         self._runtime_id = None
         self._model_name = None
@@ -1781,9 +1962,12 @@ class DeepAgentsRuntime:
         self._relay_plugin_config = None
         self._callback_handler_type = None
         self._started = False
-        if checkpointer is not None:
-            await close_checkpointer(checkpointer)
-        self._stopping = False
+        try:
+            await close_mcp_sessions(mcp_sessions)
+        finally:
+            if checkpointer is not None:
+                await close_checkpointer(checkpointer)
+            self._stopping = False
 
 
 def _apply_callbacks(
