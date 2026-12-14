@@ -150,6 +150,15 @@ export async function run(event, api, membershipApi) {
           const files = await pages(api, `${root}/pulls/${number}/files`);
           if (files.length !== pr.changed_files)
             throw new Error("Cannot verify complete pull request file list.");
+          const latest = await api(`${root}/pulls/${number}`);
+          if (
+            latest.head.sha !== pr.head.sha ||
+            latest.base.ref !== pr.base.ref ||
+            latest.changed_files !== pr.changed_files
+          )
+            throw new Error(
+              "PR metadata changed during review verification; recheck this head.",
+            );
           // Review grants require the trusted notification configuration, including
           // dismissal and edit notifications. The merge ref inherits the default
           // branch workflow only when the PR leaves that file unchanged.
@@ -185,61 +194,33 @@ export async function run(event, api, membershipApi) {
   }
 }
 
-export async function plan(event, api, all = false) {
-  const root = `/repos/${event.repository.full_name}`;
-  const open = await pages(api, `${root}/pulls?state=open`);
-  let targets;
-  if (all) {
-    targets = open;
-  } else if (event.workflow_run) {
+export async function plan(event, api) {
+  let head;
+  if (event.workflow_run) {
     if (event.workflow_run.event !== "pull_request_review")
       throw new Error("Unexpected notification event.");
-    if (event.workflow_run.pull_requests?.length) {
-      const numbers = new Set(
-        event.workflow_run.pull_requests.map((pr) => pr.number),
-      );
-      targets = open.filter((pr) => numbers.has(pr.number));
-    } else {
-      targets = open.filter(
-        (pr) => pr.head.sha === event.workflow_run.head_sha,
-      );
-    }
+    head = event.workflow_run.head_sha;
   } else {
-    const pr = await api(`${root}/pulls/${pullRequestNumber(event)}`);
-    targets = pr.state === "open" ? [pr] : [];
+    const pr = await api(
+      `/repos/${event.repository.full_name}/pulls/${pullRequestNumber(event)}`,
+    );
+    if (pr.state === "open") head = pr.head.sha;
   }
-  const heads = [...new Map(targets.map((pr) => [pr.head.sha, pr])).values()];
-  // Additional runs each plan one head, keeping every matrix within GitHub's limit.
-  for (const pr of heads.slice(256)) {
-    await api(`${root}/actions/workflows/dependency-approval.yml/dispatches`, {
-      method: "POST",
-      body: {
-        ref: event.repository.default_branch,
-        inputs: { pull_request_number: String(pr.number) },
-      },
-    });
-  }
-  return { include: heads.slice(0, 256).map((pr) => ({ head: pr.head.sha })) };
+  return { include: head ? [{ head }] : [] };
 }
 
 export async function checkHead(event, head, api, membershipApi) {
   const root = `/repos/${event.repository.full_name}`;
   const path = `${root}/statuses/${head}`;
-  const publish = async (result) => {
-    const current = await api(`${root}/commits/${head}/status?per_page=100`);
-    const previous = current.statuses.find(
-      (status) => status.context === statusContext,
-    );
-    if (
-      previous?.state === result.state &&
-      previous?.description === result.description
-    )
-      return;
-    await api(path, {
+  const publish = (result) =>
+    api(path, {
       method: "POST",
       body: { ...result, context: statusContext },
     });
-  };
+  await publish({
+    state: "pending",
+    description: "Checking dependency sign-off.",
+  });
   try {
     const prs = await pages(api, `${root}/pulls?state=open`);
     const errors = [];
@@ -333,12 +314,7 @@ if (
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
   const api = client(process.env.GH_TOKEN);
   if (process.argv.includes("--plan")) {
-    const matrix = await plan(
-      event,
-      api,
-      ["schedule", "push"].includes(process.env.GITHUB_EVENT_NAME) ||
-        event.inputs?.pull_request_number === "all",
-    );
+    const matrix = await plan(event, api);
     appendFileSync(
       process.env.GITHUB_OUTPUT,
       `matrix=${JSON.stringify(matrix)}\nhas_targets=${matrix.include.length > 0}\n`,

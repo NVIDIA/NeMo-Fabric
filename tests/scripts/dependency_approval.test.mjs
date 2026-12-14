@@ -112,6 +112,7 @@ async function simulate({
   headMoved = false,
   cohortChanged = false,
   cohortClosed = false,
+  baseMoved = false,
 } = {}) {
   const cursors = [];
   const reviewCursors = [];
@@ -174,13 +175,6 @@ async function simulate({
       statuses.push({ path, ...options.body });
       return {};
     }
-    if (path.includes("/commits/") && path.includes("/status?")) {
-      const head = path.split("/commits/")[1].split("/")[0];
-      const previous = [...statuses]
-        .reverse()
-        .find((status) => status.path.endsWith(`/statuses/${head}`));
-      return { statuses: previous ? [previous] : [] };
-    }
     if (path.includes("/pulls?state=open&")) {
       cohortReads++;
       if (cohortClosed && cohortReads > 1) return [];
@@ -208,6 +202,7 @@ async function simulate({
       return {
         ...pullRequest,
         state: cohortClosed ? "closed" : "open",
+        base: { ref: baseMoved && lookups.length > 1 ? "release" : baseBranch },
         head: { sha: headMoved ? "moved-head" : "latest-head" },
       };
     }
@@ -243,6 +238,16 @@ test("comment events publish a status on the current PR head", async () => {
     ["pending", "success"],
   );
   assert.ok(statuses.every((s) => s.path.endsWith("/statuses/latest-head")));
+});
+
+test("retargeting during review verification cannot retain the earlier base decision", async () => {
+  const result = await simulate({
+    baseMoved: true,
+    reviews: [{ ...signoff, state: "APPROVED" }],
+    membership: async () => ({ state: "active" }),
+  });
+  assert.match(result.error.message, /PR metadata changed/);
+  assert.equal(result.statuses.at(-1).state, "failure");
 });
 
 test("a new peer or an empty cohort cannot inherit an evaluated success", async () => {
@@ -505,67 +510,9 @@ test("a shared head fails if any open PR is ineligible, regardless of order", as
     assert.equal(result.error, undefined);
     assert.deepEqual(
       result.statuses.map((status) => status.state),
-      ["failure"],
+      ["pending", "failure"],
     );
   }
-});
-
-test("unchanged head decisions do not consume the status history", async () => {
-  const statuses = [];
-  const options = {
-    check: checkHead,
-    statuses,
-    comments: [signoff],
-    membership: async () => ({ state: "active" }),
-  };
-  for (let i = 0; i < 600; i++) {
-    const result = await simulate(options);
-    assert.equal(result.error, undefined);
-  }
-  assert.equal(statuses.length, 1);
-  assert.equal(statuses[0].state, "success");
-  const withdrawn = await simulate({ ...options, comments: [] });
-  assert.equal(withdrawn.error, undefined);
-  assert.equal(statuses.length, 2);
-  assert.equal(statuses.at(-1).state, "failure");
-});
-
-test("bulk plans dispatch all overflow heads without exceeding 256 matrix jobs", async () => {
-  const open = Array.from({ length: 260 }, (_, index) => ({
-    number: index + 1,
-    head: { sha: `head-${index + 1}` },
-  }));
-  const dispatched = [];
-  const api = async (path, options) => {
-    if (path.includes("/pulls?state=open&")) {
-      const page = Number(
-        new URL(`https://api.github.com${path}`).searchParams.get("page"),
-      );
-      return open.slice((page - 1) * 100, page * 100);
-    }
-    assert.equal(
-      path,
-      "/repos/NVIDIA/NeMo-Fabric/actions/workflows/dependency-approval.yml/dispatches",
-    );
-    assert.equal(options.method, "POST");
-    assert.equal(options.body.ref, "main");
-    dispatched.push(Number(options.body.inputs.pull_request_number));
-    return {};
-  };
-  const matrix = await plan(
-    { repository: { full_name: "NVIDIA/NeMo-Fabric", default_branch: "main" } },
-    api,
-    true,
-  );
-  assert.equal(matrix.include.length, 256);
-  assert.deepEqual(dispatched, [257, 258, 259, 260]);
-  assert.equal(
-    new Set([
-      ...matrix.include.map((entry) => entry.head),
-      ...dispatched.map((number) => `head-${number}`),
-    ]).size,
-    260,
-  );
 });
 
 test("a moved head is not published under the previous head's lock", async () => {
@@ -584,35 +531,27 @@ test("a moved head is not published under the previous head's lock", async () =>
   assert.equal(result.statuses.at(-1).state, "failure");
 });
 
-test("bulk and targeted plans use identical head keys without reading approval data", async () => {
-  const event = {
-    repository: { full_name: "NVIDIA/NeMo-Fabric" },
-    issue: { number: 42 },
-  };
-  const open = [
-    { number: 42, head: { sha: "shared" } },
-    { number: 43, head: { sha: "shared" } },
-    { number: 44, head: { sha: "other" } },
-  ];
+test("review plans use authoritative head metadata instead of mutable titles", async () => {
+  const repository = { full_name: "NVIDIA/NeMo-Fabric" };
   const api = async (path) => {
-    if (path.includes("/pulls?state=open&")) return open;
-    if (path.endsWith("/pulls/42")) return { ...open[0], state: "open" };
-    throw new Error(`Unexpected planning read ${path}`);
+    assert.equal(path, "/repos/NVIDIA/NeMo-Fabric/pulls/42");
+    return { state: "open", head: { sha: "shared" } };
   };
-  const bulk = await plan(event, api, true);
-  assert.deepEqual(bulk.include, [{ head: "shared" }, { head: "other" }]);
-  assert.deepEqual((await plan(event, api)).include, [bulk.include[0]]);
-  // A modified display title cannot redirect the notification to PR 44.
-  const notification = {
-    repository: event.repository,
-    workflow_run: {
-      event: "pull_request_review",
-      head_sha: "shared",
-      display_title: "44",
-      pull_requests: [],
+  const targeted = await plan({ repository, issue: { number: 42 } }, api);
+  const review = await plan(
+    {
+      repository,
+      workflow_run: {
+        event: "pull_request_review",
+        head_sha: "shared",
+        display_title: "44",
+        pull_requests: [],
+      },
     },
-  };
-  assert.deepEqual((await plan(notification, api)).include, [bulk.include[0]]);
-  notification.workflow_run.pull_requests = [{ number: 43 }];
-  assert.deepEqual((await plan(notification, api)).include, [bulk.include[0]]);
+    async () => {
+      throw new Error("must not trust the display title");
+    },
+  );
+  assert.deepEqual(targeted.include, [{ head: "shared" }]);
+  assert.deepEqual(review.include, targeted.include);
 });

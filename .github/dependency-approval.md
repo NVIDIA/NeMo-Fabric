@@ -23,22 +23,19 @@ Existing PRs inherit a newly added notification workflow from the base branch.
 Review submissions, edits, and dismissals notify the trusted default-branch
 workflow. The notification contains no approval authority: the evaluator reads
 current PR data, edit history, and team membership itself.
-The source PR is identified through GitHub's run associations or commit metadata,
+The source commit is identified through GitHub's run metadata,
 not the notification's display title. Retargeting a PR also triggers a recheck.
 
 Every status writer holds the same concurrency lock for its commit from the
-approval reads through publication. Scheduled and individual rechecks use the
-same worker. When open PRs share a commit, every PR on that commit must qualify
-before its shared status can succeed.
-Unchanged final decisions do not append more commit statuses. Bulk planning
-keeps at most 256 heads in one matrix and dispatches additional single-head runs
-for the remainder; those workers use the same commit locks.
+approval reads through publication. Event and manual rechecks use the same
+worker. When open PRs share a commit, every PR on that commit must qualify
+before its shared status can succeed. A recheck publishes pending before reading
+approvals, so an interrupted worker does not retain an earlier success.
 
-The trusted workflow also rechecks all open PRs on a five-minute schedule and
-when the default-branch policy changes. This recovers missed notifications and
-transient API errors. Reconciliation continues to other PRs if one check fails.
-GitHub Actions scheduling and API availability can delay these checks; a
-withdrawn review does not synchronously invalidate an already-published status.
+GitHub Actions delivery and API availability can delay checks; a withdrawn
+review does not synchronously invalidate an already-published status. If a
+notification or planner fails, request a manual recheck and verify its result.
+Scheduled bulk reconciliation and scaling are deferred to a separate change.
 
 To request recovery without posting a comment, run:
 
@@ -47,8 +44,7 @@ gh workflow run dependency-approval.yml --repo NVIDIA/NeMo-Fabric \
   -f pull_request_number=801
 ```
 
-Use `pull_request_number=all` to recheck every open PR. After the run completes,
-verify the separate `Dependency approval` status on the current head:
+After the run completes, verify the separate `Dependency approval` status on the current head:
 
 ```bash
 head_sha=$(gh pr view 801 --repo NVIDIA/NeMo-Fabric --json headRefOid --jq .headRefOid)

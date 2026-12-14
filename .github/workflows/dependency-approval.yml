@@ -25,18 +25,10 @@ on:
   workflow_run:
     workflows: [Dependency Approval Review]
     types: [completed]
-  # Default-branch reconciliation recovers missed or failed notifications.
-  schedule:
-    - cron: "*/5 * * * *"
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/dependency-approval*.yml"
-      - "scripts/ci/dependency_approval.mjs"
   workflow_dispatch:
     inputs:
       pull_request_number:
-        description: Pull request number to recheck, or all
+        description: Pull request number to recheck
         required: true
         type: string
 
@@ -64,7 +56,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      actions: write # Dispatch additional single-head runs beyond the matrix limit.
       contents: read
       pull-requests: read
     outputs:
@@ -89,7 +80,7 @@ jobs:
       max-parallel: 4
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     concurrency:
-      # All writers for a commit share this lock, including scheduled rechecks.
+      # All event and manual rechecks for a commit share this lock.
       group: dependency-approval-${{ matrix.head }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
