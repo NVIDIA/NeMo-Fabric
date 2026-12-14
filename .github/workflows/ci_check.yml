@@ -32,7 +32,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8
         with:
-          version: 0.9.22
+          version: 0.13.4
           enable-cache: true
           cache-dependency-glob: uv.lock
 
@@ -67,3 +67,56 @@ jobs:
 
       - name: Run pre-commit
         run: uv run --no-sync pre-commit run --all-files --show-diff-on-failure
+
+  dependency-audits:
+    name: Dependency audits (High/Critical)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8
+        with:
+          version: 0.13.4
+          enable-cache: false
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@150fca883cd4034361b621bd4e6a9d34e5143606 # v1.15.4
+        with:
+          toolchain: stable
+          cache: false
+
+      - name: Install just and cargo-deny
+        uses: taiki-e/install-action@c070f87102a1c75b3183910f391c1cb887fe13c8 # v2.77.6
+        with:
+          tool: just@1.50.0,cargo-deny@0.19.1
+
+      - name: Audit Python dependencies
+        id: python
+        continue-on-error: true
+        run: just audit-python
+
+      - name: Audit Rust dependencies
+        id: rust
+        continue-on-error: true
+        run: bash scripts/lint/check_cargo_dependencies.sh
+
+      - name: Report audit result
+        if: ${{ !cancelled() }}
+        env:
+          PYTHON_OUTCOME: ${{ steps.python.outcome }}
+          RUST_OUTCOME: ${{ steps.rust.outcome }}
+        run: |
+          {
+            echo '### Dependency audits — High/Critical gate'
+            echo "Python: $PYTHON_OUTCOME"
+            echo "Rust: $RUST_OUTCOME"
+            echo 'High/Critical findings and audit errors fail this job.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          [[ "$PYTHON_OUTCOME" == success && "$RUST_OUTCOME" == success ]]

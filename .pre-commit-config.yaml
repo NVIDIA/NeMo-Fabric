@@ -55,6 +55,25 @@ repos:
         files: '(^|/)(pyproject\.toml|uv\.lock)$'
         pass_filenames: false
 
+  # Dependency vulnerabilities are opt-in locally; CI enforces High/Critical.
+  - repo: local
+    hooks:
+      - id: uv-audit
+        name: Python dependency vulnerabilities (all project lockfiles)
+        entry: just audit-python
+        stages: [manual]
+        language: system
+        always_run: true
+        pass_filenames: false
+
+      - id: cargo-deny
+        name: Rust dependency vulnerabilities
+        entry: bash scripts/lint/check_cargo_dependencies.sh
+        stages: [manual]
+        language: system
+        always_run: true
+        pass_filenames: false
+
   # Third-party software attributions
   - repo: local
     hooks:
