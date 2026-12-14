@@ -225,6 +225,10 @@ def build_hermes_config(
         # Hermes reads booleans as aliases for on/off, so pass values through.
         config["tools"] = {"tool_search": {"enabled": tool_search["enabled"]}}
 
+    fake_ip_ranges = settings.get("security", {}).get("fake_ip_ranges")
+    if fake_ip_ranges is not None:
+        config["security"] = {"fake_ip_ranges": fake_ip_ranges}
+
     skills = _native_skills(agent_config, skill_plan)
     if skills:
         config["skills"] = skills
@@ -294,7 +298,18 @@ def write_hermes_config(
         skill_plan=skill_plan,
     )
     config_path = hermes_home / "config.yaml"
-    config_path.write_text(common_utils.dump_yaml(config), encoding="utf-8")
+    settings = _settings(agent_config)
+    shadowed: dict[str, list[str]] = {}
+    plugins = hermes_plugins.merge_native_section(
+        hermes_home, settings, shadowed=shadowed
+    )
+    if plugins:
+        config["plugins"] = plugins
+    else:
+        config.pop("plugins", None)
+    hermes_plugins.publish_configuration(
+        hermes_home, common_utils.dump_yaml(config), settings, shadowed=shadowed
+    )
     return config_path, config
 
 

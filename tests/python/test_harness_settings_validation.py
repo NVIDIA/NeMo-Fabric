@@ -178,6 +178,11 @@ _config = partial(
             )
             for value in (True, False, "auto", "on", "off")
         ],
+        pytest.param(
+            "nvidia.fabric.hermes",
+            {"security": {"fake_ip_ranges": ["198.18.0.0/15"]}},
+            id="hermes-fake-ip-ranges",
+        ),
         *[
             pytest.param(
                 "nvidia.fabric.openclaw",
@@ -248,6 +253,9 @@ def test_repository_settings_are_validated_and_preserved(
     config = _config(settings, adapter_id=adapter_id)
     if adapter_id == "nvidia.fabric.langchain.deepagents":
         config.tools = ToolsConfig(blocked=["execute"])
+    if adapter_id == "nvidia.fabric.hermes":
+        config.runtime.keep_state = True
+        config.runtime.artifacts = tmp_path / "artifacts"
     plan = Fabric().plan(config, base_dir=tmp_path)
 
     assert plan.config.harness.settings == settings
@@ -662,6 +670,31 @@ def test_openclaw_accepts_relay(tmp_path: Path):
             id="hermes-memory-deferred",
         ),
         pytest.param(
+            "nvidia.fabric.hermes",
+            {"security": {"fake_ip_ranges": "198.18.0.0/15"}},
+            "harness.settings.security.fake_ip_ranges",
+            id="hermes-fake-ip-ranges-type",
+        ),
+        *[
+            pytest.param(
+                "nvidia.fabric.hermes",
+                {"security": {"fake_ip_ranges": ranges}},
+                "harness.settings.security.fake_ip_ranges",
+                id=f"hermes-fake-ip-ranges-{reason}",
+            )
+            for ranges, reason in [
+                ([""], "empty-item"),
+                ([1], "non-string-item"),
+                (["198.18.0.0/15", "198.18.0.0/15"], "duplicate-items"),
+            ]
+        ],
+        pytest.param(
+            "nvidia.fabric.hermes",
+            {"security": {"allow_private_urls": True}},
+            "harness.settings.security.allow_private_urls",
+            id="hermes-allow-private-urls-undeclared",
+        ),
+        pytest.param(
             "nvidia.fabric.openclaw",
             {"agents": {"defaults": {"heartbeat": {"every": "30 minutes"}}}},
             "harness.settings.agents.defaults.heartbeat.every",
@@ -865,3 +898,52 @@ async def test_invalid_settings_fail_before_runtime_start(
         )
 
     runtime_start.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["plan", "inspect"])
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {"plugins_enabled": ["selected"]},
+        {"plugins": {"bundled": {"entries": {"selected": {"enabled": True}}}}},
+        {
+            "plugins": {
+                "external": {
+                    "entries": {"selected": {"enabled": True}},
+                    "paths": ["/plugins/selected"],
+                }
+            }
+        },
+    ],
+)
+@pytest.mark.parametrize("missing", ["keep_state", "sdk"])
+def test_hermes_explicit_plugins_require_durable_sdk_at_admission(
+    tmp_path, operation, selection, missing
+):
+    import json
+    from nemo_fabric import RuntimeConfig
+    from nemo_fabric.capabilities import inspect_adapter
+
+    config = _config(selection, adapter_id="nvidia.fabric.hermes")
+    config.runtime = RuntimeConfig(keep_state=True, artifacts=tmp_path / "artifacts")
+    descriptor = json.loads(ADAPTER_DESCRIPTORS["nvidia.fabric.hermes"].read_text())
+
+    def admit():
+        if operation == "plan":
+            return Fabric().plan(config, base_dir=tmp_path)
+        return inspect_adapter(config, descriptor, diagnostics=False)
+
+    admit()
+    if missing == "keep_state":
+        config.runtime.keep_state = False
+    if missing == "sdk":
+        config.harness.settings.update(
+            {
+                "sdk": {"enabled": False},
+                "interfaces": {"api": {"enabled": True, "port": 8755}},
+            }
+        )
+    with pytest.raises(
+        FabricConfigError, match="keep_state" if missing == "keep_state" else "sdk"
+    ):
+        admit()

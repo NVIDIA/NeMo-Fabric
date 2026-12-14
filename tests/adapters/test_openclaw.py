@@ -702,14 +702,23 @@ def test_openclaw_preserves_context_injection_without_system_instruction(
     assert "contextInjection" not in generated["agents"]["defaults"]
 
 
-def test_openclaw_uses_provider_local_model_id(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("provider", "model_id"),
+    [
+        ("nvidia", "nemotron-test"),
+        ("openai", "openai/openai/gpt-5.5"),
+    ],
+)
+def test_openclaw_preserves_endpoint_model_id(
+    tmp_path: Path, provider: str, model_id: str
+):
     config = AgentConfig.from_mapping(
         {
             "models": {
                 "default": {
-                    "provider": "nvidia",
-                    "model": "nvidia/nemotron-test",
-                    "base_url": "https://integrate.api.nvidia.com/v1",
+                    "provider": provider,
+                    "model": model_id,
+                    "base_url": "https://models.example.test/v1",
                 }
             }
         }
@@ -724,10 +733,10 @@ def test_openclaw_uses_provider_local_model_id(tmp_path: Path):
     )
 
     assert generated["agents"]["defaults"]["model"]["primary"] == (
-        "nvidia/nemotron-test"
+        f"{provider}/{model_id}"
     )
-    assert generated["models"]["providers"]["nvidia"]["models"] == [
-        {"id": "nemotron-test", "name": "nemotron-test"}
+    assert generated["models"]["providers"][provider]["models"] == [
+        {"id": model_id, "name": model_id}
     ]
 
 
@@ -4162,6 +4171,39 @@ async def test_retained_mcp_status_targets_the_selected_conversation(
     arguments = status.await_args.args
     params = json.loads(arguments[arguments.index("--params") + 1])
     assert params["sessionKey"] == runtime._native_session.key
+
+
+async def test_openclaw_monitor_cancellation_wins_when_health_reply_completes(
+    monkeypatch,
+):
+    runtime = adapter.OpenClawRuntime()
+    runtime._stopping = True
+    process_exited = asyncio.Event()
+    health_replied = asyncio.Event()
+    mock_process = MagicMock(spec=asyncio.subprocess.Process)
+    mock_process.wait = AsyncMock(side_effect=process_exited.wait)
+    mock_client = MagicMock(spec=httpx.AsyncClient)
+
+    async def health_reply(*args, **kwargs):
+        # Complete the health request in the same loop iteration as shutdown.
+        runtime._monitor_task.cancel()
+        health_replied.set()
+        return httpx.Response(200)
+
+    mock_client.get = AsyncMock(side_effect=health_reply)
+    monkeypatch.setattr(adapter, "HEALTH_CHECK_INTERVAL_SECONDS", 0.001)
+    runtime._monitor_task = asyncio.create_task(
+        runtime._monitor_gateway(mock_process, mock_client, 1234)
+    )
+    try:
+        await asyncio.wait_for(health_replied.wait(), 1)
+        done, _ = await asyncio.wait({runtime._monitor_task}, timeout=0.25)
+        cancelled = runtime._monitor_task in done and runtime._monitor_task.cancelled()
+    finally:
+        process_exited.set()
+        runtime._monitor_task.cancel()
+        await asyncio.gather(runtime._monitor_task, return_exceptions=True)
+    assert cancelled, "a completed health reply must not swallow monitor cancellation"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Runs the mock CLI directly")

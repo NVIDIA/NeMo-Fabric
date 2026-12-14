@@ -41,7 +41,7 @@ The following table shows which components each installation provides:
 For an environment-managed stack, use `deepagents>=0.6.12,<0.8.0`,
 `langchain>=1.3,<2.0`, and `langgraph>=1.2,<2.0`. For split runtime and adapter
 environments, configure `ADAPTER_PYTHON` and use matching NeMo Fabric release
-versions. Refer to the
+versions. Use `langsmith>=0.16.12` and `langgraph-sdk>=0.4.16` to avoid the unpatched `orjson` dependency, and keep MCP on the patched `mcp>=1.30.0,<2.0` line. Refer to the
 [installation guide](https://docs.nvidia.com/nemo/fabric/getting-started/install#install-an-adapter-and-harness-without-the-runtime).
 
 ## Model and Authentication

@@ -6,7 +6,8 @@
 Hermes runs the API in a ``hermes gateway run`` child and the browser dashboard
 and terminal in one shared TUI backend child; each child discovers plugins on
 its own. One runtime with the same ``harness.settings.plugins`` serves them
-all, with the SDK on or off. A scripted model calls the external plugin's tool
+all. Enabled plugins require retained state and SDK execution; the SDK can be
+disabled when plugins are disabled. A scripted model calls the external plugin's tool
 and writes a file the bundled ``security-guidance`` hook flags, so the
 captured model requests show, per interface:
 
@@ -38,7 +39,7 @@ from typing import Any
 
 import httpx
 import pytest
-from nemo_fabric import Fabric, FabricConfig
+from nemo_fabric import Fabric, FabricConfig, FabricConfigError
 
 pytestmark = [
     pytest.mark.usefixtures("requires_hermes_agent"),
@@ -205,7 +206,10 @@ def qualification_config_fixture(
                         "FABRIC_TEST_MODEL_KEY": MODEL_KEY,
                     },
                 },
-                "runtime": {"artifacts": str(tmp_path / "artifacts")},
+                "runtime": {
+                    "keep_state": enabled,
+                    "artifacts": str(tmp_path / "artifacts"),
+                },
             }
         )
         return config, ports
@@ -374,7 +378,7 @@ MODES = [
     pytest.param(True, False, None, id="sdk-on-plugins-off", marks=FULL),
     pytest.param(False, True, None, id="sdk-off-plugins-on"),
     pytest.param(False, False, None, id="sdk-off-plugins-off"),
-    pytest.param(False, True, "host", id="sdk-off-plugin-host", marks=FULL),
+    pytest.param(True, True, "host", id="sdk-on-plugin-host", marks=FULL),
 ]
 
 
@@ -390,6 +394,14 @@ async def test_plugins_through_sdk_and_native_interfaces(
         (dist / "index.html").write_text("<html><body>fabric-test</body></html>")
         os.environ["HERMES_WEB_DIST"] = str(dist)
     config, ports = qualification_config(sdk=sdk, enabled=enabled, isolation=isolation)
+    if enabled and not sdk:
+        try:
+            runtime = await Fabric().start_runtime(config, base_dir=tmp_path)
+        except FabricConfigError as error:
+            assert "sdk" in str(error)
+            return
+        await runtime.stop()
+        pytest.fail("Expected Hermes plugin startup to require the SDK")
     process = {"sdk": "adapter.py", "api": "hermes gateway", "tui": "hermes dashboard"}
     if isolation == "host":
         process = dict.fromkeys(process, "plugin_host_child.py")
@@ -479,7 +491,7 @@ async def test_plugins_through_real_browser_and_terminal_clients(
         frontend_command()
     except ValueError as error:
         pytest.skip(f"Hermes's built terminal client is needed: {error}")
-    config, ports = qualification_config(sdk=False, enabled=enabled)
+    config, ports = qualification_config(sdk=enabled, enabled=enabled)
     turns = ScriptedTurns(api_server, tmp_path, enabled)
 
     async with await Fabric().start_runtime(config, base_dir=tmp_path):
@@ -548,6 +560,6 @@ async def test_plugins_through_real_browser_and_terminal_clients(
         turns.record("terminal", nonce, "hermes dashboard")
 
     (tmp_path / "evidence.json").write_text(
-        json.dumps({"sdk": False, "enabled": enabled, "turns": turns.turns}, indent=2)
+        json.dumps({"sdk": enabled, "enabled": enabled, "turns": turns.turns}, indent=2)
     )
     assert set(turns.turns) == {"browser", "terminal"}

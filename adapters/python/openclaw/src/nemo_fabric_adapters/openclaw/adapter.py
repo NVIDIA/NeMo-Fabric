@@ -118,12 +118,6 @@ def _selected_model(config: contract.AgentConfig) -> contract.AgentModelConfig:
     return model
 
 
-def _model_id(model: contract.AgentModelConfig) -> str:
-    """Return the provider-local model ID used in OpenClaw configuration."""
-
-    return model.model.removeprefix(f"{model.provider}/")
-
-
 def _validate_attach_config(config: contract.AgentConfig) -> None:
     unsupported: list[str] = []
     model = _selected_model(config)
@@ -900,7 +894,7 @@ def _openclaw_config(
     relay_plugin: openclaw_relay.RelayPlugin | None = None,
 ) -> dict[str, Any]:
     model = _selected_model(config)
-    model_id = _model_id(model)
+    model_id = model.model
     streaming_usage = model.settings.get("supports_usage_in_streaming")
     if "supports_usage_in_streaming" in model.settings and (
         type(streaming_usage) is not bool or model.base_url is None
@@ -2464,10 +2458,10 @@ class OpenClawRuntime:
                         self._record_gateway_exit(returncode)
                     return
                 try:
-                    response = await asyncio.wait_for(
-                        client.get(f"http://127.0.0.1:{port}/startupz"),
-                        timeout=HEALTH_CHECK_TIMEOUT_SECONDS,
-                    )
+                    # Keep shutdown cancellation on the monitor task. Python
+                    # 3.11 wait_for can lose cancellation as a reply completes.
+                    async with asyncio.timeout(HEALTH_CHECK_TIMEOUT_SECONDS):
+                        response = await client.get(f"http://127.0.0.1:{port}/startupz")
                     healthy = response.status_code == 200
                 except (httpx.RequestError, TimeoutError):
                     healthy = False
