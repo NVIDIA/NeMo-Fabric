@@ -702,14 +702,23 @@ def test_openclaw_preserves_context_injection_without_system_instruction(
     assert "contextInjection" not in generated["agents"]["defaults"]
 
 
-def test_openclaw_uses_provider_local_model_id(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("provider", "model_id"),
+    [
+        ("nvidia", "nemotron-test"),
+        ("openai", "openai/openai/gpt-5.5"),
+    ],
+)
+def test_openclaw_preserves_endpoint_model_id(
+    tmp_path: Path, provider: str, model_id: str
+):
     config = AgentConfig.from_mapping(
         {
             "models": {
                 "default": {
-                    "provider": "nvidia",
-                    "model": "nvidia/nemotron-test",
-                    "base_url": "https://integrate.api.nvidia.com/v1",
+                    "provider": provider,
+                    "model": model_id,
+                    "base_url": "https://models.example.test/v1",
                 }
             }
         }
@@ -724,10 +733,10 @@ def test_openclaw_uses_provider_local_model_id(tmp_path: Path):
     )
 
     assert generated["agents"]["defaults"]["model"]["primary"] == (
-        "nvidia/nemotron-test"
+        f"{provider}/{model_id}"
     )
-    assert generated["models"]["providers"]["nvidia"]["models"] == [
-        {"id": "nemotron-test", "name": "nemotron-test"}
+    assert generated["models"]["providers"][provider]["models"] == [
+        {"id": model_id, "name": model_id}
     ]
 
 
