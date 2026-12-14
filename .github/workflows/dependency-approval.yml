@@ -7,13 +7,30 @@ on:
   pull_request:
     paths:
       - ".github/workflows/dependency-approval.yml"
+      - ".github/workflows/dependency-approval-review.yml"
       - "scripts/ci/dependency_approval.mjs"
       - "tests/scripts/dependency_approval.test.mjs"
   pull_request_target:
     types:
-      [opened, reopened, synchronize, review_requested, review_request_removed]
+      [
+        opened,
+        reopened,
+        synchronize,
+        edited,
+        review_requested,
+        review_request_removed,
+      ]
   issue_comment:
     types: [created, edited, deleted]
+  workflow_run:
+    workflows: [Dependency Approval Review]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pull_request_number:
+        description: Pull request number to recheck
+        required: true
+        type: string
 
 jobs:
   test:
@@ -29,18 +46,45 @@ jobs:
           persist-credentials: false
       - run: node --test tests/scripts/dependency_approval.test.mjs
 
-  approval:
-    name: Check dependency approval
-    concurrency:
-      # Keep test runs out of the approval reconciliation queue.
-      group: dependency-approval-${{ github.event.pull_request.number || github.event.issue.number }}
-      cancel-in-progress: false
+  plan:
+    name: Select dependency approval heads
     if: >-
       github.event_name != 'pull_request' &&
       github.repository == 'NVIDIA/NeMo-Fabric' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request_review') &&
       (github.event_name != 'issue_comment' || github.event.issue.pull_request)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_targets: ${{ steps.plan.outputs.has_targets }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/dependency_approval.mjs --plan
+
+  approval:
+    name: Check dependency approval
+    needs: plan
+    if: needs.plan.outputs.has_targets == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    concurrency:
+      # All event and manual rechecks for a commit share this lock.
+      group: dependency-approval-${{ matrix.head }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -56,6 +100,7 @@ jobs:
         run: node --test tests/scripts/dependency_approval.test.mjs
       - name: Check dependency sign-off
         env:
+          DEPENDENCY_APPROVAL_HEAD: ${{ matrix.head }}
           GH_TOKEN: ${{ github.token }}
           DEPENDENCY_APPROVAL_TOKEN: ${{ secrets.DEPENDENCY_APPROVAL_TOKEN }}
         run: node scripts/ci/dependency_approval.mjs
