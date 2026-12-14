@@ -19,7 +19,7 @@ You can use OpenClaw through the NVIDIA NeMo Fabric adapter in four ways:
 
 All four paths execute through one OpenClaw Gateway and its native agent runtime. NeMo Fabric translates `FabricConfig` into one private `openclaw.json`, with a fresh state directory, configured model/endpoint/credential references, generation parameters, workspace, tool policy, MCP servers, skills, and any authored [native Gateway controls](#native-gateway-controls).
 
-When a native interface is enabled, a small adapter-owned plugin adds the configured instruction through OpenClaw's public `before_prompt_build` hook for the selected agent. It preserves OpenClaw's native system prompt, including tool guidance. SDK requests then omit their separate instruction injection, so each client receives the Fabric instruction once. SDK-only and service configurations retain their existing system-message handling.
+When a native interface or a [chat channel](#chat-channels) is enabled, a small adapter-owned plugin adds the configured instruction through OpenClaw's public `before_prompt_build` hook for the selected agent. It preserves OpenClaw's native system prompt, including tool guidance. SDK requests then omit their separate instruction injection, so each client receives the Fabric instruction once. SDK-only and service configurations retain their existing system-message handling.
 
 The adapter's existing `replace` mode selects the Fabric-provided instruction; it does not replace OpenClaw's internal system prompt. Omitted instructions preserve native behavior; `append` remains unsupported.
 
@@ -36,7 +36,7 @@ The adapter host starts, checks, and stops one Gateway. The SDK remains availabl
 | Configuration | Shared Fabric translation for the selected managed agent across all four paths. |
 | Lifecycle | Fabric owns the managed Gateway; clients attach independently. |
 | Responses | SDK returns a normalized `RunResult`; HTTP, browser, and terminal responses remain native. |
-| Activity | With native interfaces enabled, activity is `unknown`; healthy native endpoints can still pass normalized health checks. |
+| Activity | With native interfaces or chat channels enabled, activity is `unknown`; healthy native endpoints can still pass normalized health checks. |
 | Relay telemetry | Relay's OpenClaw plugin records turns from every client of a NeMo Fabric-owned Gateway; refer to [NeMo Relay Telemetry](#nemo-relay-telemetry). |
 
 Native interfaces are opt-in and supported only on managed runtimes. Prepared and attached services retain their existing SDK lifecycle and reject `interfaces`; refer to the [SDK guide](./openclaw-sdk.mdx#use-a-shared-service). Cold resume and prior-runtime conversation restoration are outside this feature.
@@ -236,8 +236,10 @@ Start then waits until every enabled channel account connects:
 | Error | Cause |
 | --- | --- |
 | `openclaw_channel_unavailable` | An account is blocked, unconfigured, or not logged in, such as after a rejected token. |
-| `openclaw_channel_start_timeout` | An account was still connecting at the startup deadline. |
+| `openclaw_channel_start_timeout` | An account was still connecting at the startup deadline, or the Gateway didn't report it. |
 | `openclaw_channel_status_unavailable` | The Gateway didn't report channel status. |
+
+Channel turns receive the configured system instruction through the [shared configuration](#shared-configuration) plugin. The adapter keeps the Teams callback listener on loopback unless `legacyWebhook` sets another `host`.
 
 Load Discord, Slack, Teams, and WeChat as [external plugins](#plugins) when the OpenClaw installation doesn't include them. The adapter [README](https://github.com/NVIDIA/NeMo-Fabric/blob/main/adapters/python/openclaw/README.md#configure-chat-channels) has a complete example for each channel, and covers the Teams callback listener and WeChat login.
 
