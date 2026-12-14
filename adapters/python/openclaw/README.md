@@ -82,6 +82,10 @@ OpenClaw request adapter named by `models.<role>.api`, such as
 key. `api` requires `base_url` and is unavailable when attaching to a
 deployment-owned service.
 
+Set `models.<role>.model` to the exact model ID the endpoint expects. Include the provider name if the name is part of the model ID. For example, with provider `nvidia`, use `nvidia/nemotron-3-ultra-550b-a55b` if the endpoint expects that ID. The adapter adds the configured provider when building OpenClaw's `agents.defaults.model.primary`.
+
+If you added a provider prefix for NeMo Fabric to strip, remove that extra prefix from `models.<role>.model`. For example, with provider `openai` and an endpoint that serves `gpt-5.5`, change `openai/gpt-5.5` to `gpt-5.5`. Keeping the extra prefix can cause `openclaw_invalid_response`.
+
 If that endpoint supports `stream_options.include_usage`, set
 `models.<role>.settings.supports_usage_in_streaming` to `true`. This maps to
 the model's native `compat.supportsUsageInStreaming` setting; it requests

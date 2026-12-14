@@ -108,6 +108,10 @@ An MCP server that cannot be reached does not stop the runtime: OpenClaw skips i
 
 For a custom endpoint, set the model's `base_url` and, when credentials are required, `api_key_env`. The custom provider uses OpenClaw's `openai-completions` request adapter unless the model sets `api` to another OpenClaw request adapter, such as `anthropic-messages` for an Anthropic Messages endpoint, which sends the key in `x-api-key`. For `anthropic-messages`, OpenClaw accepts the endpoint's base URL with or without a trailing `/v1`. `api` requires `base_url`, and attached services don't accept it.
 
+Set `models.<role>.model` to the exact model ID the endpoint expects. Include the provider prefix if it is part of that ID.
+
+If you added a provider prefix for NeMo Fabric to strip, remove that extra prefix from `models.<role>.model`. For example, with provider `openai` and an endpoint that serves `gpt-5.5`, change `openai/gpt-5.5` to `gpt-5.5`. Keeping the extra prefix can cause `openclaw_invalid_response`.
+
 The optional `models.<role>.settings.supports_usage_in_streaming` setting controls OpenClaw's native `compat.supportsUsageInStreaming`:
 
 - Set `true` when the endpoint supports `stream_options.include_usage`.
