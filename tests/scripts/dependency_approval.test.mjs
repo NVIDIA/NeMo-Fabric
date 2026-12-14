@@ -110,10 +110,13 @@ async function simulate({
   peerBaseBranch = baseBranch,
   reverse = false,
   headMoved = false,
+  cohortChanged = false,
+  cohortClosed = false,
 } = {}) {
   const cursors = [];
   const reviewCursors = [];
   const lookups = [];
+  let cohortReads = 0;
   const notificationPath = ".github/workflows/dependency-approval-review.yml";
   const files =
     notification === "trusted"
@@ -171,7 +174,16 @@ async function simulate({
       statuses.push({ path, ...options.body });
       return {};
     }
+    if (path.includes("/commits/") && path.includes("/status?")) {
+      const head = path.split("/commits/")[1].split("/")[0];
+      const previous = [...statuses]
+        .reverse()
+        .find((status) => status.path.endsWith(`/statuses/${head}`));
+      return { statuses: previous ? [previous] : [] };
+    }
     if (path.includes("/pulls?state=open&")) {
+      cohortReads++;
+      if (cohortClosed && cohortReads > 1) return [];
       const prs = [
         { number: 42, head: { sha: "latest-head" } },
         {
@@ -179,6 +191,7 @@ async function simulate({
           head: { sha: sharedHead ? "latest-head" : "second-head" },
         },
       ];
+      if (cohortChanged && cohortReads === 1) return [prs[0]];
       return reverse ? prs.reverse() : prs;
     }
     if (path.endsWith("/pulls/43")) {
@@ -194,6 +207,7 @@ async function simulate({
       if (lookupError) throw new Error("PR lookup unavailable");
       return {
         ...pullRequest,
+        state: cohortClosed ? "closed" : "open",
         head: { sha: headMoved ? "moved-head" : "latest-head" },
       };
     }
@@ -229,6 +243,22 @@ test("comment events publish a status on the current PR head", async () => {
     ["pending", "success"],
   );
   assert.ok(statuses.every((s) => s.path.endsWith("/statuses/latest-head")));
+});
+
+test("a new peer or an empty cohort cannot inherit an evaluated success", async () => {
+  for (const changes of [
+    { cohortChanged: true, sharedHead: true },
+    { cohortClosed: true },
+  ]) {
+    const result = await simulate({
+      ...changes,
+      check: checkHead,
+      comments: [signoff],
+      membership: async () => ({ state: "active" }),
+    });
+    assert.match(result.error.message, /Open PRs changed/);
+    assert.equal(result.statuses.at(-1).state, "failure");
+  }
 });
 
 test("deleted sign-off and inactive members fail", async () => {
@@ -475,9 +505,67 @@ test("a shared head fails if any open PR is ineligible, regardless of order", as
     assert.equal(result.error, undefined);
     assert.deepEqual(
       result.statuses.map((status) => status.state),
-      ["pending", "failure"],
+      ["failure"],
     );
   }
+});
+
+test("unchanged head decisions do not consume the status history", async () => {
+  const statuses = [];
+  const options = {
+    check: checkHead,
+    statuses,
+    comments: [signoff],
+    membership: async () => ({ state: "active" }),
+  };
+  for (let i = 0; i < 600; i++) {
+    const result = await simulate(options);
+    assert.equal(result.error, undefined);
+  }
+  assert.equal(statuses.length, 1);
+  assert.equal(statuses[0].state, "success");
+  const withdrawn = await simulate({ ...options, comments: [] });
+  assert.equal(withdrawn.error, undefined);
+  assert.equal(statuses.length, 2);
+  assert.equal(statuses.at(-1).state, "failure");
+});
+
+test("bulk plans dispatch all overflow heads without exceeding 256 matrix jobs", async () => {
+  const open = Array.from({ length: 260 }, (_, index) => ({
+    number: index + 1,
+    head: { sha: `head-${index + 1}` },
+  }));
+  const dispatched = [];
+  const api = async (path, options) => {
+    if (path.includes("/pulls?state=open&")) {
+      const page = Number(
+        new URL(`https://api.github.com${path}`).searchParams.get("page"),
+      );
+      return open.slice((page - 1) * 100, page * 100);
+    }
+    assert.equal(
+      path,
+      "/repos/NVIDIA/NeMo-Fabric/actions/workflows/dependency-approval.yml/dispatches",
+    );
+    assert.equal(options.method, "POST");
+    assert.equal(options.body.ref, "main");
+    dispatched.push(Number(options.body.inputs.pull_request_number));
+    return {};
+  };
+  const matrix = await plan(
+    { repository: { full_name: "NVIDIA/NeMo-Fabric", default_branch: "main" } },
+    api,
+    true,
+  );
+  assert.equal(matrix.include.length, 256);
+  assert.deepEqual(dispatched, [257, 258, 259, 260]);
+  assert.equal(
+    new Set([
+      ...matrix.include.map((entry) => entry.head),
+      ...dispatched.map((number) => `head-${number}`),
+    ]).size,
+    260,
+  );
 });
 
 test("a moved head is not published under the previous head's lock", async () => {

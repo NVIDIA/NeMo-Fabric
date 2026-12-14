@@ -64,6 +64,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      actions: write # Dispatch additional single-head runs beyond the matrix limit.
       contents: read
       pull-requests: read
     outputs:

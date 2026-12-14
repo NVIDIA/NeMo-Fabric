@@ -30,6 +30,9 @@ Every status writer holds the same concurrency lock for its commit from the
 approval reads through publication. Scheduled and individual rechecks use the
 same worker. When open PRs share a commit, every PR on that commit must qualify
 before its shared status can succeed.
+Unchanged final decisions do not append more commit statuses. Bulk planning
+keeps at most 256 heads in one matrix and dispatches additional single-head runs
+for the remainder; those workers use the same commit locks.
 
 The trusted workflow also rechecks all open PRs on a five-minute schedule and
 when the default-branch policy changes. This recovers missed notifications and
@@ -56,10 +59,22 @@ gh api "repos/NVIDIA/NeMo-Fabric/commits/$head_sha/status" \
 ## Rollback to Comment-Only Approval
 
 A code revert does not erase statuses previously granted by a review. Inventory
-the open PRs before rollback. Pause the Dependency Approval workflow and drain
+open PRs and closed, unmerged PR heads before rollback. Pause the Dependency Approval workflow and drain
 or cancel its in-flight runs before restoring comment-only evaluation, so a
 worker using the previous policy cannot publish after recovery. Re-enable the
 restored workflow, then recheck each current head using an event it supports.
+
+Reset the status on each closed, unmerged head so reopening cannot reuse an
+earlier review-only grant. Use an authorized administrator credential:
+
+```bash
+gh api --method POST repos/NVIDIA/NeMo-Fabric/statuses/CLOSED_HEAD_SHA \
+  -f state=failure -f context='Dependency approval' \
+  -f description='Dependency approval needs rechecking after policy rollback.'
+```
+
+After resetting closed heads, recheck every open head, including any that shared
+a commit with a closed PR. Reopened PRs trigger the restored evaluator normally.
 
 The original workflow handles `pull_request_target` and `issue_comment`. For
 each affected PR, rerun a **Check dependency approval** workflow run associated

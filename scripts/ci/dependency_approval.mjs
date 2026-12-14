@@ -208,29 +208,43 @@ export async function plan(event, api, all = false) {
     const pr = await api(`${root}/pulls/${pullRequestNumber(event)}`);
     targets = pr.state === "open" ? [pr] : [];
   }
-  return {
-    include: [...new Set(targets.map((pr) => pr.head.sha))].map((head) => ({
-      head,
-    })),
-  };
+  const heads = [...new Map(targets.map((pr) => [pr.head.sha, pr])).values()];
+  // Additional runs each plan one head, keeping every matrix within GitHub's limit.
+  for (const pr of heads.slice(256)) {
+    await api(`${root}/actions/workflows/dependency-approval.yml/dispatches`, {
+      method: "POST",
+      body: {
+        ref: event.repository.default_branch,
+        inputs: { pull_request_number: String(pr.number) },
+      },
+    });
+  }
+  return { include: heads.slice(0, 256).map((pr) => ({ head: pr.head.sha })) };
 }
 
 export async function checkHead(event, head, api, membershipApi) {
   const root = `/repos/${event.repository.full_name}`;
   const path = `${root}/statuses/${head}`;
-  const publish = (result) =>
-    api(path, {
+  const publish = async (result) => {
+    const current = await api(`${root}/commits/${head}/status?per_page=100`);
+    const previous = current.statuses.find(
+      (status) => status.context === statusContext,
+    );
+    if (
+      previous?.state === result.state &&
+      previous?.description === result.description
+    )
+      return;
+    await api(path, {
       method: "POST",
       body: { ...result, context: statusContext },
     });
-  await publish({
-    state: "pending",
-    description: "Checking dependency sign-off.",
-  });
+  };
   try {
     const prs = await pages(api, `${root}/pulls?state=open`);
     const errors = [];
     const decisions = [];
+    const evaluated = [];
     for (const pr of prs.filter((candidate) => candidate.head.sha === head)) {
       let decision;
       // Keep individual PR decisions local. Only the aggregate is published,
@@ -256,13 +270,26 @@ export async function checkHead(event, head, api, membershipApi) {
       } catch (error) {
         errors.push(error);
       }
-      if (decision) decisions.push(decision);
+      if (decision) {
+        decisions.push(decision);
+        evaluated.push(pr.number);
+      }
     }
     if (errors.length)
       throw new AggregateError(
         errors,
         "Some dependency approval checks could not be reconciled.",
       );
+    const current = await pages(api, `${root}/pulls?state=open`);
+    const peers = current
+      .filter((pr) => pr.head.sha === head)
+      .map((pr) => pr.number);
+    if (
+      !decisions.length ||
+      peers.sort((a, b) => a - b).join(",") !==
+        evaluated.sort((a, b) => a - b).join(",")
+    )
+      throw new Error("Open PRs changed during evaluation; recheck this head.");
     await publish(
       decisions.find((decision) => decision.state !== "success") ?? {
         state: "success",
