@@ -153,6 +153,9 @@ def channels_status_rpc():
     channel_status_calls += 1
     if log_path := os.environ.get("FAKE_OPENCLAW_CHANNEL_STATUS_CALLS"):
         Path(log_path).write_text(str(channel_status_calls), encoding="utf-8")
+    if os.environ.get("FAKE_OPENCLAW_CHANNEL_STATUS") == "unanswered":
+        # Hold the request open so the caller's deadline expires first.
+        time.sleep(60)
     if script := os.environ.get("FAKE_OPENCLAW_CHANNEL_STATUS"):
         snapshots = json.loads(script)
         return {
@@ -164,6 +167,13 @@ def channels_status_rpc():
         if name == "defaults":
             continue
         ids = list(channel.get("accounts", {})) or ["default"]
+        # Root credentials add an implicit default account beside named ones.
+        if (
+            name in {"telegram", "discord", "slack"}
+            and "default" not in ids
+            and {"botToken", "token", "userToken"} & set(channel)
+        ):
+            ids.append("default")
         accounts[name] = [
             {
                 "accountId": account,

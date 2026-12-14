@@ -268,7 +268,11 @@ CHANNEL_SECRET_FILE_FIELDS = frozenset({"clientSecret", "tokenFile"})
 CHANNEL_DEFAULT_ACCOUNT_ENV = {
     "telegram": {"botToken": "TELEGRAM_BOT_TOKEN"},
     "discord": {"token": "DISCORD_BOT_TOKEN"},
-    "slack": {"botToken": "SLACK_BOT_TOKEN", "appToken": "SLACK_APP_TOKEN"},
+    "slack": {
+        "botToken": "SLACK_BOT_TOKEN",
+        "appToken": "SLACK_APP_TOKEN",
+        "userToken": "SLACK_USER_TOKEN",
+    },
     "msteams": {
         "appId": "MSTEAMS_APP_ID",
         "appPassword": "MSTEAMS_APP_PASSWORD",
@@ -278,6 +282,8 @@ CHANNEL_DEFAULT_ACCOUNT_ENV = {
     "openclaw-weixin": {},
 }
 DEFAULT_CHANNEL_ACCOUNT = "default"
+# Channels whose root credentials add a default account beside named ones.
+IMPLICIT_DEFAULT_ACCOUNT_CHANNELS = frozenset({"telegram", "discord", "slack"})
 ENV_NAME_PATTERN = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
 
 
@@ -365,6 +371,11 @@ def _validate_channel_secrets(value: Any, *, field: str) -> None:
         return
     for name, child in value.items():
         child_field = f"{field}.{name}"
+        if name == "accounts" and isinstance(child, dict):
+            # Account ids are names, not credential fields.
+            for account_id, account in child.items():
+                _validate_channel_secrets(account, field=f"{child_field}.{account_id}")
+            continue
         if name in CHANNEL_SECRET_FILE_FIELDS:
             raise _channel_error(
                 "OpenClaw channel credential field cannot hold an environment reference",
@@ -451,12 +462,18 @@ def _required_credentials(
         return ("appId", "appPassword", "tenantId")
     if name == "openclaw-weixin":
         return ()
+    # A Slack account posts as the bot or, with postAs "user", as the user.
+    identity = (
+        "userToken"
+        if account.get("postAs", channel.get("postAs")) == "user"
+        else "botToken"
+    )
     mode = account.get("mode", channel.get("mode", "socket"))
     if mode == "http":
-        return ("botToken", "signingSecret")
+        return (identity, "signingSecret")
     if mode == "relay":
-        return ("botToken",)
-    return ("botToken", "appToken")
+        return (identity,)
+    return (identity, "appToken")
 
 
 def _account_key(account_id: Any) -> str:
@@ -465,16 +482,31 @@ def _account_key(account_id: Any) -> str:
 
 
 def _enabled_accounts(
-    channel: dict[str, Any], accounts: dict[str, Any]
+    name: str, channel: dict[str, Any], accounts: dict[str, Any]
 ) -> list[tuple[str, dict[str, Any]]]:
-    """Return the enabled accounts; without accounts, the root is ``default``."""
+    """Return the enabled accounts; without accounts, the root is ``default``.
+
+    Telegram, Discord, and Slack also run an implicit ``default`` account
+    beside named accounts when the channel root holds its credentials.
+    """
     if not accounts:
         return [(DEFAULT_CHANNEL_ACCOUNT, {})]
-    return [
+    enabled = [
         (account_id, account)
         for account_id, account in accounts.items()
         if isinstance(account, dict) and _channel_enabled(account)
     ]
+    if (
+        name in IMPLICIT_DEFAULT_ACCOUNT_CHANNELS
+        and DEFAULT_CHANNEL_ACCOUNT
+        not in {_account_key(account_id) for account_id in accounts}
+        and all(
+            credential in channel
+            for credential in _required_credentials(name, channel, {})
+        )
+    ):
+        enabled.append((DEFAULT_CHANNEL_ACCOUNT, {}))
+    return enabled
 
 
 def _validate_channel_accounts(
@@ -497,8 +529,10 @@ def _validate_channel_accounts(
             "OpenClaw channel defaultAccount must name a configured account",
             f"{field}.defaultAccount",
         )
-    enabled = _enabled_accounts(channel, accounts)
-    if _channel_enabled(channel) and not enabled:
+    if not _channel_enabled(channel):
+        return
+    enabled = _enabled_accounts(name, channel, accounts)
+    if not enabled:
         raise _channel_error(
             "OpenClaw channel has no enabled account; disable the channel instead",
             f"{field}.accounts",
@@ -638,7 +672,7 @@ def _channel_secret_env_names(channel_config: Any) -> set[str]:
         accounts = accounts if isinstance(accounts, dict) else {}
         root = {key: value for key, value in channel.items() if key != "accounts"}
         names.update(_secret_ref_env_names(root))
-        for account_id, account in _enabled_accounts(channel, accounts):
+        for account_id, account in _enabled_accounts(name, channel, accounts):
             names.update(_secret_ref_env_names(account))
             if _account_key(account_id) != DEFAULT_CHANNEL_ACCOUNT:
                 continue
@@ -657,13 +691,29 @@ CHANNEL_STATUS_INTERVAL_SECONDS = 0.5
 CHANNEL_ERROR_DETAIL_LIMIT = 500
 
 
-def _enabled_channels(channel_config: dict[str, Any] | None) -> list[str]:
+def _enabled_channels(
+    channel_config: dict[str, Any] | None,
+) -> dict[str, set[str]]:
+    """Map each enabled channel to the account ids startup must see connect.
+
+    WeChat account ids come from QR login state, not from the configuration,
+    so startup waits for the accounts its status reports.
+    """
     channels = (channel_config or {}).get("channels", {})
-    return [
-        name
-        for name, channel in channels.items()
-        if name in SUPPORTED_CHANNELS and _channel_enabled(channel)
-    ]
+    expected: dict[str, set[str]] = {}
+    for name, channel in channels.items():
+        if name not in SUPPORTED_CHANNELS or not _channel_enabled(channel):
+            continue
+        if name == "openclaw-weixin":
+            expected[name] = set()
+            continue
+        accounts = channel.get("accounts")
+        accounts = accounts if isinstance(accounts, dict) else {}
+        expected[name] = {
+            _account_key(account_id)
+            for account_id, _ in _enabled_accounts(name, channel, accounts)
+        }
+    return expected
 
 
 def _channel_account_state(snapshot: dict[str, Any]) -> str:
@@ -697,14 +747,18 @@ def _redact(text: str, secrets_: list[str]) -> str:
 
 
 def _channel_readiness(
-    status: dict[str, Any], channels: list[str], secrets_: list[str]
+    status: dict[str, Any], channels: dict[str, set[str]], secrets_: list[str]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Return the failed and the pending accounts of the selected channels."""
+    """Return the failed and the pending accounts of the selected channels.
+
+    An expected account that the status omits stays pending: the Gateway
+    leaves out an account whose status it could not read.
+    """
     snapshots = status.get("channelAccounts")
     snapshots = snapshots if isinstance(snapshots, dict) else {}
     failed: list[dict[str, Any]] = []
     pending: list[dict[str, Any]] = []
-    for channel in channels:
+    for channel, expected in channels.items():
         accounts = [
             account
             for account in snapshots.get(channel) or []
@@ -712,6 +766,12 @@ def _channel_readiness(
         ]
         if not accounts:
             pending.append({"channel": channel, "account_id": None})
+            continue
+        reported = {_account_key(account.get("accountId")) for account in accounts}
+        pending.extend(
+            {"channel": channel, "account_id": account_id}
+            for account_id in sorted(expected - reported)
+        )
         for account in accounts:
             entry = {"channel": channel, "account_id": account.get("accountId")}
             state = _channel_account_state(account)
@@ -1458,7 +1518,7 @@ def _openclaw_config(
 async def _wait_for_channels(
     port: int,
     token: str,
-    channels: list[str],
+    channels: dict[str, set[str]],
     *,
     secrets_: list[str],
     timeout: float,
@@ -1476,18 +1536,22 @@ async def _wait_for_channels(
     pending: list[dict[str, Any]] = [
         {"channel": channel, "account_id": None} for channel in channels
     ]
+    answered = False
     try:
         while (remaining := deadline - loop.time()) > 0:
             try:
                 status = await client.call("channels.status", {}, timeout=remaining)
             except lifecycle.LifecycleError as error:
-                if loop.time() >= deadline:
+                # Past a reply showing accounts pending, the deadline is the
+                # cause; without any reply, the status itself is missing.
+                if answered and loop.time() >= deadline:
                     break
                 raise lifecycle.LifecycleError(
                     "openclaw_channel_status_unavailable",
                     "OpenClaw channel status could not be read",
                     retryable=True,
                 ) from error
+            answered = True
             failed, pending = _channel_readiness(status, channels, secrets_)
             if failed:
                 raise lifecycle.LifecycleError(
@@ -2254,9 +2318,19 @@ class OpenClawRuntime:
             for name in _channel_secret_env_names(channel_config)
             if not child_env.get(name)
         )
-        for name in _unused_channel_fallbacks(
+        unused_fallbacks = _unused_channel_fallbacks(
             channel_config, _channel_secret_env_names(channel_config)
-        ):
+        )
+        if model.api_key_env in unused_fallbacks:
+            # OpenClaw would read the model key as a channel credential and
+            # start a default account the configuration never selected.
+            raise lifecycle.LifecycleError(
+                "openclaw_invalid_configuration",
+                "The model API key variable is also an OpenClaw channel "
+                "credential variable; use another variable name",
+                metadata={"field": "models.api_key_env", "env": model.api_key_env},
+            )
+        for name in unused_fallbacks:
             child_env.pop(name, None)
         if missing_channel_secrets:
             raise lifecycle.LifecycleError(

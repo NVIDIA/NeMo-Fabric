@@ -508,10 +508,14 @@ Before start, NeMo Fabric checks the following:
 - Every enabled account has a credential source. An account reads each
   credential from its own settings, then from the channel root. OpenClaw's
   environment fallback (`TELEGRAM_BOT_TOKEN`, `DISCORD_BOT_TOKEN`,
-  `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, and the `MSTEAMS_APP_ID`,
-  `MSTEAMS_APP_PASSWORD`, and `MSTEAMS_TENANT_ID` variables) serves only the
-  account whose id is `default`, even when `defaultAccount` names another
-  account. An enabled channel needs at least one enabled account.
+  `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_USER_TOKEN`, and the
+  `MSTEAMS_APP_ID`, `MSTEAMS_APP_PASSWORD`, and `MSTEAMS_TENANT_ID` variables)
+  serves only the account whose id is `default`, even when `defaultAccount`
+  names another account. A Slack account with `"postAs": "user"` needs
+  `userToken` in place of `botToken`. An enabled channel needs at least one
+  enabled account. For Telegram, Discord, and Slack, credentials on the channel
+  root also start an implicit `default` account beside the named accounts,
+  as OpenClaw does.
 - Every binding, and every native `agentId` inside `channels` such as a
   Telegram topic route, targets `agent_id`. Each binding matches a configured
   channel and, when it names one, a configured account or the default account.
@@ -520,7 +524,9 @@ Before start, NeMo Fabric checks the following:
   `default` account without a reference. Disabled channels and accounts
   (`"enabled": false`) need no variables. A fallback variable that the
   configuration does not use is removed from the Gateway's environment, so an
-  inherited `TELEGRAM_BOT_TOKEN` cannot start an extra bot account.
+  inherited `TELEGRAM_BOT_TOKEN` cannot start an extra bot account. For the
+  same reason, the model's `api_key_env` cannot name such an unused fallback
+  variable; start fails with `openclaw_invalid_configuration`.
 
 NeMo Fabric passes variable values to the Gateway unchanged. A placeholder
 that a sandbox resolves at its network boundary, such as an OpenShell
@@ -534,8 +540,8 @@ Gateway's HTTP API, and it shares the `startup_timeout_seconds` deadline.
 | Code | Cause |
 | --- | --- |
 | `openclaw_channel_unavailable` | An account is blocked, unconfigured, not logged in, or cannot receive messages, such as after a rejected token. `metadata.accounts` lists each account with its native state and error, with supplied credential values redacted. |
-| `openclaw_channel_start_timeout` | An account was still starting or disconnected at the deadline, or a channel reported no accounts. Retryable. |
-| `openclaw_channel_status_unavailable` | The Gateway did not answer the status request. Retryable. |
+| `openclaw_channel_start_timeout` | An account was still starting or disconnected at the deadline, or the Gateway didn't report a configured account or any account of a channel. Retryable. |
+| `openclaw_channel_status_unavailable` | The Gateway rejected the status request or never answered it. Retryable. |
 
 Telegram ships with OpenClaw. Discord, Slack, Teams, and WeChat use OpenClaw
 plugin packages (`@openclaw/discord`, `@openclaw/slack`, `@openclaw/msteams`,
@@ -580,7 +586,8 @@ example also needs Tencent's plugin loaded:
 | WeChat | [`examples/channels/wechat.json`](examples/channels/wechat.json) | None; uses retained QR login state |
 
 To use an example, export its variables in the environment that starts NeMo
-Fabric, then load the example into the harness settings:
+Fabric, then load the example into the harness settings. The path below is
+relative to the repository root:
 
 ```bash
 export TELEGRAM_BOT_TOKEN="<default-bot-token>"
@@ -591,7 +598,7 @@ export TELEGRAM_ALERTS_BOT_TOKEN="<alerts-bot-token>"
 import json
 from pathlib import Path
 
-settings = json.loads(Path("examples/channels/telegram.json").read_text())
+settings = json.loads(Path("adapters/python/openclaw/examples/channels/telegram.json").read_text())
 config.harness.settings.update(settings)
 ```
 

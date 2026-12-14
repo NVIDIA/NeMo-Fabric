@@ -1109,6 +1109,84 @@ async def test_openclaw_start_times_out_when_a_channel_never_connects(
     }
 
 
+async def test_openclaw_start_waits_for_accounts_missing_from_status(
+    mock_openclaw: Path, tmp_path: Path, channel_config: dict[str, object]
+):
+    # The Gateway leaves out an account whose status it could not read.
+    os.environ["FAKE_OPENCLAW_CHANNEL_STATUS"] = json.dumps(
+        [{"telegram": [_account("ready")]}]
+    )
+    os.environ["FAKE_OPENCLAW_CAPTURE"] = str(tmp_path / "config.json")
+    os.environ["TELEGRAM_FABRIC_BOT_TOKEN"] = "root-token"
+    os.environ["TELEGRAM_ALERTS_BOT_TOKEN"] = "alerts-token"
+    config = _config(mock_openclaw)
+    assert config.harness is not None
+    config.harness.settings["startup_timeout_seconds"] = 5
+    config.harness.settings["channel_config"] = channel_config
+    runtime = adapter.OpenClawRuntime()
+
+    with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+        await _start(runtime, tmp_path, config)
+
+    assert caught.value.code == "openclaw_channel_start_timeout"
+    assert caught.value.metadata == {
+        "accounts": [{"channel": "telegram", "account_id": "alerts"}]
+    }
+    assert runtime._process is None
+
+
+async def test_openclaw_start_reports_unanswered_channel_status(
+    mock_openclaw: Path, tmp_path: Path
+):
+    os.environ["FAKE_OPENCLAW_CHANNEL_STATUS"] = "unanswered"
+    os.environ["FAKE_OPENCLAW_CAPTURE"] = str(tmp_path / "config.json")
+    os.environ["TELEGRAM_BOT_TOKEN"] = "telegram-token"
+    config = _config(mock_openclaw)
+    assert config.harness is not None
+    config.harness.settings["startup_timeout_seconds"] = 5
+    config.harness.settings["channel_config"] = {
+        "channels": {"telegram": {}},
+        "bindings": [{"agentId": "default", "match": {"channel": "telegram"}}],
+    }
+    runtime = adapter.OpenClawRuntime()
+
+    with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+        await _start(runtime, tmp_path, config)
+
+    assert caught.value.code == "openclaw_channel_status_unavailable"
+    assert caught.value.retryable is True
+    assert runtime._process is None
+
+
+def test_openclaw_expects_implicit_default_channel_account(
+    channel_config: dict[str, object],
+):
+    assert adapter._enabled_channels(channel_config) == {
+        "telegram": {"alerts", "default"}
+    }
+    del channel_config["channels"]["telegram"]["botToken"]
+    assert adapter._enabled_channels(channel_config) == {"telegram": {"alerts"}}
+
+
+async def test_openclaw_model_key_cannot_use_unused_channel_fallback(
+    mock_openclaw: Path, tmp_path: Path, channel_config: dict[str, object]
+):
+    os.environ["FAKE_OPENCLAW_CAPTURE"] = str(tmp_path / "config.json")
+    os.environ["TELEGRAM_FABRIC_BOT_TOKEN"] = "root-token"
+    os.environ["TELEGRAM_ALERTS_BOT_TOKEN"] = "alerts-token"
+    os.environ["TELEGRAM_BOT_TOKEN"] = "model-key"
+    config = _config(mock_openclaw)
+    assert config.harness is not None
+    config.models["default"].api_key_env = "TELEGRAM_BOT_TOKEN"
+    config.harness.settings["channel_config"] = channel_config
+
+    with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+        await _start(adapter.OpenClawRuntime(), tmp_path, config)
+
+    assert caught.value.code == "openclaw_invalid_configuration"
+    assert caught.value.metadata["env"] == "TELEGRAM_BOT_TOKEN"
+
+
 @pytest.mark.parametrize(
     ("snapshot", "state"),
     [
@@ -1281,8 +1359,15 @@ _DELETE = object()
             id="named-default-account-without-credential",
         ),
         pytest.param(
-            "channels.telegram.accounts.alerts.enabled",
-            False,
+            "channels.telegram",
+            {
+                "accounts": {
+                    "alerts": {
+                        "enabled": False,
+                        "botToken": _env_ref("TELEGRAM_ALERTS_BOT_TOKEN"),
+                    }
+                }
+            },
             "channels.telegram.accounts",
             id="every-account-disabled",
         ),
@@ -1368,6 +1453,20 @@ _DELETE = object()
             "channels",
             id="defaults-only",
         ),
+        pytest.param(
+            "channels.slack",
+            {
+                "accounts": {
+                    "ops": {
+                        "postAs": "user",
+                        "botToken": _env_ref("SLACK_OPS_BOT_TOKEN"),
+                        "appToken": _env_ref("SLACK_OPS_APP_TOKEN"),
+                    }
+                }
+            },
+            "channels.slack.accounts.ops.userToken",
+            id="slack-user-identity-without-user-token",
+        ),
     ],
 )
 def test_openclaw_rejects_unsupported_channel_config(
@@ -1409,6 +1508,34 @@ def test_openclaw_rejects_unsupported_channel_config(
                 }
             ],
             id="binding-account-case",
+        ),
+        pytest.param(
+            "channels.telegram.accounts.token",
+            {"botToken": _env_ref("TELEGRAM_TOKEN_BOT_TOKEN")},
+            id="account-named-like-credential",
+        ),
+        pytest.param(
+            "channels.telegram.accounts.alerts.enabled",
+            False,
+            id="root-credential-with-disabled-named-account",
+        ),
+        pytest.param(
+            "channels.slack",
+            {
+                "accounts": {
+                    "ops": {
+                        "postAs": "user",
+                        "userToken": _env_ref("SLACK_OPS_USER_TOKEN"),
+                        "appToken": _env_ref("SLACK_OPS_APP_TOKEN"),
+                    }
+                }
+            },
+            id="slack-user-identity",
+        ),
+        pytest.param(
+            "channels.discord",
+            {"enabled": False, "accounts": {"support": {}}},
+            id="disabled-channel-without-credentials",
         ),
     ],
 )
