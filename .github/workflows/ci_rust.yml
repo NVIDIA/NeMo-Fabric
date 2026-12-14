@@ -4,8 +4,8 @@
 name: Rust
 
 # These checks need no secrets, so a plain pull_request trigger shows the result
-# directly on the PR (the docs workflow uses copy-pr-bot mirror branches only
-# because it needs FERN_TOKEN).
+# directly on the PR. Fork docs previews use vetted copy-pr-bot mirror branches
+# because they need FERN_TOKEN; same-repository docs previews run on PR events.
 on:
   pull_request:
   push:

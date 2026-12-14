@@ -13,6 +13,10 @@ on:
       - '!*-alpha*'
   pull_request:
     types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
       - closed
   workflow_dispatch:
     inputs:
@@ -28,11 +32,23 @@ concurrency:
 jobs:
   changed-files:
     name: Detect docs changes
-    if: ${{ github.ref_type != 'tag' && github.event_name != 'pull_request' }}
+    # Forks use vetted copy-pr-bot mirror branches for access to FERN_TOKEN.
+    if: >-
+      ${{
+        github.ref_type != 'tag'
+        && (
+          github.event_name != 'pull_request'
+          || (
+            github.event.action != 'closed'
+            && github.event.pull_request.head.repo.full_name == github.repository
+          )
+        )
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       docs: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.docs == 'true' }}
     steps:
@@ -55,7 +71,14 @@ jobs:
     if: >-
       ${{
         needs.changed-files.outputs.docs == 'true'
-        && startsWith(github.ref_name, 'pull-request/')
+        && (
+          (github.event_name == 'push' && startsWith(github.ref_name, 'pull-request/'))
+          || (
+            github.event_name == 'pull_request'
+            && github.event.action != 'closed'
+            && github.event.pull_request.head.repo.full_name == github.repository
+          )
+        )
       }}
     runs-on: ubuntu-latest
     environment: fern
@@ -68,6 +91,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           path: source-checkout
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -127,11 +151,14 @@ jobs:
         working-directory: docs-checkout/fern
         env:
           FERN_TOKEN: ${{ secrets.FERN_TOKEN }}
+          # Use the registration path supported by the hosted preview renderer.
+          FERN_DOCS_DEPLOY_MODE: legacy
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          pr_number="${GITHUB_REF_NAME#pull-request/}"
+          pr_number="${PR_NUMBER:-${GITHUB_REF_NAME#pull-request/}}"
           printf 'pr_number=%s\n' "$pr_number" >> "$GITHUB_OUTPUT"
-          preview_id="pull-request-${pr_number}"
+          preview_id="nemo-fabric-pull-request-${pr_number}"
           if output="$("$GITHUB_WORKSPACE/source-checkout/docs/node_modules/.bin/fern" generate --docs --preview --id "$preview_id" 2>&1)"; then
             fern_exit=0
           else
@@ -147,6 +174,16 @@ jobs:
           if [ -n "$url" ]; then
             printf 'url=%s\n' "$url" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Verify docs preview
+        env:
+          PREVIEW_URL: ${{ steps.preview.outputs.url }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location \
+            --retry 10 --retry-all-errors --retry-delay 6 --retry-max-time 180 \
+            --connect-timeout 10 --max-time 20 \
+            "${PREVIEW_URL%/}/dev/about-nemo-fabric/overview" > /dev/null
 
       - name: Comment preview URL on PR
         if: ${{ steps.preview.outputs.url != '' }}
@@ -196,7 +233,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          preview_id="pull-request-${PR_NUMBER}"
+          preview_id="nemo-fabric-pull-request-${PR_NUMBER}"
           echo "Deleting Fern docs preview: ${preview_id}"
           "$GITHUB_WORKSPACE/source-checkout/docs/node_modules/.bin/fern" docs preview delete --id "$preview_id" \
             || echo "Fern preview deletion returned non-zero; it may already be deleted."
@@ -207,10 +244,8 @@ jobs:
     if: >-
       ${{
         needs.changed-files.outputs.docs == 'true'
-        && (
-          github.ref_name == 'main'
-          || (github.event_name == 'workflow_dispatch' && (inputs.tag == '' || inputs.tag == null))
-        )
+        && github.ref_name == 'main'
+        && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.tag == ''))
       }}
     runs-on: ubuntu-latest
     environment: fern
