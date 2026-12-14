@@ -500,7 +500,11 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
                 "task command diagnostic was invalid; effects are unknown",
             ));
         }
-        let details = if error.code == "timeout" && error.stage == "invoke" {
+        let details = if matches!(
+            error.code.as_str(),
+            "timeout" | "invocation_deadline_elapsed"
+        ) && error.stage == "invoke"
+        {
             bounded_timeout_details(error.details)
         } else {
             Map::new()
@@ -705,7 +709,7 @@ fn decode_sdk_command_response(
         "status": "rejected",
         "error": {"code": code, "stage": stage, "effects": effects}
     });
-    if code == "timeout" && stage == "invoke" {
+    if matches!(code, "timeout" | "invocation_deadline_elapsed") && stage == "invoke" {
         let details = bounded_timeout_details(
             error
                 .get("details")
@@ -745,6 +749,7 @@ fn valid_diagnostic_code(code: &str) -> bool {
             | "status_failed"
             | "result_failed"
             | "invocation_timeout"
+            | "invocation_deadline_elapsed"
             | "stop_failed"
             | "invoke_failed"
             | "steer_failed"
@@ -1722,6 +1727,8 @@ enum TaskCommand {
         agent: String,
         runtime_id: String,
         request: Value,
+        #[serde(default)]
+        deadline_millis: Option<u64>,
     },
     Cancel {
         agent: String,
@@ -1769,6 +1776,7 @@ impl TaskCommand {
     fn arguments(self) -> Result<(&'static str, Vec<String>, Option<Value>), ProviderError> {
         let mut arguments = vec!["fabric-agent-ctl".to_string()];
         let mut bundled_start = false;
+        let mut invoke_deadline = None;
         let (operation, agent, runtime_id, payload) = match self {
             Self::Cancel {
                 agent,
@@ -1904,7 +1912,11 @@ impl TaskCommand {
                 agent,
                 runtime_id,
                 request,
-            } => ("invoke", agent, Some(runtime_id), Some(request)),
+                deadline_millis,
+            } => {
+                invoke_deadline = deadline_millis;
+                ("invoke", agent, Some(runtime_id), Some(request))
+            }
             Self::Result {
                 agent,
                 runtime_id,
@@ -1959,6 +1971,9 @@ impl TaskCommand {
                 .to_string(),
                 "-".to_string(),
             ]);
+        }
+        if let Some(deadline) = invoke_deadline {
+            arguments.extend(["--deadline-millis".into(), deadline.to_string()]);
         }
         Ok((operation, arguments, payload))
     }
@@ -3291,6 +3306,37 @@ mod tests {
     }
 
     #[test]
+    fn expired_invocation_rejection_preserves_no_effects() {
+        let rejected = json!({
+            "operation": "invoke",
+            "status": "failed",
+            "changed": false,
+            "result": null,
+            "error": {
+                "code": "invocation_deadline_elapsed",
+                "stage": "invoke",
+                "message": "invocation deadline elapsed",
+                "effects": "none",
+                "details": {"owner": "fabric_runtime", "deadline_millis": 125, "raw": "unsafe"}
+            }
+        });
+        let result = decode_sdk_command_response("invoke", 1, rejected.to_string().as_bytes())
+            .expect("known rejection");
+        assert_eq!(
+            result,
+            json!({
+                "status": "rejected",
+                "error": {
+                    "code": "invocation_deadline_elapsed",
+                    "stage": "invoke",
+                    "effects": "none",
+                    "details": {"owner": "fabric_runtime", "deadline_millis": 125}
+                }
+            })
+        );
+    }
+
+    #[test]
     fn runtime_command_preserves_known_sdk_rejections() {
         let rejected = json!({
             "operation": "start",
@@ -4034,6 +4080,7 @@ mod tests {
             agent: "echo".to_string(),
             runtime_id: "runtime-task".to_string(),
             request: json!({"request_id": "request-host", "input": [true, null], "context": {"turn": 2}}),
+            deadline_millis: None,
         };
         let output = runtime_command(environment_handle_fixture(), command, 30, &factory)
             .await
@@ -4242,6 +4289,7 @@ mod tests {
                     agent: "echo".into(),
                     runtime_id: "runtime-task".into(),
                     request: json!({}),
+                    deadline_millis: None,
                 },
                 timeout,
                 &factory,
@@ -4301,6 +4349,7 @@ mod tests {
                     agent: "echo".into(),
                     runtime_id: "runtime-task".into(),
                     request: json!({}),
+                    deadline_millis: None,
                 },
                 Some(30),
                 &factory,
@@ -4387,6 +4436,7 @@ mod tests {
             agent: "echo".to_string(),
             runtime_id: "runtime-task".to_string(),
             request: request.clone(),
+            deadline_millis: Some(45_600),
         }
         .arguments()
         .expect("SDK invocation");
@@ -4401,7 +4451,9 @@ mod tests {
                 "--runtime-id",
                 "runtime-task",
                 "--request",
-                "-"
+                "-",
+                "--deadline-millis",
+                "45600"
             ]
         );
     }

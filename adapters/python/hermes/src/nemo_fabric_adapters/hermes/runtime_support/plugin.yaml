@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+name: fabric-runtime-support
+version: "1"
+description: Keep the Fabric Hermes adapter available in the plugin environment.
+python_dependencies:
+  - ADAPTER_REQUIREMENT

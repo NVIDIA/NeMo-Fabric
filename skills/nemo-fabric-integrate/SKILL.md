@@ -185,6 +185,10 @@ construction.
 
 For Hermes, embedded SDK execution is enabled and eager by default. Set `harness.settings.sdk.enabled=False` only for native-only runtimes with an enabled API, dashboard, or terminal interface; management through the SDK remains available, but invocation fails explicitly. Browser and terminal clients share one managed TUI backend. Native responses remain native even when Relay emits standard ATOF/ATIF; do not treat them as SDK `RunResult` objects. Follow the [Hermes invocation guides](https://github.com/NVIDIA/NeMo-Fabric/blob/main/docs/integrations/harness/hermes/hermes.mdx) for interface-specific installation and attachment.
 
+For Pi, the embedded SDK session is enabled by default. A runtime runs either that session or Pi's terminal UI; enabling both fails with `pi_execution_path_conflict`. For terminal execution, set `harness.settings["sdk"] = {"enabled": False}` and `harness.settings["interfaces"] = {"terminal": {}}`. The runtime writes a launcher that fetches its environment and model key when run; the launcher stores no secrets. SDK management remains available, but invocation fails with `pi_sdk_disabled`. Use a separate runtime for SDK invocations.
+
+Pi terminal conversations are saved in the runtime's session directory. With `runtime.keep_state`, later runtimes of the agent share that directory, so users can reopen conversations with `--resume` or `/resume`, or explicitly select the latest with `--continue`. SDK conversations use the `SessionRef` resume contract below. Follow the [Pi guides](https://github.com/NVIDIA/NeMo-Fabric/blob/main/docs/integrations/harness/pi/pi.mdx) for installation, Relay capture, and the terminal TUI.
+
 For Deep Agents, mini-SWE-agent, and the LangGraph custom-agent example, pass the same UUID string through `RunRequest.relay_session_root` on each conversation turn to group Relay trajectories under one session. Core forwards the typed field as `AgentRunRequest.relay_session_root`; context keys do not control Relay propagation. An unusable UUID preserves per-request behavior. The remaining adapters do not consume this field.
 
 For Hermes, OpenClaw, and Pi cold resume, configure `runtime.keep_state` and retain the complete
@@ -209,7 +213,7 @@ that runs the terminal interface (`harness.settings.sdk.enabled: false`) rejects
 `session_ref` with `session_resume_unsupported`. See the
 [Pi adapter README](https://github.com/NVIDIA/NeMo-Fabric/blob/main/adapters/typescript/pi/README.md#cold-resume).
 
-Hermes `SessionRef` resume requires the SDK backend to be enabled. Native-only Hermes runtimes can retain state and report `RunPlan.capabilities.session_resume: false`. Explicit SDK session selection then fails with `session_resume_unsupported` before native startup.
+Hermes `SessionRef` resume requires the SDK backend to be enabled. Native-only Hermes runtimes can retain state, but explicit SDK session selection fails with `session_resume_unsupported` before native startup. `RunPlan.capabilities.session_resume` reports the adapter's declared capability; it does not establish that the selected execution path supports resume.
 
 Pick the smallest lifecycle the consumer needs:
 

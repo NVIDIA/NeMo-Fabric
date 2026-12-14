@@ -127,7 +127,8 @@ Set
 directory; relative paths resolve from `environment.workspace`. Relay-enabled
 Pi configurations must also set `runtime.artifacts` so NeMo Fabric can provide
 the adapter-owned Relay configuration. Refer to the
-[Pi adapter guide](../integrations/harness/pi.mdx) for the complete
-configuration and the embedded collector streaming workflow. Do not set
+[Pi adapter guide](../integrations/harness/pi/pi.mdx#nemo-relay) for the complete
+configuration and the [Pi SDK guide](../integrations/harness/pi/pi-sdk.mdx#stream-relay-records)
+for the embedded collector streaming workflow. Do not set
 `launch_collector=False` for Pi streaming because the Pi extension does not
 attach the NeMo Fabric request IDs required by an externally managed collector.
