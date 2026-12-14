@@ -1871,14 +1871,14 @@
             "messagingIds": {
               "anyOf": [
                 {
-                  "minLength": 1,
+                  "pattern": "[^\\s,]",
                   "type": "string"
                 },
                 {
                   "items": {
                     "anyOf": [
                       {
-                        "minLength": 1,
+                        "pattern": "[^\\s,]",
                         "type": "string"
                       },
                       {
@@ -2896,7 +2896,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "ab5af290abeae896a506bba741a964e538d7a159e62d56789c028c613f4da7d6",
+      "sha256": "f650621b28ba130ce2e094d7221fa4a7c94061e05f339dd151f1985ef80c0f59",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {

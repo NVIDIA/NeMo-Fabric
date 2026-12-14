@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 from urllib.parse import urlsplit
 from collections.abc import Collection
 from pathlib import Path
@@ -44,6 +45,8 @@ MESSAGING_IDENTIFIERS = {
 }
 
 
+MESSAGING_IDENTIFIER_REF = re.compile(r"\${\s*(?:env:\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*}")
+
 MESSAGING_ENV_PREFIXES = (
     "API_SERVER_",
     "GATEWAY_",
@@ -52,14 +55,23 @@ MESSAGING_ENV_PREFIXES = (
 
 
 def messaging_child_environment(
-    environment: dict[str, str], platforms: tuple[str, ...], hermes_home: Path
+    environment: dict[str, str],
+    platforms: tuple[str, ...],
+    hermes_home: Path,
+    settings: dict[str, Any],
+    agent_config: AgentConfig | None = None,
 ) -> dict[str, str]:
     """Give the gateway selected credentials and let native config supply channel policy."""
     bindings = set()
+    configured_identifiers: list[tuple[str, str, str, str]] = []
     for platform in platforms:
         bindings.update(MESSAGING_CREDENTIALS[platform])
-        bindings.update(MESSAGING_IDENTIFIERS.get(platform, {}).values())
-    return {
+        extra = settings["platforms"][platform].get("extra", {})
+        for key, name in MESSAGING_IDENTIFIERS.get(platform, {}).items():
+            bindings.add(name)
+            if value := extra.get(key, "").strip():
+                configured_identifiers.append((platform, key, name, value))
+    child_environment = {
         **{
             key: value
             for key, value in environment.items()
@@ -69,6 +81,71 @@ def messaging_child_environment(
         "HERMES_HOME": str(hermes_home),
         "HERMES_CONFIG_BACKEND": "file",
     }
+    if agent_config is not None and agent_config.mcp is not None:
+        validate_messaging_mcp_environment(agent_config, child_environment)
+    resolved_identifiers = {}
+    for platform, key, name, value in configured_identifiers:
+        # Hermes can require the identifier and token together in the
+        # launch environment before it loads either credential.
+        resolved = MESSAGING_IDENTIFIER_REF.sub(
+            lambda reference: child_environment.get(reference[1], reference[0]),
+            value,
+        )
+        if "${" in resolved or not resolved.strip():
+            raise lifecycle.LifecycleError(
+                "hermes_missing_messaging_credentials",
+                "A Hermes channel identifier references an unavailable environment value",
+                metadata={"platform": platform, "identifier": key},
+            )
+        resolved_identifiers[name] = resolved
+    return child_environment | resolved_identifiers
+
+
+def validate_messaging_mcp_environment(
+    agent_config: AgentConfig, child_environment: dict[str, str]
+) -> None:
+    """Reject MCP references that gateway startup would remove or overwrite."""
+    assert agent_config.mcp is not None
+    reserved = {MESSAGING_MODEL_KEY_ENV}
+    if agent_config.models:
+        model = _selected_model(agent_config)
+        provider_key = PROVIDER_DEFAULT_API_KEY_ENV.get(str(model.provider or "").lower())
+        if provider_key and provider_key != _api_key_env(model):
+            reserved.add(provider_key)
+    reference = re.compile(
+        r"\$\{\s*(?:env:\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\}|\$([A-Za-z_][A-Za-z0-9_]*)"
+    )
+    for server_name, server in agent_config.mcp.servers.items():
+        values = (
+            server.url,
+            *server.args,
+            *server.env.values(),
+            *server.custom_headers.values(),
+        )
+        authentication = server.authentication
+        names = set()
+        if isinstance(authentication, McpOAuth2Config):
+            values += (
+                authentication.client_id or "",
+                authentication.scope or "",
+                authentication.redirect_uri or "",
+            )
+            if secret_env := authentication.client_secret_env:
+                names.add(secret_env)
+        names.update(
+            braced or bare
+            for value in values
+            for braced, bare in reference.findall(value)
+        )
+        for name in sorted(names):
+            if name in reserved or (
+                name.startswith(MESSAGING_ENV_PREFIXES) and name not in child_environment
+            ):
+                raise lifecycle.LifecycleError(
+                    "hermes_messaging_mcp_credential_conflict",
+                    "Use an MCP environment variable that Hermes messaging does not reserve",
+                    metadata={"server": server_name, "env": name},
+                )
 
 
 def messaging_platforms(settings: dict[str, Any]) -> tuple[str, ...]:
@@ -92,7 +169,7 @@ def validate_messaging(
         missing.extend(
             name
             for key, name in MESSAGING_IDENTIFIERS.get(platform, {}).items()
-            if not extra.get(key) and not environment.get(name, "").strip()
+            if not extra.get(key, "").strip() and not environment.get(name, "").strip()
         )
         if missing:
             raise lifecycle.LifecycleError(
@@ -108,6 +185,7 @@ def validate_messaging(
                 valid = (
                     "$" not in extra[key]
                     and bool(endpoint.hostname)
+                    and endpoint.port != 0
                     and endpoint.username is None
                     and endpoint.password is None
                     and not endpoint.query
@@ -145,8 +223,21 @@ def gateway_configuration(
         if name != "api_server" or not api_enabled
     }
     for name in MESSAGING_CREDENTIALS:
-        if name in settings.get("platforms", {}):
-            platforms[name] = settings["platforms"][name]
+        if name not in settings.get("platforms", {}):
+            continue
+        platform_config = settings["platforms"][name]
+        identifier_fields = MESSAGING_IDENTIFIERS.get(name, {})
+        if identifier_fields and platform_config.get("enabled") is True:
+            # The child resolves these once from the launch environment.
+            platform_config = {
+                **platform_config,
+                "extra": {
+                    key: value
+                    for key, value in platform_config.get("extra", {}).items()
+                    if key not in identifier_fields
+                },
+            }
+        platforms[name] = platform_config
     return {
         "platforms": platforms,
         "gateway": {"multiplex_profiles": False},
@@ -226,10 +317,19 @@ def _api_key_env(model_config: AgentModelConfig) -> str:
     return default
 
 
+MESSAGING_MODEL_KEY_ENV = "FABRIC_HERMES_MESSAGING_MODEL_KEY"
+MESSAGING_PROVIDER_DEFAULT_URLS = {
+    "anthropic": "https://api.anthropic.com",
+    "nvidia": "https://integrate.api.nvidia.com/v1",
+    "openai": "https://api.openai.com/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+}
+
+
 def native_model_key_env(model: AgentModelConfig, *, messaging_enabled: bool) -> str:
     """Keep an explicit model credential name separate from gateway settings."""
     if messaging_enabled:
-        return "FABRIC_HERMES_MESSAGING_MODEL_KEY"
+        return MESSAGING_MODEL_KEY_ENV
     return _api_key_env(model)
 
 
@@ -251,11 +351,17 @@ def _interface_model(model_config: AgentModelConfig, key_env: str) -> dict[str, 
     """
 
     provider = str(model_config.provider or "").lower()
-    if model_config.base_url and provider in {"openai", "custom", "anthropic"}:
+    messaging_default_url = (
+        MESSAGING_PROVIDER_DEFAULT_URLS.get(provider)
+        if key_env == MESSAGING_MODEL_KEY_ENV
+        else None
+    )
+    base_url = model_config.base_url or messaging_default_url
+    if base_url and (messaging_default_url or provider in {"openai", "custom", "anthropic"}):
         model = {
             "provider": "custom",
             "default": model_config.model,
-            "base_url": model_config.base_url,
+            "base_url": base_url,
             "api_key": f"${{{key_env}}}",
         }
         if provider == "anthropic":
@@ -266,6 +372,7 @@ def _interface_model(model_config: AgentModelConfig, key_env: str) -> dict[str, 
             "provider": model_config.provider,
             "default": model_config.model,
             "base_url": model_config.base_url,
+            "key_env": key_env if key_env == MESSAGING_MODEL_KEY_ENV else None,
         }
     )
 
@@ -338,12 +445,14 @@ def build_hermes_config(
             model_config, messaging_enabled=bool(messaging_platforms(settings))
         )
         config["model"] = _interface_model(model_config, key_env)
-        if model_config.base_url and config["model"].get("provider") == "custom":
+        if config["model"].get("provider") == "custom" and (
+            base_url := config["model"].get("base_url")
+        ):
             # Hermes ignores model.api_key for openrouter.ai and reads
             # OPENROUTER_API_KEY instead. Bind this route's declared key first.
             config["providers"] = {
                 "custom": {
-                    "base_url": model_config.base_url,
+                    "base_url": base_url,
                     "key_env": key_env,
                 }
             }

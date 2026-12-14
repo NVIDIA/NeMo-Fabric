@@ -115,7 +115,7 @@ class _Child:
             if len(contents) > GATEWAY_STATUS_MAX_BYTES:
                 return empty
             status = json.loads(contents)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return empty
         if not isinstance(status, dict) or status.get("pid") != self.process.pid:
             return empty
@@ -147,6 +147,13 @@ class _Child:
             return True
         if await _http_status(self.port, HEALTH_PATHS[self.name]) != 200:
             return False
+        if self.platforms:
+            gateway_state, states = self.channel_status()
+            return (
+                self.process.returncode is None
+                and gateway_state == "running"
+                and all(state == "connected" for state in states)
+            )
         return self.tui_token is None or await tui_ready(self.port, self.tui_token)
 
 
@@ -243,6 +250,8 @@ class InterfaceChildren:
                         pass_fds=inherited_lock,
                     )
                 platforms = messaging_platforms if is_gateway else ()
+                if name == "api" and platforms:
+                    platforms = (*platforms, "api_server")
                 self._children.append(
                     _Child(
                         name,
@@ -258,6 +267,17 @@ class InterfaceChildren:
                 )
             for child in self._children:
                 await _wait_healthy(child, deadline)
+            if messaging_platforms:
+                for child in self._children[:-1]:
+                    if child.platforms:
+                        await _wait_healthy(child, deadline)
+                for child in self._children:
+                    if child.process.returncode is not None:
+                        raise lifecycle.LifecycleError(
+                            "hermes_interface_start_failed",
+                            f"Hermes {child.name} exited during runtime startup",
+                            metadata={"interface": child.name},
+                        )
             if terminal_enabled:
                 tui_name = "dashboard" if "dashboard" in ports else "terminal"
                 self._tui_token_path = token_path.with_name("tui.token")

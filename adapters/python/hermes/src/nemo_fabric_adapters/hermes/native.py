@@ -110,6 +110,42 @@ def configure_plugin_guard(config: AgentConfig, *, manager: Any = None) -> None:
     )
 
 
+def protect_messaging_model_key(home: Path) -> None:
+    """Keep the runtime's model alias authoritative in the native TUI."""
+    from agent import secret_scope
+    from hermes_cli import env_loader
+
+    name = configuration.MESSAGING_MODEL_KEY_ENV
+    model_key = os.environ[name]
+    owned_home = home.resolve()
+    build_scope = secret_scope.build_profile_secret_scope
+
+    @wraps(build_scope)
+    def build_managed_scope(profile_home: Path) -> dict[str, str]:
+        scope = build_scope(profile_home)
+        if Path(profile_home).resolve() == owned_home:
+            scope[name] = model_key
+        return scope
+
+    secret_scope.build_profile_secret_scope = build_managed_scope
+    # Hermes exempts parent-issued credentials from dotenv overlay.
+    env_loader._SPAWN_CREDENTIAL_KEYS = env_loader._SPAWN_CREDENTIAL_KEYS | {name}
+
+    from hermes_cli import config
+
+    load_env = config.load_env
+
+    @wraps(load_env)
+    def load_env_without_model_alias(*args: Any, **kwargs: Any) -> dict[str, str]:
+        return {
+            key: value
+            for key, value in load_env(*args, **kwargs).items()
+            if key != name
+        }
+
+    config.load_env = load_env_without_model_alias
+
+
 def configure_messaging_gateway() -> None:
     """Use Fabric's startup environment and config instead of retained gateway settings."""
     from agent import secret_scope
@@ -131,6 +167,7 @@ def configure_messaging_gateway() -> None:
             name: value
             for name, value in build_scope(*args, **kwargs).items()
             if not name.startswith(configuration.MESSAGING_ENV_PREFIXES)
+            and name != configuration.MESSAGING_MODEL_KEY_ENV
         }
 
     secret_scope.build_profile_secret_scope = managed_scope
@@ -150,11 +187,13 @@ def main() -> None:
     parser.add_argument("--fabric-config", type=Path, required=True)
     options, arguments = parser.parse_known_args()
     config = AgentConfig.from_mapping(json.loads(options.fabric_config.read_text()))
+    home = options.fabric_config.parent.parent
 
-    if arguments[:2] == ["gateway", "run"] and configuration.messaging_platforms(
-        configuration._settings(config)
-    ):
-        configure_messaging_gateway()
+    if configuration.messaging_platforms(configuration._settings(config)):
+        if arguments[:2] == ["gateway", "run"]:
+            configure_messaging_gateway()
+        else:
+            protect_messaging_model_key(home)
 
     plugins.sanitize_native_diagnostics()
     plugin_environment.bootstrap()
@@ -162,7 +201,6 @@ def main() -> None:
 
     from hermes_cli.config import load_config
 
-    home = options.fabric_config.parent.parent
     with plugin_environment.guard_support_discovery(home):
         import run_agent
 

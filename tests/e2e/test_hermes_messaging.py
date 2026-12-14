@@ -90,7 +90,8 @@ def telegram_bot_api_fixture():
 
 @pytest.mark.usefixtures("requires_hermes_agent")
 @pytest.mark.parametrize(
-    ("sdk_enabled", "api_enabled"), [(False, False), (True, False), (True, True)]
+    ("sdk_enabled", "api_enabled"),
+    [(False, False), (False, True), (True, False), (True, True)],
 )
 async def test_hermes_telegram_receives_and_replies(
     tmp_path, api_server, telegram_bot_api, unused_tcp_port, sdk_enabled, api_enabled
@@ -129,9 +130,8 @@ async def test_hermes_telegram_receives_and_replies(
                     },
                     "telegram": {
                         "allow_from": ["71001"],
-                        "allowed_chats": [71001, 71002]
-                        if sdk_enabled
-                        else ["71001", "71002"],
+                        "allowed_chats": [-71003] if sdk_enabled else ["-71003"],
+                        "require_mention": False,
                     },
                     "tools": {"tool_search": {"enabled": "off"}},
                     "auxiliary": {
@@ -185,10 +185,14 @@ async def test_hermes_telegram_receives_and_replies(
         gateway_pid = json.loads((home / "gateway_state.json").read_bytes())["pid"]
         config_text = (home / "config.yaml").read_text(encoding="utf-8")
         assert token not in config_text
-        assert yaml.safe_load(config_text)["platforms"]["discord"] == {"enabled": False}
-        for sequence, user_id, body in (
-            (1, 71002, "denied-telegram-message"),
-            (2, 71001, "allowed-telegram-message"),
+        native_config = yaml.safe_load(config_text)
+        assert native_config["platforms"]["discord"] == {"enabled": False}
+        assert native_config["telegram"]["allowed_chats"] == (
+            [-71003] if sdk_enabled else ["-71003"]
+        )
+        for sequence, user_id, chat, body in (
+            (1, 71002, {"id": 71002, "type": "private"}, "denied-telegram-message"),
+            (2, 71001, {"id": -71003, "type": "group"}, "allowed-telegram-message"),
         ):
             updates.put(
                 {
@@ -197,11 +201,7 @@ async def test_hermes_telegram_receives_and_replies(
                         "message_id": sequence,
                         "date": int(time.time()),
                         "text": body,
-                        "chat": {
-                            "id": user_id,
-                            "type": "private",
-                            "first_name": "Fabric",
-                        },
+                        "chat": chat,
                         "from": {
                             "id": user_id,
                             "is_bot": False,
@@ -215,7 +215,16 @@ async def test_hermes_telegram_receives_and_replies(
                 reply = await asyncio.to_thread(replies.get, True, 30)
                 if reply["text"] == "Fabric channel reply":
                     break
-        assert str(reply["chat_id"]) == "71001"
+        assert str(reply["chat_id"]) == "-71003"
+        # The two chats can run concurrently. Wait for Hermes to reject the
+        # private sender before checking which messages reached the model.
+        async with asyncio.timeout(10):
+            while not any(
+                "unauthorized user" in line.lower() and "71002" in line
+                for path in (home / "logs").glob("*.log")
+                for line in path.read_text(encoding="utf-8").splitlines()
+            ):
+                await asyncio.sleep(0.1)
         payloads = requests.get(f"{api_server}/_requests", timeout=5).json()
         assert "allowed-telegram-message" in json.dumps(payloads)
         assert "denied-telegram-message" not in json.dumps(payloads)

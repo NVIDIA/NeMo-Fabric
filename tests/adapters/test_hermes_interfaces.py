@@ -217,8 +217,10 @@ async def test_messaging_rejects_missing_native_credential(tmp_path):
     "url",
     [
         "http://not-loopback.invalid",
-        "https://user:secret@example.invalid",
-        "https://example.invalid?token=secret",
+        "https://user:password-sentinel@example.invalid",
+        "https://example.invalid?token=query-token-sentinel",
+        "https://example.invalid:65536",
+        "https://example.invalid:invalid",
     ],
 )
 async def test_messaging_rejects_unsafe_telegram_endpoints(tmp_path, url):
@@ -232,6 +234,175 @@ async def test_messaging_rejects_unsafe_telegram_endpoints(tmp_path, url):
         await runtime.start(_payload(tmp_path, settings))
     assert error.value.code == "hermes_invalid_messaging_endpoint"
     assert url not in str(error.value)
+    assert "password-sentinel" not in str(error.value)
+    assert "query-token-sentinel" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("identifier", "expected"),
+    [
+        ("configured", "configured"),
+        ("${BOT_ID}", "configured"),
+        ("${env:BOT_ID}", "configured"),
+        (" ", "previous-account"),
+    ],
+)
+def test_messaging_account_identifier_overrides_environment(
+    tmp_path, identifier, expected
+):
+    settings = {"platforms": {"weixin": {"extra": {"account_id": identifier}}}}
+    environment = {
+        "WEIXIN_TOKEN": "test-token",
+        "WEIXIN_ACCOUNT_ID": "previous-account",
+        "BOT_ID": "configured",
+    }
+    child_environment = adapter.configuration.messaging_child_environment(
+        environment, ("weixin",), tmp_path, settings
+    )
+    assert child_environment["WEIXIN_ACCOUNT_ID"] == expected
+    assert child_environment["WEIXIN_TOKEN"] == "test-token"
+
+
+def test_messaging_identifier_cannot_read_unselected_channel_credentials(tmp_path):
+    settings = {
+        "platforms": {"weixin": {"extra": {"account_id": "${DISCORD_BOT_TOKEN}"}}}
+    }
+    environment = {"WEIXIN_TOKEN": "test-token", "DISCORD_BOT_TOKEN": "filtered-token"}
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        adapter.configuration.messaging_child_environment(
+            environment, ("weixin",), tmp_path, settings
+        )
+    assert error.value.code == "hermes_missing_messaging_credentials"
+    assert "filtered-token" not in str(error.value)
+
+
+def test_messaging_rejects_native_namespace_for_mcp_oauth_credentials(tmp_path):
+    settings = {"platforms": {"telegram": {"enabled": True}}}
+    config = AgentConfig.from_mapping(
+        {
+            "mcp": {
+                "servers": {
+                    "example": {
+                        "transport": "streamable_http",
+                        "url": "https://example.invalid/mcp",
+                        "authentication": {
+                            "type": "oauth2",
+                            "client_id": "test-client",
+                            "client_secret_env": "SLACK_MCP_OAUTH_SECRET",
+                        },
+                    }
+                }
+            }
+        }
+    )
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        adapter.configuration.messaging_child_environment(
+            {"SLACK_MCP_OAUTH_SECRET": "test-mcp-secret"},
+            ("telegram",),
+            tmp_path,
+            settings,
+            config,
+        )
+    assert error.value.code == "hermes_messaging_mcp_credential_conflict"
+    assert "test-mcp-secret" not in str(error.value)
+
+
+def test_messaging_model_key_cannot_be_forwarded_to_stdio_mcp(tmp_path):
+    config = AgentConfig.from_mapping(
+        {
+            "mcp": {
+                "servers": {
+                    "example": {
+                        "transport": "stdio",
+                        "url": "test-mcp",
+                        "env": {"TOKEN": "${env:FABRIC_HERMES_MESSAGING_MODEL_KEY}"},
+                    }
+                }
+            }
+        }
+    )
+    settings = {"platforms": {"telegram": {"enabled": True}}}
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        adapter.configuration.messaging_child_environment(
+            {}, ("telegram",), tmp_path, settings, config
+        )
+    assert error.value.code == "hermes_messaging_mcp_credential_conflict"
+
+
+def test_messaging_model_key_cannot_be_used_as_mcp_oauth_client_id(tmp_path):
+    config = AgentConfig.from_mapping(
+        {
+            "mcp": {
+                "servers": {
+                    "example": {
+                        "transport": "streamable_http",
+                        "url": "https://example.invalid/mcp",
+                        "authentication": {
+                            "type": "oauth2",
+                            "client_id": "${FABRIC_HERMES_MESSAGING_MODEL_KEY}",
+                        },
+                    }
+                }
+            }
+        }
+    )
+    settings = {"platforms": {"telegram": {"enabled": True}}}
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        adapter.configuration.messaging_child_environment(
+            {}, ("telegram",), tmp_path, settings, config
+        )
+    assert error.value.code == "hermes_messaging_mcp_credential_conflict"
+
+
+@pytest.mark.parametrize("env_name", ["OPENAI_API_KEY", "SLACK_MCP_TOKEN"])
+def test_messaging_rejects_mcp_headers_with_conflicting_variables(tmp_path, env_name):
+    config = AgentConfig.from_mapping(
+        {
+            "models": {
+                "default": {
+                    "provider": "openai",
+                    "model": "fabric-echo",
+                    "api_key_env": "FABRIC_TEST_MODEL_KEY",
+                }
+            },
+            "mcp": {
+                "servers": {
+                    "example": {
+                        "transport": "streamable_http",
+                        "url": "https://example.invalid/mcp",
+                        "custom_headers": {"X-Token": f"${{{env_name}}}"},
+                    }
+                }
+            },
+        }
+    )
+    settings = {"platforms": {"telegram": {"enabled": True}}}
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        adapter.configuration.messaging_child_environment(
+            {env_name: "test-mcp-secret"}, ("telegram",), tmp_path, settings, config
+        )
+    assert error.value.code == "hermes_messaging_mcp_credential_conflict"
+    assert "test-mcp-secret" not in str(error.value)
+
+
+def test_messaging_identifier_expands_once(tmp_path):
+    settings = {
+        "platforms": {
+            "teams": {
+                "enabled": True,
+                "extra": {"client_id": "${TEAMS_TENANT_ID}", "tenant_id": "tenant-B"},
+            }
+        }
+    }
+    child_environment = adapter.configuration.messaging_child_environment(
+        {"TEAMS_TENANT_ID": "app-A"}, ("teams",), tmp_path, settings
+    )
+    assert child_environment["TEAMS_CLIENT_ID"] == "app-A"
+    assert child_environment["TEAMS_TENANT_ID"] == "tenant-B"
+    gateway_config = adapter.configuration.gateway_configuration(
+        settings, tmp_path, api_enabled=False
+    )
+    assert gateway_config["platforms"]["teams"]["extra"] == {}
 
 
 def test_managed_messaging_env_survives_reload_and_profile_scope(tmp_path, monkeypatch):
@@ -268,6 +439,14 @@ def test_managed_messaging_env_survives_reload_and_profile_scope(tmp_path, monke
     os.environ["HERMES_CONFIG_BACKEND"] = "file"
     os.environ.pop("HERMES_MANAGED_DIR", None)
     os.environ.pop("TELEGRAM_ALLOW_ALL_USERS", None)
+    model_key_env = configuration.MESSAGING_MODEL_KEY_ENV
+    monkeypatch.setenv(model_key_env, "runtime-model-key")
+    build_scope = secret_scope.build_profile_secret_scope
+    monkeypatch.setattr(
+        secret_scope,
+        "build_profile_secret_scope",
+        lambda home: build_scope(home) | {model_key_env: "managed-model-key"},
+    )
     configure_messaging_gateway()
 
     env_loader.load_hermes_dotenv(hermes_home=tmp_path, load_external_secrets=False)
@@ -277,6 +456,8 @@ def test_managed_messaging_env_survives_reload_and_profile_scope(tmp_path, monke
     assert os.environ["TELEGRAM_ALLOWED_USERS"] == "71001"
     assert "TELEGRAM_ALLOW_ALL_USERS" not in os.environ
     assert not any(name.startswith("TELEGRAM_") for name in scope)
+    assert model_key_env not in scope
+    assert os.environ[model_key_env] == "runtime-model-key"
     assert os.environ["UNRELATED_TEST_SETTING"] == "runtime"
     assert os.environ["HERMES_HOME"] == str(tmp_path)
     assert os.environ["HERMES_CONFIG_BACKEND"] == "file"
@@ -308,7 +489,8 @@ async def test_messaging_readiness_ignores_retained_gateway_state(tmp_path):
         platforms=("telegram",),
     )
     assert not await child.ready()
-    os.utime(status, ns=(child.gateway_launch_ns, child.gateway_launch_ns))
+    fresh_timestamp = child.gateway_launch_ns + 1_000_000_000
+    os.utime(status, ns=(fresh_timestamp, fresh_timestamp))
     assert await child.ready()
 
 
@@ -362,29 +544,110 @@ async def test_messaging_readiness_rejects_nonregular_status_file(tmp_path):
     assert not await child.ready()
 
 
-@pytest.mark.parametrize("key_name", ["HERMES_HOME", "HERMES_CONFIG_BACKEND"])
-def test_messaging_model_binding_preserves_gateway_bootstrap(tmp_path, key_name):
-    model = AgentConfig.from_mapping(
-        {
-            "models": {
-                "default": {
-                    "provider": "openai",
-                    "model": "fabric-echo",
-                    "api_key_env": key_name,
-                }
-            },
-        }
-    ).models["default"]
-    environment = {key_name: "test-model-credential"}
-    gateway_environment = configuration.messaging_child_environment(
-        environment, ("telegram",), tmp_path
-    )
-    native_key = configuration.native_model_key_env(model, messaging_enabled=True)
-    gateway_environment[native_key] = environment[key_name]
+async def test_messaging_model_binding_preserves_gateway_bootstrap(
+    tmp_path, monkeypatch
+):
+    key_name = "HERMES_HOME"
+    runtime = adapter.HermesRuntime()
+    monkeypatch.setenv(key_name, "test-model-credential")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
+    settings = {
+        "sdk": {"enabled": False},
+        "platforms": {"telegram": {"enabled": True}},
+    }
+    payload = _payload(tmp_path, settings, base_url="http://127.0.0.1:9/v1")
+    config = payload["config"]
+    config.models["default"].api_key_env = key_name
+    captured = {}
 
-    assert gateway_environment["HERMES_HOME"] == str(tmp_path)
-    assert gateway_environment["HERMES_CONFIG_BACKEND"] == "file"
-    assert gateway_environment[native_key] == "test-model-credential"
+    async def capture(_ports, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(runtime._interfaces, "start", capture)
+    await runtime.start(payload)
+    try:
+        name = configuration.MESSAGING_MODEL_KEY_ENV
+        gateway_environment = captured["gateway_environment"]
+        assert gateway_environment["HERMES_HOME"] == str(runtime._hermes_home)
+        assert gateway_environment["HERMES_CONFIG_BACKEND"] == "file"
+        assert gateway_environment[name] == "test-model-credential"
+        assert captured["environment"][name] == "test-model-credential"
+    finally:
+        await runtime.stop()
+
+
+async def test_messaging_restart_restores_caller_channel_credentials(
+    tmp_path, monkeypatch
+):
+    runtime = adapter.HermesRuntime()
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "caller-token")
+    monkeypatch.delenv("TELEGRAM_ALLOW_ALL_USERS", raising=False)
+    settings = {
+        "sdk": {"enabled": False},
+        "platforms": {"telegram": {"enabled": True}},
+    }
+    captured = []
+
+    async def start_children(_ports, *, gateway_environment, **_kwargs):
+        captured.append(gateway_environment["TELEGRAM_BOT_TOKEN"])
+        # Hermes can load an embedded profile's dotenv into the host process.
+        os.environ["TELEGRAM_BOT_TOKEN"] = "retained-token"
+        os.environ["TELEGRAM_ALLOW_ALL_USERS"] = "true"
+
+    monkeypatch.setattr(runtime._interfaces, "start", start_children)
+    for _ in range(2):
+        await runtime.start(_payload(tmp_path, settings))
+        await runtime.stop()
+        assert os.environ["TELEGRAM_BOT_TOKEN"] == "caller-token"
+        assert "TELEGRAM_ALLOW_ALL_USERS" not in os.environ
+    assert captured == ["caller-token", "caller-token"]
+
+
+async def test_messaging_rejects_a_model_key_named_for_bootstrap(tmp_path, monkeypatch):
+    key_name = "HERMES_CONFIG_BACKEND"
+    monkeypatch.setenv(key_name, "test-model-credential")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
+    settings = {"platforms": {"telegram": {"enabled": True}}}
+    payload = _payload(tmp_path, settings)
+    payload["config"].models["default"].api_key_env = key_name
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        await adapter.HermesRuntime().start(payload)
+    assert error.value.code == "hermes_invalid_model_key_env"
+    assert "test-model-credential" not in str(error.value)
+
+
+def test_native_tui_keeps_injected_messaging_model_alias(tmp_path, monkeypatch):
+    from agent import secret_scope
+    from gateway.session_local import load_profile_config
+    from hermes_cli import config, env_loader
+    from nemo_fabric_adapters.hermes.native import protect_messaging_model_key
+
+    name = configuration.MESSAGING_MODEL_KEY_ENV
+    monkeypatch.setenv(name, "test-injected")
+    monkeypatch.setattr(
+        env_loader, "_SPAWN_CREDENTIAL_KEYS", env_loader._SPAWN_CREDENTIAL_KEYS
+    )
+    monkeypatch.setattr(config, "load_env", config.load_env)
+    monkeypatch.setattr(config, "get_env_path", lambda: tmp_path / ".env")
+    (tmp_path / ".env").write_text(f"{name}=test-retained\n")
+    monkeypatch.setattr(
+        secret_scope,
+        "build_profile_secret_scope",
+        secret_scope.build_profile_secret_scope,
+    )
+    (tmp_path / "config.yaml").write_text(f'model:\n  api_key: "${{{name}}}"\n')
+    protect_messaging_model_key(tmp_path)
+    env_loader.load_hermes_dotenv(hermes_home=tmp_path, load_external_secrets=False)
+    assert os.environ[name] == "test-injected"
+    assert name not in config.load_env()
+    config.reload_env()
+    assert os.environ[name] == "test-injected"
+    assert load_profile_config(tmp_path)["model"]["api_key"] == "test-injected"
+
+    other_profile = tmp_path / "other"
+    other_profile.mkdir()
+    (other_profile / ".env").write_text(f"{name}=test-other\n")
+    assert secret_scope.build_profile_secret_scope(other_profile)[name] == "test-other"
 
 
 def test_hermes_interfaces_read_the_model_endpoint_and_key_from_config():
@@ -402,6 +665,46 @@ def test_hermes_interfaces_read_the_model_endpoint_and_key_from_config():
     }
     assert config["agent"]["cron_drain_timeout"] == 3
     assert config["agent"]["restart_drain_timeout"] == 0
+
+
+@pytest.mark.parametrize(
+    ("provider", "endpoint", "wire_api"),
+    [
+        ("anthropic", "https://api.anthropic.com", "anthropic_messages"),
+        ("nvidia", "https://integrate.api.nvidia.com/v1", "chat_completions"),
+        ("openai", "https://api.openai.com/v1", "codex_responses"),
+        ("openrouter", "https://openrouter.ai/api/v1", "chat_completions"),
+    ],
+)
+def test_messaging_native_provider_uses_the_injected_model_key(
+    tmp_path, monkeypatch, provider, endpoint, wire_api
+):
+    from gateway.session_local import profile_env_scope
+    from hermes_cli import config as hermes_config
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    model_config = _agent_config({"platforms": {"telegram": {"enabled": True}}})
+    model_config.models["default"].provider = provider
+    config = configuration.build_hermes_config(
+        model_config, workspace=str(tmp_path), interfaces={"api": 8642}
+    )
+    key_env = configuration.MESSAGING_MODEL_KEY_ENV
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv(key_env, "test-fabric-key")
+    monkeypatch.setattr(hermes_config, "load_config", lambda: config)
+    (tmp_path / ".env").write_text(
+        "OPENAI_API_KEY=retained-key\nOPENAI_BASE_URL=https://retained.invalid/v1\n"
+        "ANTHROPIC_API_KEY=retained-key\nNVIDIA_API_KEY=retained-key\n"
+        "OPENROUTER_API_KEY=retained-key\n",
+        encoding="utf-8",
+    )
+
+    with profile_env_scope(tmp_path):
+        resolved = resolve_runtime_provider(requested=config["model"]["provider"])
+
+    assert resolved["api_key"] == "test-fabric-key"
+    assert resolved["base_url"] == endpoint
+    assert resolved["api_mode"] == wire_api
 
 
 def test_hermes_interfaces_send_an_anthropic_route_to_its_endpoint():

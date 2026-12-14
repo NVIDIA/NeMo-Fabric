@@ -190,6 +190,7 @@ class HermesRuntime:
         self._settings: dict[str, Any] = {}
         self._model_config: AgentModelConfig | None = None
         self._previous_model_alias: tuple[str, str | None] | None = None
+        self._previous_messaging_environment: dict[str, str] | None = None
         self._hermes_home: Path | None = None
         self._hermes_config_path: Path | None = None
         self._hermes_config: dict[str, Any] = {}
@@ -276,6 +277,11 @@ class HermesRuntime:
             # must inherit the caller's environment before Hermes reads that state.
             gateway_environment = dict(os.environ) if messaging_platforms else None
             if gateway_environment is not None:
+                self._previous_messaging_environment = {
+                    name: value
+                    for name, value in gateway_environment.items()
+                    if name.startswith(configuration.MESSAGING_ENV_PREFIXES)
+                }
                 configuration.validate_messaging(
                     self._settings, messaging_platforms, gateway_environment
                 )
@@ -296,6 +302,11 @@ class HermesRuntime:
             model_config = configuration._selected_model(agent_config)
             self._model_config = model_config
             api_key_env = configuration._api_key_env(model_config)
+            if messaging_platforms and api_key_env == "HERMES_CONFIG_BACKEND":
+                raise lifecycle.LifecycleError(
+                    "hermes_invalid_model_key_env",
+                    "HERMES_CONFIG_BACKEND is reserved for Hermes configuration",
+                )
             native_key_env = configuration.native_model_key_env(
                 model_config, messaging_enabled=gateway_environment is not None
             )
@@ -337,7 +348,11 @@ class HermesRuntime:
                         f"{api_key_env} is required in the Hermes messaging runtime environment"
                     )
                 gateway_environment = configuration.messaging_child_environment(
-                    gateway_environment, messaging_platforms, self._hermes_home
+                    gateway_environment,
+                    messaging_platforms,
+                    self._hermes_home,
+                    self._settings,
+                    agent_config,
                 )
                 gateway_environment[native_key_env] = gateway_key
                 if api_key_env != native_key_env:
@@ -586,6 +601,8 @@ class HermesRuntime:
                         self._hermes_home, common_utils.dump_yaml(self._hermes_config)
                     )
                 environment = dict(os.environ)
+                if gateway_environment is not None:
+                    environment[native_key_env] = api_key
                 if (
                     str(model_config.provider or "").lower() == "openai"
                     and not model_config.base_url
@@ -1853,6 +1870,12 @@ class HermesRuntime:
                 os.environ.pop(model_alias, None)
             else:
                 os.environ[model_alias] = previous_value
+        if self._previous_messaging_environment is not None:
+            for name in tuple(os.environ):
+                if name.startswith(configuration.MESSAGING_ENV_PREFIXES):
+                    os.environ.pop(name, None)
+            os.environ.update(self._previous_messaging_environment)
+            self._previous_messaging_environment = None
         if errors:
             for error in errors:
                 if isinstance(error, asyncio.CancelledError):
