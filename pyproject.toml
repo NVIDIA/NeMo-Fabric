@@ -5,7 +5,7 @@
 name = "nemo-fabric-development"
 version = "0.0.0"
 description = "Development environment for NVIDIA NeMo Fabric"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 dependencies = [
   "nemo-fabric",
   "nemo-fabric-runtime == 0.8.0",
@@ -113,8 +113,8 @@ langgraph-example = [
   "langchain-mcp-adapters>=0.1,<0.3.0",
   "langchain-openai>=0.3,<2.0",
   "langgraph>=1.2,<2.0",
-  "langgraph-sdk>=0.4.4",
-  "mcp>=1.28.1,<2.0",
+  "langgraph-sdk>=0.4.16",
+  "mcp>=1.30.0,<2.0",
 ]
 
 dev = [
@@ -128,6 +128,8 @@ dev = [
 docs = [
   "lazydocs>=0.4",
   "beautifulsoup4>=4.12",
+  # Patched selector parser; requires Python 3.11.5 or newer.
+  "soupsieve>=4.0",
   "pyyaml>=6.0",
 ]
 
@@ -138,7 +140,7 @@ package = [
 
 test = [
   { include-group = "test-common" },
-  "mcp>=1.28.1,<2.0",
+  "mcp>=1.30.0,<2.0",
   "mcp-server-time~=2026.7",
 ]
 
