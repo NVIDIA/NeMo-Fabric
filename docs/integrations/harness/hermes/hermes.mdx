@@ -144,12 +144,13 @@ harness:
 | `auxiliary.title_generation.enabled` | boolean | `false` turns off automatic session-title generation. |
 | `auxiliary.background_review.enabled` | boolean | `false` turns off automatic background memory and skill reviews after turns. Explicit native `/refine` remains available. |
 | `tools.tool_search.enabled` | `auto`, `on`, `off`, `true`, or `false` | `off` presents the selected tool schemas directly instead of behind tool search. `true` and `false` are native aliases for `on` and `off`. `auto` follows the installed Hermes release. |
+| `security.fake_ip_ranges` | List of network ranges | Proxy address ranges, such as `["198.18.0.0/15"]` for OpenShell. Set this only when the proxy owns the ranges and enforces destination policy. |
 
 The adapter writes only the fields you set into `config.yaml` before the SDK agent or any native interface starts, so the SDK, API, dashboard, and terminal paths all read the same values. Omitting a field preserves the current behavior. The closed descriptor schema rejects unknown fields and invalid values, such as `tool_search.enabled: maybe`.
 
 - **Title generation and Relay:** An explicit `title_generation.enabled` value always wins. When it is omitted, a Relay-enabled runtime disables title generation, as before, and other runtimes use Hermes's default.
 - **Tool selection:** `harness.settings.tools` is Hermes's native tools section. It is separate from NeMo Fabric's normalized top-level `tools.enabled` and `tools.blocked` selectors, which still choose the Hermes toolsets.
-- **Scope:** These controls reduce automatic background model calls; they do not stop context compaction calls. They configure every conversation in the runtime the same way and do not correlate concurrent sessions, so a consumer that tracks only the latest model request must use one session at a time.
+- **Scope:** The two auxiliary controls reduce automatic background model calls; they do not stop context compaction calls. They configure every conversation in the runtime the same way and do not correlate concurrent sessions, so a consumer that tracks only the latest model request must use one session at a time.
 
 ### Skills
 
