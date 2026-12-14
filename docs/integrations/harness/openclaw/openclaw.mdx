@@ -239,7 +239,11 @@ Start then waits until every enabled channel account connects:
 | `openclaw_channel_start_timeout` | An account was still connecting at the startup deadline, or the Gateway didn't report it. |
 | `openclaw_channel_status_unavailable` | The Gateway didn't report channel status. |
 
-Channel turns receive the configured system instruction through the [shared configuration](#shared-configuration) plugin. The adapter keeps the Teams callback listener on loopback unless `legacyWebhook` sets another `host`.
+Channels connect when the Gateway starts, before startup finishes. An account that connects first can run turns while startup still waits for another account, so a failed startup doesn't guarantee that no channel turn ran.
+
+Channel turns receive the configured system instruction through the [shared configuration](#shared-configuration) plugin. Startup checks the plugin's hook before it waits on channels. A turn that arrives before that check can still run without the instruction when the hook is missing or blocked, and startup then fails with `openclaw_shared_configuration_unavailable`.
+
+The adapter keeps the Teams callback listener on loopback unless `legacyWebhook` sets another `host`.
 
 Settings apply when the Gateway starts. To change channels, credentials, or access rules, restart the managed runtime or prepare the service again. A managed runtime stops its channels when it stops. A prepared service runs its channels until it's released, independent of the runtimes that connect to it.
 
