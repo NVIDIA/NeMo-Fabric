@@ -55,7 +55,11 @@ def model_policy(base_url):
             "model": {
                 "name": "configured-model",
                 "endpoints": [endpoint],
-                "binaries": [{"path": "/**"}],
+                "binaries": [
+                    {"path": "/usr/local/bin/python3.13"},
+                    {"path": "/usr/local/bin/python3.14"},
+                    {"path": "/opt/fabric/bin/python"},
+                ],
             }
         },
     }
