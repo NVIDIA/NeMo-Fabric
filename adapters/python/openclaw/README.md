@@ -479,8 +479,12 @@ does not stop the Gateway.
 `harness.settings.channel_config` adds OpenClaw-native `channels` and
 `bindings` to the Gateway that NeMo Fabric starts. A managed runtime hosts the
 channels on its own Gateway and stops them with the runtime. A prepared service
-hosts them for the life of the service. An attached, caller-owned Gateway
-rejects `channel_config`; configure its channels where that Gateway is managed.
+hosts them for the life of the service, independent of the runtimes that
+connect to it, and stops them when the service is released. Settings apply only
+when the Gateway starts: to change channels, credentials, or access rules,
+restart the managed runtime or prepare the service again. An attached,
+caller-owned Gateway rejects `channel_config`, but channels that the Gateway's
+owner configured keep working.
 
 NeMo Fabric passes the settings through with OpenClaw field names. It does not
 add a cross-harness messaging schema. The settings include `dmPolicy`,
@@ -596,6 +600,19 @@ logged-in account connects. Plugin
 version 2.4.8 does not enforce `dmPolicy` or OpenClaw pairing; refer to the
 OpenClaw [WeChat](https://docs.openclaw.ai/channels/wechat) guide for its
 access-control limits.
+
+Channel conversations are OpenClaw sessions, separate from the sessions that
+NeMo Fabric invocations use, so they never share history with SDK calls. By
+default, OpenClaw's `session.dmScope` is `main`: direct messages from every
+sender and channel share the agent's main session. For a bot that several
+people message, set a per-sender scope on the binding, for example
+`"session": {"dmScope": "per-channel-peer"}`.
+
+Channel turns don't pass through NeMo Fabric. They produce no `RunResult` and
+no NeMo Fabric usage or cost reporting, and runtime activity reads `unknown`
+while a channel is enabled. NeMo Relay's OpenClaw plugin runs inside the
+Gateway, but recording of channel turns in its trajectory hasn't been
+verified.
 
 Each example below is complete `harness.settings` content. The pinned OpenClaw
 version accepts the Telegram, Discord, Slack, and Teams examples; the WeChat
