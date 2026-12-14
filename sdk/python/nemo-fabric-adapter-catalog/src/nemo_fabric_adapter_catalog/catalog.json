@@ -1449,6 +1449,21 @@
               },
               "type": "object"
             },
+            "security": {
+              "additionalProperties": false,
+              "properties": {
+                "fake_ip_ranges": {
+                  "description": "CIDR ranges owned by a fake-IP proxy that enforces destination policy, such as 198.18.0.0/15 for OpenShell.",
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array",
+                  "uniqueItems": true
+                }
+              },
+              "type": "object"
+            },
             "startup_timeout_seconds": {
               "default": 60,
               "description": "Health-check deadline when native interfaces are enabled. Includes SDK and MCP setup. Managed plugin package preparation has a separate allowance.",
@@ -1550,7 +1565,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "70529d2b390f4ade8d91c3de56932ffad2fd4876aa86d7e8f709676f9bd13fb8",
+      "sha256": "51ecf4e68cdd7fd4d5961e53cd4e8014f104fb72156b8ed03b9b83a645cbbcd7",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {

@@ -313,6 +313,21 @@
         },
         "additionalProperties": false,
         "description": "Native Hermes tools section written to config.yaml. Distinct from NeMo Fabric's normalized top-level tools.enabled and tools.blocked. Only authored fields are written."
+      },
+      "security": {
+        "type": "object",
+        "properties": {
+          "fake_ip_ranges": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "description": "CIDR ranges owned by a fake-IP proxy that enforces destination policy, such as 198.18.0.0/15 for OpenShell."
+          }
+        },
+        "additionalProperties": false
       }
     },
     "required": [],
