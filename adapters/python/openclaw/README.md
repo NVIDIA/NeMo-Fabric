@@ -569,9 +569,21 @@ interfaces.
 
 WeChat accounts come from QR login, which Tencent's plugin stores in the
 OpenClaw state directory, not from environment variables. Run the runtime with
-`runtime.keep_state=true` and complete the login against that retained state
-before relying on the channel. Start fails with `openclaw_channel_unavailable`
-or `openclaw_channel_start_timeout` until a logged-in account connects. Plugin
+`runtime.keep_state=true`, and log in once against its retained home, the
+`state_dir` that NeMo Fabric supplies:
+
+```bash
+OPENCLAW_STATE_DIR=<retained-home> \
+OPENCLAW_CONFIG_PATH=<config-that-loads-the-plugin> \
+  openclaw channels login --channel openclaw-weixin
+```
+
+Without `OPENCLAW_STATE_DIR`, the plugin saves the account under
+`~/.openclaw`, where the runtime doesn't look. The configuration only needs to
+load Tencent's plugin. The command runs locally and doesn't need a running
+Gateway. Start the runtime after the login. Start fails with
+`openclaw_channel_unavailable` or `openclaw_channel_start_timeout` until a
+logged-in account connects. Plugin
 version 2.4.8 does not enforce `dmPolicy` or OpenClaw pairing; refer to the
 OpenClaw [WeChat](https://docs.openclaw.ai/channels/wechat) guide for its
 access-control limits.
