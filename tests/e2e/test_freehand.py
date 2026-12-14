@@ -105,6 +105,17 @@ async def test_plan_doctor_and_run_real_freehand(freehand_config, api_server, pr
     assert result.output["response"]
 
 
+@pytest.mark.parametrize("provider", ["openai-responses", "openai-chat"])
+async def test_explicit_endpoint_without_key_infers_no_auth(freehand_config, provider):
+    model = freehand_config.models["default"]
+    model.provider = provider
+    model.api_key_env = None
+    client = Fabric()
+    assert "api_key_env" not in client.plan(freehand_config).config.models["default"]
+    result = await client.run(freehand_config, input="Say hello without credentials.")
+    assert result.status == "succeeded", result.to_mapping()
+
+
 @pytest.mark.parametrize("provider", ["openai-responses", "openai-chat", "anthropic"])
 @pytest.mark.parametrize("mode", ["replace", "append"])
 async def test_system_instructions_reach_each_provider_once_per_warm_invocation(

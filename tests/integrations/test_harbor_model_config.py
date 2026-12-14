@@ -401,14 +401,13 @@ def test_model_preflight_identifies_target_lookup_failures(
         implementation.FabricAgent.preflight(kwargs=options)
 
 
-def test_freehand_no_auth_mode_is_configuration_not_a_credential(
+def test_freehand_no_auth_uses_endpoint_without_credential_reference(
     implementation, tmp_path
 ):
     model = {
         "provider": "openai-chat",
         "model": "fixture-model",
         "base_url": "https://model.example.test/v1",
-        "settings": {"auth": "none"},
     }
     agent = implementation.FabricAgent(
         logs_dir=tmp_path,
@@ -416,19 +415,21 @@ def test_freehand_no_auth_mode_is_configuration_not_a_credential(
         fabric_model_config=model,
     )
     configured = agent._build_spec("Review the task.").config.models["default"]
-    assert configured.settings == {"auth": "none"}
+    assert configured.settings == {}
     assert configured.api_key_env is None
 
 
 @pytest.mark.parametrize(
     "settings",
     [
+        {"auth": "none"},
+        {"auth": "api_key"},
         {"auth": "Bearer sentinel-secret"},
         {"auth": {"api_key": "sentinel-secret"}},
         {"headers": {"auth": "none"}},
     ],
 )
-def test_auth_mode_exception_cannot_hide_credentials(implementation, settings):
+def test_auth_settings_are_rejected_as_sensitive(implementation, settings):
     with pytest.raises(ValueError):
         implementation._configured_model(
             {"provider": "openai-chat", "model": "fixture-model", "settings": settings}

@@ -1053,27 +1053,19 @@ def _configured_model(
 ) -> ModelConfig:
     """Use the public model type; duplicate options must agree."""
 
-    def reject_credentials(
-        item: Any, *, root: bool = False, path: tuple[str, ...] = ()
-    ) -> None:
+    def reject_credentials(item: Any, *, root: bool = False) -> None:
         if isinstance(item, Mapping):
             for key, entry in item.items():
-                auth_mode = (
-                    path == ("settings",)
-                    and key == "auth"
-                    and isinstance(entry, str)
-                    and entry in ("none", "api_key")
-                )
-                if not (
-                    (root and key == "api_key_env") or auth_mode
-                ) and is_sensitive_env_key(str(key)):
+                if not (root and key == "api_key_env") and is_sensitive_env_key(
+                    str(key)
+                ):
                     raise ValueError(
                         "fabric_model_config requires credential references, not inline credentials"
                     )
-                reject_credentials(entry, path=(*path, str(key)))
+                reject_credentials(entry)
         elif isinstance(item, (list, tuple)):
             for entry in item:
-                reject_credentials(entry, path=(*path, "[]"))
+                reject_credentials(entry)
 
     document = (
         _model_config_mapping(value) if isinstance(value, ModelConfig) else dict(value)

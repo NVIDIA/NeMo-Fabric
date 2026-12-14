@@ -38,7 +38,14 @@ def model_settings(model):
         raise LifecycleError(
             "freehand_unsupported_model_config", "Unsupported Freehand model setting"
         )
-    auth = settings.get("auth", "api_key")
+    auth = settings.get(
+        "auth",
+        "none"
+        if model.provider in ("openai-chat", "openai-responses")
+        and model.base_url
+        and not model.api_key_env
+        else "api_key",
+    )
     if auth not in ("api_key", "none") or (
         auth == "none" and model.provider == "anthropic"
     ):

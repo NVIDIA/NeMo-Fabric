@@ -183,12 +183,13 @@ async def test_start_maps_config_without_inference(runtime, payload, mock_send):
     mock_send.assert_not_called()
 
 
-async def test_explicit_no_auth_does_not_use_ambient_key(payload, mock_send):
+@pytest.mark.parametrize("auth", [None, "none"])
+async def test_no_auth_does_not_use_ambient_key(payload, mock_send, auth):
     from jsonschema import Draft202012Validator
 
     model = payload["config"].models["default"]
     model.api_key_env = None
-    model.settings = {"auth": "none"}
+    model.settings = {} if auth is None else {"auth": auth}
     descriptor = json.loads(
         (ROOT / "adapters/python/freehand/freehand.fabric-adapter.json").read_text()
     )

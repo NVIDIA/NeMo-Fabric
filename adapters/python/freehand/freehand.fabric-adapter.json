@@ -186,20 +186,50 @@
       },
       {
         "if": {
-          "properties": {
-            "settings": {
+          "anyOf": [
+            {
               "properties": {
-                "auth": {
-                  "const": "none"
+                "settings": {
+                  "properties": {
+                    "auth": {
+                      "const": "none"
+                    }
+                  },
+                  "required": [
+                    "auth"
+                  ]
                 }
               },
               "required": [
-                "auth"
+                "settings"
               ]
+            },
+            {
+              "properties": {
+                "provider": {
+                  "enum": [
+                    "openai-chat",
+                    "openai-responses"
+                  ]
+                },
+                "settings": {
+                  "not": {
+                    "required": [
+                      "auth"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "provider",
+                "base_url"
+              ],
+              "not": {
+                "required": [
+                  "api_key_env"
+                ]
+              }
             }
-          },
-          "required": [
-            "settings"
           ]
         },
         "else": {

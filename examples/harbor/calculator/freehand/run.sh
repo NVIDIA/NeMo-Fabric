@@ -50,7 +50,7 @@ docker image inspect "$image" --format '{{.Id}}' > "$run_root/image-id.txt"
 model_config="$(python3 - <<'PY'
 import json, os
 model = {"provider": "openai-chat", "model": os.environ["FREEHAND_MODEL"],
-    "base_url": os.environ["FREEHAND_BASE_URL"], "settings": {"auth": os.environ["FREEHAND_AUTH"]},
+    "base_url": os.environ["FREEHAND_BASE_URL"],
     "max_tokens": 4096}
 if os.environ["FREEHAND_AUTH"] == "api_key":
     model["api_key_env"] = "MODEL_API_KEY"

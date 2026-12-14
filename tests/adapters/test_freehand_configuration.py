@@ -168,3 +168,41 @@ def test_integral_context_window_is_normalized():
         provider="openai-chat", model="fixture", settings={"context_window": 4096.0}
     )
     assert type(model_settings(model)["context_window"]) is int
+
+
+@pytest.mark.parametrize("provider", ["openai-chat", "openai-responses", "anthropic"])
+@pytest.mark.parametrize("auth", [None, "none", "api_key"])
+@pytest.mark.parametrize("key", [None, "MODEL_API_KEY"])
+def test_auth_inference_matches_metadata_admission(provider, auth, key):
+    import json
+    from pathlib import Path
+    from jsonschema import Draft202012Validator
+    from nemo_fabric_adapters.freehand.configuration import model_settings
+
+    value = {
+        "provider": provider,
+        "model": "fixture",
+        "base_url": "http://model.example/v1",
+    }
+    if key is not None:
+        value["api_key_env"] = key
+        value["base_url"] = "https://model.example/v1"
+    if auth is not None:
+        value["settings"] = {"auth": auth}
+    expected = auth or (
+        "none" if provider != "anthropic" and key is None else "api_key"
+    )
+    valid = not (expected == "none" and provider == "anthropic") and not (
+        expected == "api_key" and key is None
+    )
+    root = Path(__file__).resolve().parents[2]
+    descriptor = json.loads(
+        (root / "adapters/python/freehand/freehand.fabric-adapter.json").read_text()
+    )
+    assert Draft202012Validator(descriptor["model_schema"]).is_valid(value) is valid
+    model = contract.AgentModelConfig.from_mapping(value)
+    if provider == "anthropic" and auth == "none":
+        with pytest.raises(LifecycleError):
+            model_settings(model)
+    else:
+        assert model_settings(model)["auth"] == expected
