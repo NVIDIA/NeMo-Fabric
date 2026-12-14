@@ -521,7 +521,7 @@ bash examples/openshell/run-demo.sh \
   examples/code_review_agent/demo-openshell-freehand-sdk.sh
 ```
 
-No dummy API key is required. The launcher generates a network policy for this endpoint; it accepts a hostname or an explicit IP address. All command binaries can use that destination, so FreeHand remains free to choose its commands.
+No dummy API key is required. The launcher generates a network policy for this endpoint; it accepts a hostname or an explicit IP address. The policy lists the harness Python interpreters. OpenShell also matches process ancestors, so commands launched by the harness can still use that destination. Such calls are outside FreeHand's model-call tracing and usage accounting.
 
 To customize the run:
 
