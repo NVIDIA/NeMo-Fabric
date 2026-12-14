@@ -7,6 +7,7 @@ import {
   evaluate,
   isSignoff,
   pullRequestNumber,
+  reconcile,
   requiresApproval,
   run,
   teamSlug,
@@ -98,11 +99,42 @@ async function simulate({
   graphqlErrors = false,
   paginate = false,
   event = { issue: { number: 42 } },
+  notification = "trusted",
+  statuses = [],
+  check = run,
+  lookupError = false,
+  baseBranch = "main",
+  fileCount,
 } = {}) {
-  const statuses = [];
   const cursors = [];
   const reviewCursors = [];
+  const notificationPath = ".github/workflows/dependency-approval-review.yml";
+  const files =
+    notification === "trusted"
+      ? []
+      : [
+          {
+            filename:
+              notification === "renamed"
+                ? ".github/workflows/renamed.yml"
+                : notificationPath,
+            previous_filename:
+              notification === "renamed" ? notificationPath : undefined,
+            status: notification === "missing" ? "removed" : "modified",
+          },
+        ];
+  const pullRequest = {
+    ...unrequested,
+    state: "open",
+    base: { ref: baseBranch },
+    changed_files: fileCount ?? files.length,
+  };
   const api = async (path, options) => {
+    if (/\/pulls\/(42|43)\/files\?/.test(path)) {
+      if (notification === "unavailable")
+        throw new Error("PR files unavailable");
+      return files;
+    }
     if (path === "/graphql") {
       const kind = options.body.query.includes("latestOpinionatedReviews(")
         ? "reviews"
@@ -133,16 +165,22 @@ async function simulate({
       statuses.push({ path, ...options.body });
       return {};
     }
-    if (path.endsWith("/pulls/42"))
-      return { ...unrequested, state: "open", head: { sha: "latest-head" } };
-    if (path.includes("/issues/42/timeline?")) return history;
+    if (path.includes("/pulls?state=open&"))
+      return [{ number: 42 }, { number: 43 }];
+    if (path.endsWith("/pulls/43"))
+      return { ...pullRequest, head: { sha: "second-head" } };
+    if (path.endsWith("/pulls/42")) {
+      if (lookupError) throw new Error("PR lookup unavailable");
+      return { ...pullRequest, head: { sha: "latest-head" } };
+    }
+    if (/\/issues\/(42|43)\/timeline\?/.test(path)) return history;
     throw new Error(`Unexpected path ${path}`);
   };
   let error;
   try {
-    await run(
+    await check(
       {
-        repository: { full_name: "NVIDIA/NeMo-Fabric" },
+        repository: { full_name: "NVIDIA/NeMo-Fabric", default_branch: "main" },
         ...event,
       },
       api,
@@ -190,11 +228,7 @@ test("missing membership credentials, API errors and GraphQL errors fail closed"
       },
     },
     { graphqlErrors: true },
-    {
-      comments: [signoff],
-      graphqlErrors: "reviews",
-      membership: async () => ({ state: "active" }),
-    },
+    { graphqlErrors: "reviews" },
   ]) {
     const { statuses, error } = await simulate(options);
     assert.ok(error);
@@ -296,4 +330,119 @@ test("paginates reviews and retains an independent comment after review dismissa
     membership: async () => ({ state: "active" }),
   });
   assert.equal(retained.statuses.at(-1).state, "success");
+});
+
+test("verified comments remain sufficient when review reads or notifications are unavailable", async () => {
+  for (const options of [
+    { graphqlErrors: "reviews" },
+    { notification: "modified" },
+    { notification: "missing" },
+  ]) {
+    const result = await simulate({
+      ...options,
+      comments: [signoff],
+      membership: async () => ({ state: "active" }),
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.statuses.at(-1).state, "success");
+    assert.deepEqual(result.reviewCursors, []);
+  }
+});
+
+test("review-only grants must retain the default-branch notification workflow", async () => {
+  for (const notification of [
+    "modified",
+    "missing",
+    "renamed",
+    "unavailable",
+  ]) {
+    const result = await simulate({
+      notification,
+      reviews: [{ ...signoff, state: "APPROVED" }],
+      membership: async () => {
+        throw new Error(
+          "must not check membership with unverified notifications",
+        );
+      },
+    });
+    assert.equal(result.statuses.at(-1).state, "failure");
+    if (notification !== "unavailable") {
+      assert.equal(result.error, undefined);
+      assert.match(
+        result.statuses.at(-1).description,
+        /standalone approval comment/,
+      );
+    } else {
+      assert.match(result.error.message, /PR files unavailable/);
+    }
+  }
+});
+
+test("review-only grants reject incomplete file lists and non-default bases", async () => {
+  for (const options of [{ fileCount: 3001 }, { baseBranch: "release" }]) {
+    const result = await simulate({
+      ...options,
+      reviews: [{ ...signoff, state: "APPROVED" }],
+      membership: async () => {
+        throw new Error("must not check unverified review membership");
+      },
+    });
+    assert.equal(result.statuses.at(-1).state, "failure");
+    if (options.fileCount)
+      assert.match(result.error.message, /complete pull request file list/);
+    else assert.equal(result.error, undefined);
+  }
+});
+
+test("reconciliation replaces review success after a missed dismissal or edit event", async () => {
+  for (const patch of [
+    { state: "DISMISSED" },
+    { state: "CHANGES_REQUESTED" },
+    { lastEditedAt: "2026-12-14T20:00:00Z" },
+  ]) {
+    const statuses = [];
+    await simulate({
+      statuses,
+      reviews: [{ ...signoff, state: "APPROVED" }],
+      membership: async () => ({ state: "active" }),
+    });
+    assert.equal(statuses.at(-1).state, "success");
+    const result = await simulate({
+      statuses,
+      check: reconcile,
+      reviews: [{ ...signoff, state: "APPROVED", ...patch }],
+      membership: async () => ({ state: "active" }),
+    });
+    assert.equal(result.error, undefined);
+    for (const sha of ["latest-head", "second-head"]) {
+      assert.equal(
+        statuses
+          .filter((status) => status.path.endsWith(`/statuses/${sha}`))
+          .at(-1).state,
+        "failure",
+      );
+    }
+  }
+});
+
+test("reconciliation continues after a PR lookup error and recovers on the next pass", async () => {
+  const options = {
+    check: reconcile,
+    comments: [signoff],
+    membership: async () => ({ state: "active" }),
+  };
+  const first = await simulate({ ...options, lookupError: true });
+  assert.ok(first.error instanceof AggregateError);
+  assert.equal(first.error.errors.length, 1);
+  assert.equal(
+    first.statuses.at(-1).path.endsWith("/statuses/second-head"),
+    true,
+  );
+  assert.equal(first.statuses.at(-1).state, "success");
+  const recovered = await simulate(options);
+  assert.equal(recovered.error, undefined);
+  assert.equal(
+    recovered.statuses.filter((status) => status.state === "success").length,
+    2,
+  );
 });

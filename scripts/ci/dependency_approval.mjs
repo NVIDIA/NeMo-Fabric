@@ -54,7 +54,8 @@ export async function evaluate(pr, timeline, comments, isMember) {
 async function pages(api, path) {
   const items = [];
   for (let page = 1; ; page++) {
-    const batch = await api(`${path}?per_page=100&page=${page}`);
+    const separator = path.includes("?") ? "&" : "?";
+    const batch = await api(`${path}${separator}per_page=100&page=${page}`);
     items.push(...batch);
     if (batch.length < 100) return items;
   }
@@ -125,29 +126,56 @@ export async function run(event, api, membershipApi) {
   });
   try {
     const timeline = await pages(api, `${root}/issues/${number}/timeline`);
+    const isMember = async (login) => {
+      if (!membershipApi)
+        throw new Error(
+          "Configure DEPENDENCY_APPROVAL_TOKEN with organization Members read permission.",
+        );
+      const membership = await membershipApi(
+        `/orgs/${repo.split("/")[0]}/teams/${teamSlug}/memberships/${encodeURIComponent(login)}`,
+      );
+      return membership?.state === "active";
+    };
     let result;
     if (!requiresApproval(pr, timeline)) {
       result = await evaluate(pr, timeline, [], null);
     } else {
-      const [comments, reviews] = await Promise.all([
-        readSignoffs(api, repo, number, "comments"),
-        readSignoffs(api, repo, number, "reviews"),
-      ]);
-      const signoffs = [
-        ...comments,
+      const comments = await readSignoffs(api, repo, number, "comments");
+      result = await evaluate(pr, timeline, comments, isMember);
+      // A verified standalone comment remains sufficient during review API outages.
+      if (result.state !== "success") {
+        const reviews = await readSignoffs(api, repo, number, "reviews");
         // A later request for changes must supersede an older approval.
-        ...reviews.filter((review) => review.state === "APPROVED"),
-      ];
-      result = await evaluate(pr, timeline, signoffs, async (login) => {
-        if (!membershipApi)
-          throw new Error(
-            "Configure DEPENDENCY_APPROVAL_TOKEN with organization Members read permission.",
-          );
-        const membership = await membershipApi(
-          `/orgs/${repo.split("/")[0]}/teams/${teamSlug}/memberships/${encodeURIComponent(login)}`,
+        const signoffs = reviews.filter(
+          (review) => review.state === "APPROVED" && isSignoff(review),
         );
-        return membership?.state === "active";
-      });
+        if (signoffs.length) {
+          const files = await pages(api, `${root}/pulls/${number}/files`);
+          if (files.length !== pr.changed_files)
+            throw new Error("Cannot verify complete pull request file list.");
+          // Review grants require the trusted notification configuration, including
+          // dismissal and edit notifications. The merge ref inherits the default
+          // branch workflow only when the PR leaves that file unchanged.
+          const notification =
+            ".github/workflows/dependency-approval-review.yml";
+          if (
+            pr.base.ref === event.repository.default_branch &&
+            !files.some(
+              (file) =>
+                file.filename === notification ||
+                file.previous_filename === notification,
+            )
+          ) {
+            result = await evaluate(pr, timeline, signoffs, isMember);
+          } else {
+            result = {
+              state: "failure",
+              description:
+                "Review notification workflow differs; use a standalone approval comment.",
+            };
+          }
+        }
+      }
     }
     await status(result);
   } catch (error) {
@@ -158,6 +186,30 @@ export async function run(event, api, membershipApi) {
     });
     throw error;
   }
+}
+
+export async function reconcile(event, api, membershipApi) {
+  const prs = await pages(
+    api,
+    `/repos/${event.repository.full_name}/pulls?state=open`,
+  );
+  const errors = [];
+  for (const pr of prs) {
+    try {
+      await run(
+        { repository: event.repository, pull_request: { number: pr.number } },
+        api,
+        membershipApi,
+      );
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length)
+    throw new AggregateError(
+      errors,
+      "Some dependency approval checks could not be reconciled.",
+    );
 }
 
 function client(token, allowMissing = false) {
@@ -184,7 +236,12 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
-  await run(
+  const check =
+    ["schedule", "push"].includes(process.env.GITHUB_EVENT_NAME) ||
+    event.inputs?.pull_request_number === "all"
+      ? reconcile
+      : run;
+  await check(
     event,
     client(process.env.GH_TOKEN),
     process.env.DEPENDENCY_APPROVAL_TOKEN
