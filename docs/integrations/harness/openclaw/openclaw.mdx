@@ -243,7 +243,7 @@ Channels connect when the Gateway starts, before startup finishes. An account th
 
 Channel turns receive the configured system instruction through the [shared configuration](#shared-configuration) plugin. Startup checks the plugin's hook before it waits on channels. A turn that arrives before that check can still run without the instruction when the hook is missing or blocked, and startup then fails with `openclaw_shared_configuration_unavailable`.
 
-The adapter keeps the Teams callback listener on loopback unless `legacyWebhook` sets another `host`.
+The adapter keeps the Teams callback listener on loopback unless `legacyWebhook` sets another `host`. NeMo Fabric picks the Gateway port but not this listener port, so give each Teams-enabled runtime that shares a host or network namespace its own `legacyWebhook.port` and ingress route.
 
 Settings apply when the Gateway starts. To change channels, credentials, or access rules, restart the managed runtime or prepare the service again. A managed runtime stops its channels when it stops. A prepared service runs its channels until it's released, independent of the runtimes that connect to it.
 
