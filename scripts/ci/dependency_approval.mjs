@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export const teamSlug = "nemo-fabric-dep-approvers";
@@ -99,10 +99,7 @@ export function pullRequestNumber(event) {
   const value =
     event.pull_request?.number ??
     event.issue?.number ??
-    event.inputs?.pull_request_number ??
-    (event.workflow_run?.event === "pull_request_review"
-      ? event.workflow_run.display_title
-      : undefined);
+    event.inputs?.pull_request_number;
   const number = Number(value);
   if (!/^[1-9]\d*$/.test(String(value)) || !Number.isSafeInteger(number))
     throw new Error("Missing or invalid pull request number.");
@@ -188,28 +185,99 @@ export async function run(event, api, membershipApi) {
   }
 }
 
-export async function reconcile(event, api, membershipApi) {
-  const prs = await pages(
-    api,
-    `/repos/${event.repository.full_name}/pulls?state=open`,
-  );
-  const errors = [];
-  for (const pr of prs) {
-    try {
-      await run(
-        { repository: event.repository, pull_request: { number: pr.number } },
-        api,
-        membershipApi,
+export async function plan(event, api, all = false) {
+  const root = `/repos/${event.repository.full_name}`;
+  const open = await pages(api, `${root}/pulls?state=open`);
+  let targets;
+  if (all) {
+    targets = open;
+  } else if (event.workflow_run) {
+    if (event.workflow_run.event !== "pull_request_review")
+      throw new Error("Unexpected notification event.");
+    if (event.workflow_run.pull_requests?.length) {
+      const numbers = new Set(
+        event.workflow_run.pull_requests.map((pr) => pr.number),
       );
-    } catch (error) {
-      errors.push(error);
+      targets = open.filter((pr) => numbers.has(pr.number));
+    } else {
+      targets = open.filter(
+        (pr) => pr.head.sha === event.workflow_run.head_sha,
+      );
     }
+  } else {
+    const pr = await api(`${root}/pulls/${pullRequestNumber(event)}`);
+    targets = pr.state === "open" ? [pr] : [];
   }
-  if (errors.length)
-    throw new AggregateError(
-      errors,
-      "Some dependency approval checks could not be reconciled.",
+  return {
+    include: [...new Set(targets.map((pr) => pr.head.sha))].map((head) => ({
+      head,
+    })),
+  };
+}
+
+export async function checkHead(event, head, api, membershipApi) {
+  const root = `/repos/${event.repository.full_name}`;
+  const path = `${root}/statuses/${head}`;
+  const publish = (result) =>
+    api(path, {
+      method: "POST",
+      body: { ...result, context: statusContext },
+    });
+  await publish({
+    state: "pending",
+    description: "Checking dependency sign-off.",
+  });
+  try {
+    const prs = await pages(api, `${root}/pulls?state=open`);
+    const errors = [];
+    const decisions = [];
+    for (const pr of prs.filter((candidate) => candidate.head.sha === head)) {
+      let decision;
+      // Keep individual PR decisions local. Only the aggregate is published,
+      // under the commit's shared workflow lock.
+      const capture = async (requestPath, options) => {
+        if (
+          options?.method === "POST" &&
+          requestPath.startsWith(`${root}/statuses/`)
+        ) {
+          if (requestPath !== path)
+            throw new Error("PR head changed during evaluation.");
+          if (options.body.state !== "pending") decision = options.body;
+          return {};
+        }
+        return api(requestPath, options);
+      };
+      try {
+        await run(
+          { repository: event.repository, pull_request: { number: pr.number } },
+          capture,
+          membershipApi,
+        );
+      } catch (error) {
+        errors.push(error);
+      }
+      if (decision) decisions.push(decision);
+    }
+    if (errors.length)
+      throw new AggregateError(
+        errors,
+        "Some dependency approval checks could not be reconciled.",
+      );
+    await publish(
+      decisions.find((decision) => decision.state !== "success") ?? {
+        state: "success",
+        description:
+          "Dependency approval verified for all open PRs on this head.",
+      },
     );
+  } catch (error) {
+    await publish({
+      state: "failure",
+      description:
+        "Dependency approval could not be verified. See workflow logs.",
+    });
+    throw error;
+  }
 }
 
 function client(token, allowMissing = false) {
@@ -236,16 +304,29 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
-  const check =
-    ["schedule", "push"].includes(process.env.GITHUB_EVENT_NAME) ||
-    event.inputs?.pull_request_number === "all"
-      ? reconcile
-      : run;
-  await check(
-    event,
-    client(process.env.GH_TOKEN),
-    process.env.DEPENDENCY_APPROVAL_TOKEN
-      ? client(process.env.DEPENDENCY_APPROVAL_TOKEN, true)
-      : null,
-  );
+  const api = client(process.env.GH_TOKEN);
+  if (process.argv.includes("--plan")) {
+    const matrix = await plan(
+      event,
+      api,
+      ["schedule", "push"].includes(process.env.GITHUB_EVENT_NAME) ||
+        event.inputs?.pull_request_number === "all",
+    );
+    appendFileSync(
+      process.env.GITHUB_OUTPUT,
+      `matrix=${JSON.stringify(matrix)}\nhas_targets=${matrix.include.length > 0}\n`,
+    );
+  } else {
+    const head = process.env.DEPENDENCY_APPROVAL_HEAD;
+    if (!/^[0-9a-f]{40}$/i.test(head ?? ""))
+      throw new Error("Invalid dependency approval head.");
+    await checkHead(
+      event,
+      head,
+      api,
+      process.env.DEPENDENCY_APPROVAL_TOKEN
+        ? client(process.env.DEPENDENCY_APPROVAL_TOKEN, true)
+        : null,
+    );
+  }
 }

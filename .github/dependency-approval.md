@@ -23,6 +23,13 @@ Existing PRs inherit a newly added notification workflow from the base branch.
 Review submissions, edits, and dismissals notify the trusted default-branch
 workflow. The notification contains no approval authority: the evaluator reads
 current PR data, edit history, and team membership itself.
+The source PR is identified through GitHub's run associations or commit metadata,
+not the notification's display title. Retargeting a PR also triggers a recheck.
+
+Every status writer holds the same concurrency lock for its commit from the
+approval reads through publication. Scheduled and individual rechecks use the
+same worker. When open PRs share a commit, every PR on that commit must qualify
+before its shared status can succeed.
 
 The trusted workflow also rechecks all open PRs on a five-minute schedule and
 when the default-branch policy changes. This recovers missed notifications and
@@ -53,8 +60,9 @@ the open PRs before rollback. After restoring comment-only evaluation, recheck
 each current head using an event supported by the restored workflow.
 
 The original workflow handles `pull_request_target` and `issue_comment`. For
-each affected PR, rerun a previous **Check dependency approval** workflow run
-associated with that PR. Its trusted checkout executes the restored evaluator:
+each affected PR, rerun a **Check dependency approval** workflow run associated
+with that PR from before review support was introduced. Its trusted checkout
+executes the restored evaluator:
 
 ```bash
 gh run rerun PREVIOUS_RUN_ID --repo NVIDIA/NeMo-Fabric

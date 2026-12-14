@@ -7,7 +7,8 @@ import {
   evaluate,
   isSignoff,
   pullRequestNumber,
-  reconcile,
+  checkHead,
+  plan,
   requiresApproval,
   run,
   teamSlug,
@@ -105,9 +106,14 @@ async function simulate({
   lookupError = false,
   baseBranch = "main",
   fileCount,
+  sharedHead = false,
+  peerBaseBranch = baseBranch,
+  reverse = false,
+  headMoved = false,
 } = {}) {
   const cursors = [];
   const reviewCursors = [];
+  const lookups = [];
   const notificationPath = ".github/workflows/dependency-approval-review.yml";
   const files =
     notification === "trusted"
@@ -165,31 +171,51 @@ async function simulate({
       statuses.push({ path, ...options.body });
       return {};
     }
-    if (path.includes("/pulls?state=open&"))
-      return [{ number: 42 }, { number: 43 }];
-    if (path.endsWith("/pulls/43"))
-      return { ...pullRequest, head: { sha: "second-head" } };
+    if (path.includes("/pulls?state=open&")) {
+      const prs = [
+        { number: 42, head: { sha: "latest-head" } },
+        {
+          number: 43,
+          head: { sha: sharedHead ? "latest-head" : "second-head" },
+        },
+      ];
+      return reverse ? prs.reverse() : prs;
+    }
+    if (path.endsWith("/pulls/43")) {
+      lookups.push(43);
+      return {
+        ...pullRequest,
+        base: { ref: peerBaseBranch },
+        head: { sha: sharedHead ? "latest-head" : "second-head" },
+      };
+    }
     if (path.endsWith("/pulls/42")) {
+      lookups.push(42);
       if (lookupError) throw new Error("PR lookup unavailable");
-      return { ...pullRequest, head: { sha: "latest-head" } };
+      return {
+        ...pullRequest,
+        head: { sha: headMoved ? "moved-head" : "latest-head" },
+      };
     }
     if (/\/issues\/(42|43)\/timeline\?/.test(path)) return history;
     throw new Error(`Unexpected path ${path}`);
   };
   let error;
   try {
-    await check(
+    const args = [
       {
         repository: { full_name: "NVIDIA/NeMo-Fabric", default_branch: "main" },
         ...event,
       },
+      ...(check === checkHead ? ["latest-head"] : []),
       api,
       membership,
-    );
+    ];
+    await check(...args);
   } catch (caught) {
     error = caught;
   }
-  return { statuses, cursors, reviewCursors, error };
+  return { statuses, cursors, reviewCursors, lookups, error };
 }
 
 test("comment events publish a status on the current PR head", async () => {
@@ -285,17 +311,8 @@ test("rejects dismissed, pending, non-approval, edited, and non-member reviews",
   assert.equal(statuses.at(-1).state, "failure");
 });
 
-test("review notifications and manual rechecks read the latest PR state", async () => {
-  for (const event of [
-    {
-      workflow_run: {
-        event: "pull_request_review",
-        display_title: "42",
-        pull_requests: [],
-      },
-    },
-    { inputs: { pull_request_number: "42" } },
-  ]) {
+test("manual rechecks read the latest PR state", async () => {
+  for (const event of [{ inputs: { pull_request_number: "42" } }]) {
     const { statuses, error } = await simulate({
       event,
       reviews: [{ ...signoff, state: "APPROVED" }],
@@ -409,12 +426,12 @@ test("reconciliation replaces review success after a missed dismissal or edit ev
     assert.equal(statuses.at(-1).state, "success");
     const result = await simulate({
       statuses,
-      check: reconcile,
+      check: checkHead,
       reviews: [{ ...signoff, state: "APPROVED", ...patch }],
       membership: async () => ({ state: "active" }),
     });
     assert.equal(result.error, undefined);
-    for (const sha of ["latest-head", "second-head"]) {
+    for (const sha of ["latest-head"]) {
       assert.equal(
         statuses
           .filter((status) => status.path.endsWith(`/statuses/${sha}`))
@@ -425,24 +442,89 @@ test("reconciliation replaces review success after a missed dismissal or edit ev
   }
 });
 
-test("reconciliation continues after a PR lookup error and recovers on the next pass", async () => {
+test("head evaluation continues after a peer lookup error and recovers on the next pass", async () => {
   const options = {
-    check: reconcile,
+    check: checkHead,
+    sharedHead: true,
     comments: [signoff],
     membership: async () => ({ state: "active" }),
   };
   const first = await simulate({ ...options, lookupError: true });
   assert.ok(first.error instanceof AggregateError);
   assert.equal(first.error.errors.length, 1);
-  assert.equal(
-    first.statuses.at(-1).path.endsWith("/statuses/second-head"),
-    true,
-  );
-  assert.equal(first.statuses.at(-1).state, "success");
+  assert.deepEqual(first.lookups, [42, 43]);
+  assert.equal(first.statuses.at(-1).state, "failure");
   const recovered = await simulate(options);
   assert.equal(recovered.error, undefined);
   assert.equal(
     recovered.statuses.filter((status) => status.state === "success").length,
-    2,
+    1,
   );
+});
+
+test("a shared head fails if any open PR is ineligible, regardless of order", async () => {
+  for (const reverse of [false, true]) {
+    const result = await simulate({
+      check: checkHead,
+      sharedHead: true,
+      reverse,
+      peerBaseBranch: "release",
+      reviews: [{ ...signoff, state: "APPROVED" }],
+      membership: async () => ({ state: "active" }),
+    });
+    assert.equal(result.error, undefined);
+    assert.deepEqual(
+      result.statuses.map((status) => status.state),
+      ["pending", "failure"],
+    );
+  }
+});
+
+test("a moved head is not published under the previous head's lock", async () => {
+  const result = await simulate({
+    check: checkHead,
+    headMoved: true,
+    comments: [signoff],
+    membership: async () => ({ state: "active" }),
+  });
+  assert.ok(result.error);
+  assert.ok(
+    result.statuses.every((status) =>
+      status.path.endsWith("/statuses/latest-head"),
+    ),
+  );
+  assert.equal(result.statuses.at(-1).state, "failure");
+});
+
+test("bulk and targeted plans use identical head keys without reading approval data", async () => {
+  const event = {
+    repository: { full_name: "NVIDIA/NeMo-Fabric" },
+    issue: { number: 42 },
+  };
+  const open = [
+    { number: 42, head: { sha: "shared" } },
+    { number: 43, head: { sha: "shared" } },
+    { number: 44, head: { sha: "other" } },
+  ];
+  const api = async (path) => {
+    if (path.includes("/pulls?state=open&")) return open;
+    if (path.endsWith("/pulls/42")) return { ...open[0], state: "open" };
+    throw new Error(`Unexpected planning read ${path}`);
+  };
+  const bulk = await plan(event, api, true);
+  assert.deepEqual(bulk.include, [{ head: "shared" }, { head: "other" }]);
+  assert.deepEqual((await plan(event, api)).include, [bulk.include[0]]);
+  // A modified display title cannot redirect the notification to PR 44.
+  const notification = {
+    repository: event.repository,
+    workflow_run: {
+      event: "pull_request_review",
+      head_sha: "shared",
+      display_title: "44",
+      pull_requests: [],
+    },
+  };
+  assert.deepEqual((await plan(notification, api)).include, [bulk.include[0]]);
+  notification.workflow_run.pull_requests = [{ number: 43 }];
+  assert.deepEqual((await plan(notification, api)).include, [bulk.include[0]]);
 });

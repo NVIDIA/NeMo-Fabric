@@ -2,9 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: Dependency Approval Review
-# A numeric title lets the trusted workflow identify fork PRs even when the
-# workflow_run.pull_requests array is empty. It is only a PR selector, not approval.
-run-name: "${{ github.event.pull_request.number }}"
+run-name: "Dependency approval review #${{ github.event.pull_request.number }}"
 
 on:
   pull_request_review:
