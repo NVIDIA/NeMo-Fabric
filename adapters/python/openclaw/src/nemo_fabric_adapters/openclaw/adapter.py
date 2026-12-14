@@ -282,8 +282,9 @@ CHANNEL_DEFAULT_ACCOUNT_ENV = {
     "openclaw-weixin": {},
 }
 DEFAULT_CHANNEL_ACCOUNT = "default"
-# Channels whose root credentials add a default account beside named ones.
-IMPLICIT_DEFAULT_ACCOUNT_CHANNELS = frozenset({"telegram", "discord", "slack"})
+# Teams credentials that a named account doesn't inherit from the channel
+# root (OpenClaw 2026.11.13 adds Teams accounts; 2026.9.34 rejects them).
+TEAMS_ACCOUNT_IDENTITY_FIELDS = frozenset({"appId", "appPassword"})
 ENV_NAME_PATTERN = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
 
 
@@ -486,8 +487,8 @@ def _enabled_accounts(
 ) -> list[tuple[str, dict[str, Any]]]:
     """Return the enabled accounts; without accounts, the root is ``default``.
 
-    Telegram, Discord, and Slack also run an implicit ``default`` account
-    beside named accounts when the channel root holds its credentials.
+    OpenClaw also runs an implicit ``default`` account beside named accounts
+    when the channel root holds its credentials.
     """
     if not accounts:
         return [(DEFAULT_CHANNEL_ACCOUNT, {})]
@@ -496,17 +497,30 @@ def _enabled_accounts(
         for account_id, account in accounts.items()
         if isinstance(account, dict) and _channel_enabled(account)
     ]
-    if (
-        name in IMPLICIT_DEFAULT_ACCOUNT_CHANNELS
-        and DEFAULT_CHANNEL_ACCOUNT
-        not in {_account_key(account_id) for account_id in accounts}
-        and all(
-            credential in channel
-            for credential in _required_credentials(name, channel, {})
-        )
-    ):
+    if DEFAULT_CHANNEL_ACCOUNT not in {
+        _account_key(account_id) for account_id in accounts
+    } and _root_defines_default_account(name, channel):
         enabled.append((DEFAULT_CHANNEL_ACCOUNT, {}))
     return enabled
+
+
+def _root_defines_default_account(name: str, channel: dict[str, Any]) -> bool:
+    if name == "msteams":
+        return bool(TEAMS_ACCOUNT_IDENTITY_FIELDS & set(channel))
+    if name == "openclaw-weixin":
+        return False
+    return all(
+        credential in channel for credential in _required_credentials(name, channel, {})
+    )
+
+
+def _inherits_credential(name: str, account_id: str, credential: str) -> bool:
+    """Return whether an account reads a credential from the channel root."""
+    return not (
+        name == "msteams"
+        and _account_key(account_id) != DEFAULT_CHANNEL_ACCOUNT
+        and credential in TEAMS_ACCOUNT_IDENTITY_FIELDS
+    )
 
 
 def _validate_channel_accounts(
@@ -544,7 +558,14 @@ def _validate_channel_accounts(
             else {}
         )
         for credential in _required_credentials(name, channel, account):
-            if credential in account or credential in channel or credential in fallback:
+            if (
+                credential in account
+                or credential in fallback
+                or (
+                    credential in channel
+                    and _inherits_credential(name, account_id, credential)
+                )
+            ):
                 continue
             raise _channel_error(
                 f"OpenClaw channel account requires an environment reference for "

@@ -1166,6 +1166,14 @@ def test_openclaw_expects_implicit_default_channel_account(
     }
     del channel_config["channels"]["telegram"]["botToken"]
     assert adapter._enabled_channels(channel_config) == {"telegram": {"alerts"}}
+    channel_config["channels"]["msteams"] = {
+        "appId": "root-app",
+        "accounts": {"sales": {"appId": "sales-app"}},
+    }
+    assert adapter._enabled_channels(channel_config)["msteams"] == {
+        "default",
+        "sales",
+    }
 
 
 async def test_openclaw_model_key_cannot_use_unused_channel_fallback(
@@ -1467,6 +1475,17 @@ _DELETE = object()
             "channels.slack.accounts.ops.userToken",
             id="slack-user-identity-without-user-token",
         ),
+        pytest.param(
+            "channels.msteams",
+            {
+                "appId": "root-app",
+                "appPassword": _env_ref("MSTEAMS_ROOT_APP_PASSWORD"),
+                "tenantId": "tenant",
+                "accounts": {"sales": {"appId": "sales-app"}},
+            },
+            "channels.msteams.accounts.sales.appPassword",
+            id="teams-account-inherits-root-password",
+        ),
     ],
 )
 def test_openclaw_rejects_unsupported_channel_config(
@@ -1536,6 +1555,19 @@ def test_openclaw_rejects_unsupported_channel_config(
             "channels.discord",
             {"enabled": False, "accounts": {"support": {}}},
             id="disabled-channel-without-credentials",
+        ),
+        pytest.param(
+            "channels.msteams",
+            {
+                "tenantId": "tenant",
+                "accounts": {
+                    "sales": {
+                        "appId": "sales-app",
+                        "appPassword": _env_ref("MSTEAMS_SALES_APP_PASSWORD"),
+                    }
+                },
+            },
+            id="teams-account-with-own-identity",
         ),
     ],
 )

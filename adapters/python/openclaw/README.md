@@ -515,7 +515,10 @@ Before start, NeMo Fabric checks the following:
   `userToken` in place of `botToken`. An enabled channel needs at least one
   enabled account. For Telegram, Discord, and Slack, credentials on the channel
   root also start an implicit `default` account beside the named accounts,
-  as OpenClaw does.
+  as OpenClaw does. OpenClaw 2026.11.13 adds Teams `accounts`, which
+  2026.9.34 rejects. A named Teams account needs its own `appId` and
+  `appPassword` and doesn't inherit `legacyWebhook`; a root `appId` or
+  `appPassword` starts an implicit `default` account.
 - Every binding, and every native `agentId` inside `channels` such as a
   Telegram topic route, targets `agent_id`. Each binding matches a configured
   channel and, when it names one, a configured account or the default account.
