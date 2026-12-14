@@ -175,7 +175,7 @@ Create and manage saved scheduled jobs with `openclaw automations`.
 
 OpenClaw's [derived-port mapping](https://docs.openclaw.ai/gateway/multiple-gateways#port-mapping-derived) uses `base_port + 2` for browser control and allocates browser CDP ports from `base_port + 11` through `base_port + 110`. Set `port_range` when the consumer reserves a port range before configuring NeMo Fabric; the adapter selects a base whose complete derived footprint fits inside that range. The adapter verifies only that `base_port` and `base_port + 2` are available before startup. OpenClaw allocates the CDP ports on demand instead of reserving the complete range, so the adapter cannot guarantee that those ports will still be available when OpenClaw needs them. Keep the configured range reserved for the lifetime of the runtime when using OpenClaw browser features.
 
-With native interfaces enabled, one Gateway owns all four client paths. A small adapter-owned plugin adds the configured instruction for the selected agent through the public `before_prompt_build` hook while preserving OpenClaw's native prompt and tool guidance. The plugin also loads when an enabled [chat channel](#configure-chat-channels) is configured, so channel turns receive the instruction. SDK requests omit duplicate instruction injection in that mode; SDK-only and service behavior are preserved. The existing `replace` mode selects the Fabric instruction without replacing OpenClaw's internal prompt. Model, workspace, tools, MCP, and skill configuration are shared; native responses remain native.
+With native interfaces enabled, one Gateway owns all four client paths. A small adapter-owned plugin adds the configured instruction for the selected agent through the public `before_prompt_build` hook while preserving OpenClaw's native prompt and tool guidance. The plugin also loads when an enabled [chat channel](#configure-chat-channels) is configured, so channel turns receive the instruction. SDK requests omit duplicate instruction injection in that mode; SDK-only and service behavior are preserved. The existing `replace` mode selects the NeMo Fabric instruction without replacing OpenClaw's internal prompt. Model, workspace, tools, MCP, and skill configuration are shared; native responses remain native.
 
 Startup verifies the loaded hook through an authenticated, model-free probe before publishing connection files. Missing, blocked, or mismatched hooks fail with `openclaw_shared_configuration_unavailable`. On OpenClaw 2026.11.13, the plugin requires both `allowConversationAccess` and `allowPromptModification`.
 
@@ -526,7 +526,10 @@ Before start, NeMo Fabric checks the following:
   which a named account can inherit from the channel root. A root `appId` or `appPassword` starts an implicit
   `default` account. A named account can't reference a native fallback
   variable such as `TELEGRAM_BOT_TOKEN`, which OpenClaw would also give to the
-  `default` account.
+  `default` account. More generally, a native fallback variable can be
+  referenced only by the root or `default` account of its own channel, and no
+  credential can reference the `OPENCLAW_*` or `DO_NOT_TRACK` variables that
+  NeMo Fabric sets for the Gateway.
 - Every binding, and every native `agentId` inside `channels` such as a
   Telegram topic route, targets `agent_id`. Each binding matches a configured
   channel and, when it names one, a configured account, the default account,
@@ -554,6 +557,10 @@ Gateway's HTTP API, and it shares the `startup_timeout_seconds` deadline.
 | `openclaw_channel_unavailable` | An account is blocked, unconfigured, not logged in, or cannot receive messages, such as after a rejected token. `metadata.accounts` lists each account with its native state and error, with supplied credential values redacted. |
 | `openclaw_channel_start_timeout` | An account was still starting or disconnected at the deadline, or the Gateway didn't report a configured account or any account of a channel. Retryable. |
 | `openclaw_channel_status_unavailable` | The Gateway rejected the status request or never answered it. Retryable. |
+
+Channel ingress opens when the Gateway starts, before start completes. An
+account that connects first can run turns while start still waits for another
+account, so a failed start doesn't guarantee that no channel turn ran.
 
 Telegram ships with OpenClaw. Discord, Slack, Teams, and WeChat use OpenClaw
 plugin packages (`@openclaw/discord`, `@openclaw/slack`, `@openclaw/msteams`,

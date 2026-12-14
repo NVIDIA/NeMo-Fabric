@@ -1492,6 +1492,21 @@ _DELETE = object()
             "channels.telegram.accounts.alerts",
             id="named-account-uses-fallback-variable",
         ),
+        pytest.param(
+            "channels.telegram.botToken",
+            _env_ref("OPENCLAW_GATEWAY_TOKEN"),
+            "channels.telegram",
+            id="adapter-owned-variable",
+        ),
+        pytest.param(
+            "channels.slack",
+            {
+                "botToken": _env_ref("TELEGRAM_BOT_TOKEN"),
+                "appToken": _env_ref("SLACK_FABRIC_APP_TOKEN"),
+            },
+            "channels.slack",
+            id="other-channel-fallback-variable",
+        ),
     ],
 )
 def test_openclaw_rejects_unsupported_channel_config(

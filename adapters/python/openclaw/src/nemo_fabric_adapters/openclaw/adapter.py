@@ -294,6 +294,12 @@ CHANNEL_DEFAULT_ACCOUNT_ENV = {
     "openclaw-weixin": {},
 }
 DEFAULT_CHANNEL_ACCOUNT = "default"
+CHANNEL_FALLBACK_ENV_NAMES = frozenset(
+    env for fields in CHANNEL_DEFAULT_ACCOUNT_ENV.values() for env in fields.values()
+)
+# Environment variables the adapter sets for the Gateway it starts.
+ADAPTER_ENV_PREFIX = "OPENCLAW_"
+ADAPTER_ENV_NAMES = frozenset({"DO_NOT_TRACK"})
 LOOPBACK_HOST = "127.0.0.1"
 # Teams credentials that a named account doesn't inherit from the channel
 # root (OpenClaw 2026.11.13 adds Teams accounts; 2026.9.34 rejects them).
@@ -356,6 +362,7 @@ def _channel_config(
         _validate_channel_agents(channel, field=field, agent_id=agent_id)
         if name != CHANNEL_DEFAULTS_KEY:
             _validate_channel_accounts(name, channel, field=field)
+    _validate_channel_env_refs(channels, field=channels_field)
     if not set(channels) - {CHANNEL_DEFAULTS_KEY}:
         raise _channel_error(
             "OpenClaw channel_config.channels must configure at least one channel",
@@ -404,6 +411,61 @@ def _validate_channel_secrets(value: Any, *, field: str) -> None:
                 )
             continue
         _validate_channel_secrets(child, field=child_field)
+
+
+def _validate_channel_env_refs(channels: dict[str, Any], *, field: str) -> None:
+    """Reject references that would not reach the channel unchanged.
+
+    The adapter sets its own ``OPENCLAW_*`` variables at start, so a channel
+    reference to one would receive the adapter's value. A native fallback
+    variable is used only by the root or ``default`` account of its own
+    channel: any other reference keeps it in the shared Gateway environment,
+    where OpenClaw would also give it to that channel's default account.
+    """
+    for name, channel in channels.items():
+        if not isinstance(channel, dict):
+            continue
+        own = set(CHANNEL_DEFAULT_ACCOUNT_ENV.get(name, {}).values())
+        accounts = channel.get("accounts")
+        accounts = accounts if isinstance(accounts, dict) else {}
+        scopes = [
+            (
+                f"{field}.{name}",
+                {key: value for key, value in channel.items() if key != "accounts"},
+                own,
+            )
+        ]
+        scopes.extend(
+            (
+                f"{field}.{name}.accounts.{account_id}",
+                account,
+                own if _account_key(account_id) == DEFAULT_CHANNEL_ACCOUNT else set(),
+            )
+            for account_id, account in accounts.items()
+        )
+        for scope_field, value, allowed in scopes:
+            names = _secret_ref_env_names(value)
+            reserved = sorted(
+                env
+                for env in names
+                if env.startswith(ADAPTER_ENV_PREFIX) or env in ADAPTER_ENV_NAMES
+            )
+            if reserved:
+                raise _channel_error(
+                    "OpenClaw channel credentials cannot reference variables "
+                    "that NeMo Fabric sets for the Gateway",
+                    scope_field,
+                    env=reserved,
+                )
+            reused = sorted((names & CHANNEL_FALLBACK_ENV_NAMES) - allowed)
+            if reused:
+                raise _channel_error(
+                    "OpenClaw channel credentials can reference a native "
+                    "fallback variable only from the root or default account "
+                    "of its own channel; use another variable name",
+                    scope_field,
+                    env=reused,
+                )
 
 
 def _is_env_secret_ref(value: Any) -> bool:
@@ -564,20 +626,6 @@ def _validate_channel_accounts(
             "OpenClaw channel has no enabled account; disable the channel instead",
             f"{field}.accounts",
         )
-    fallbacks = set(CHANNEL_DEFAULT_ACCOUNT_ENV[name].values())
-    for account_id, account in accounts.items():
-        if _account_key(account_id) == DEFAULT_CHANNEL_ACCOUNT:
-            continue
-        reused = sorted(_secret_ref_env_names(account) & fallbacks)
-        if reused:
-            # OpenClaw would also give that value to an implicit default
-            # account, starting a bot the configuration never selected.
-            raise _channel_error(
-                "OpenClaw named channel accounts cannot reference the native "
-                "default-account variables; use another variable name",
-                f"{field}.accounts.{account_id}",
-                env=reused,
-            )
     for account_id, account in enabled:
         fallback = (
             CHANNEL_DEFAULT_ACCOUNT_ENV[name]
