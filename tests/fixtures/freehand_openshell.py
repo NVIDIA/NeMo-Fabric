@@ -67,7 +67,7 @@ class McpHandler(BaseHTTPRequestHandler):
         pass
 
 
-def probe():
+def probe(model_url):
     result = {}
     for name, action in (
         ("denied_read", lambda: Path("/policy-read-denied").read_text()),
@@ -90,6 +90,26 @@ def probe():
             }
         else:
             result[name] = {"denied": False}
+    # Exercise the agent's bash policy, rather than diagnostic sandbox exec.
+    curl = subprocess.run(
+        [
+            "curl",
+            "--noproxy",
+            "*",
+            "--connect-timeout",
+            "3",
+            "--max-time",
+            "5",
+            "--silent",
+            "--show-error",
+            "--fail",
+            model_url.rstrip("/") + "/models",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=8,
+    )
+    result["model_curl_returncode"] = curl.returncode
     source = Path("/sandbox/code-review/repos/my-service/calculator.py")
     result["source_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
     started = time.monotonic()
@@ -119,4 +139,4 @@ if __name__ == "__main__":
         child.stdout.close()
         os.execv("/opt/fabric/bin/fabric-agent-ctl", ["fabric-agent-ctl", "serve"])
     elif mode == "probe":
-        probe()
+        probe(sys.argv[2])

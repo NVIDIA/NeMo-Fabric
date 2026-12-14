@@ -55,6 +55,8 @@ def model_policy(base_url):
             "model": {
                 "name": "configured-model",
                 "endpoints": [endpoint],
+                # OpenShell also matches ancestors. Shell descendants of the
+                # harness can still use this endpoint outside native accounting.
                 "binaries": [
                     {"path": "/usr/local/bin/python3.13"},
                     {"path": "/usr/local/bin/python3.14"},

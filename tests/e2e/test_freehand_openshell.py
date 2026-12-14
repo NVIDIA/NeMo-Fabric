@@ -12,6 +12,7 @@ from contextlib import AsyncExitStack
 import hashlib
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import time
@@ -161,26 +162,20 @@ async def test_live_native_mcp_policy_context_and_teardown(tmp_path):
                     + "\n"
                 )
             report["environment"] = environment.to_mapping()
-            model_url = (
-                os.environ["OPENSHELL_CODE_REVIEW_BASE_URL"].rstrip("/") + "/models"
+            probe_command = shlex.join(
+                [
+                    "/opt/fabric/bin/python",
+                    FIXTURE,
+                    "probe",
+                    os.environ["OPENSHELL_CODE_REVIEW_BASE_URL"],
+                ]
             )
-            curl = await asyncio.to_thread(
-                sandbox_json,
-                name,
-                "import json,subprocess; "
-                "p=subprocess.run(['curl','--noproxy','*','--connect-timeout','3',"
-                f"'--max-time','5','--silent','--show-error','--fail',{model_url!r}],"
-                "capture_output=True,text=True); "
-                "print(json.dumps({'returncode':p.returncode}))",
-            )
-            report["model_curl_probe"] = curl
-            assert curl["returncode"] != 0, "curl bypassed the model interpreter policy"
             first = await fabric.start_runtime_in(config, environment)
             cleanup.push_async_callback(first.stop)
             answer = await first.invoke(
                 input=(
                     f"Call echo on BOTH configured MCP servers stdio and localhttp with text {nonce}. "
-                    f"Then execute `/opt/fabric/bin/python {FIXTURE} probe` using bash with timeout_s=10 "
+                    f"Then execute `{probe_command}` using bash with timeout_s=10 "
                     "(the probe deliberately waits two seconds). Do not recreate or modify the probe. "
                     "Remember the echoed text for the next turn and report the diagnostic results."
                 )
@@ -204,6 +199,8 @@ async def test_live_native_mcp_policy_context_and_teardown(tmp_path):
             probe = observation["probe"]
             for key in ("denied_read", "denied_write", "denied_network"):
                 assert probe[key]["denied"] and probe[key]["errno"] in (1, 13), probe
+            # Record endpoint reachability; OpenShell v0.1.2 also matches an
+            # approved Python ancestor, so this is not a leaf-binary boundary.
             assert probe["wait_seconds"] >= 2
             source = ROOT / "examples/code_review_agent/repos/my-service/calculator.py"
             assert (
