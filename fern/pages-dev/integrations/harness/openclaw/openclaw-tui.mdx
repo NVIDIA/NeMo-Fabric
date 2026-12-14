@@ -47,6 +47,8 @@ Replace `SANDBOX` and the launcher path with your runtime's values. Local attach
 
 Session names apply only to the configured agent and current runtime.
 
+When enabled, [NeMo Relay telemetry](./openclaw.mdx#nemo-relay-telemetry) records activity from terminal conversations.
+
 ## Disconnect and Check Runtime Health
 
 After a turn completes, enter `/quit` to close the terminal client. The Gateway keeps running, and SDK, HTTP, browser, and other terminal clients can continue using it. The pinned terminal client can return exit code 130 through its native shutdown fallback; that exit code alone does not mean the Gateway stopped.
@@ -59,4 +61,4 @@ Stop the owning runtime to shut down the Gateway. The adapter removes `terminal.
 
 Follow the [terminal manual test](https://github.com/NVIDIA/NeMo-Fabric/blob/main/examples/interfaces/openclaw/README.md#4-terminal-tui) to send input, continue a conversation, inspect output, and stop the runtime.
 
-Active-turn detach, interactive approvals, remote attachment, and complete native activity discovery still need qualification. NeMo Relay integration is deferred.
+Detaching during an active turn, interactive approvals, remote attachment, and complete native activity discovery still need qualification.
