@@ -33,6 +33,14 @@ test("requests survive fulfillment and removal", () => {
 test("only explicit correctly spelled human sign-off counts", () => {
   assert.equal(isSignoff(signoff), true);
   for (const body of [
+    "Approved for Dependencies",
+    "APPROVED FOR DEPENDENCIES",
+    "approved for dependencies",
+    "  ApPrOvEd FoR DePeNdEnCiEs\n",
+  ]) {
+    assert.equal(isSignoff({ ...signoff, body }), true);
+  }
+  for (const body of [
     "Approved for depenencies",
     "LGTM",
     "> Approved for dependencies",
@@ -207,7 +215,9 @@ test("checks comments beyond the first GraphQL page", async () => {
 
 test("accepts an unedited approval review from an active dependency approver", async () => {
   const { statuses, error } = await simulate({
-    reviews: [{ ...signoff, state: "APPROVED" }],
+    reviews: [
+      { ...signoff, body: "Approved for Dependencies", state: "APPROVED" },
+    ],
     membership: async () => ({ state: "active" }),
   });
   assert.equal(error, undefined);
