@@ -195,6 +195,18 @@ def _native_interfaces_enabled(settings: dict[str, Any]) -> bool:
     )
 
 
+def _native_chat_enabled(settings: dict[str, Any]) -> bool:
+    """Return whether turns can reach the agent without a NeMo Fabric call.
+
+    The dashboard, the terminal, and chat channels all send native turns,
+    which need the shared system instruction and make activity unknown.
+    """
+    channel_config = settings.get("channel_config")
+    return _native_interfaces_enabled(settings) or bool(
+        _enabled_channels(channel_config if isinstance(channel_config, dict) else None)
+    )
+
+
 def _dashboard_port(settings: dict[str, Any]) -> int | None:
     """Return the Control UI's port when the settings enable it.
 
@@ -282,6 +294,7 @@ CHANNEL_DEFAULT_ACCOUNT_ENV = {
     "openclaw-weixin": {},
 }
 DEFAULT_CHANNEL_ACCOUNT = "default"
+LOOPBACK_HOST = "127.0.0.1"
 # Teams credentials that a named account doesn't inherit from the channel
 # root (OpenClaw 2026.11.13 adds Teams accounts; 2026.9.34 rejects them).
 TEAMS_ACCOUNT_IDENTITY_FIELDS = frozenset({"appId", "appPassword"})
@@ -551,6 +564,20 @@ def _validate_channel_accounts(
             "OpenClaw channel has no enabled account; disable the channel instead",
             f"{field}.accounts",
         )
+    fallbacks = set(CHANNEL_DEFAULT_ACCOUNT_ENV[name].values())
+    for account_id, account in accounts.items():
+        if _account_key(account_id) == DEFAULT_CHANNEL_ACCOUNT:
+            continue
+        reused = sorted(_secret_ref_env_names(account) & fallbacks)
+        if reused:
+            # OpenClaw would also give that value to an implicit default
+            # account, starting a bot the configuration never selected.
+            raise _channel_error(
+                "OpenClaw named channel accounts cannot reference the native "
+                "default-account variables; use another variable name",
+                f"{field}.accounts.{account_id}",
+                env=reused,
+            )
     for account_id, account in enabled:
         fallback = (
             CHANNEL_DEFAULT_ACCOUNT_ENV[name]
@@ -605,6 +632,12 @@ def _validate_channel_binding(
     accounts = channel.get("accounts") or {}
     known = {_account_key(name) for name in accounts}
     known.add(_account_key(_default_account_id(channel)))
+    if isinstance(accounts, dict):
+        # Root credentials can add an implicit default account.
+        known.update(
+            _account_key(name)
+            for name, _ in _enabled_accounts(channel_name, channel, accounts)
+        )
     if _account_key(account_id) not in known:
         raise _channel_error(
             "OpenClaw channel binding must match a configured account",
@@ -720,10 +753,16 @@ def _enabled_channels(
     WeChat account ids come from QR login state, not from the configuration,
     so startup waits for the accounts its status reports.
     """
-    channels = (channel_config or {}).get("channels", {})
+    channels = (channel_config or {}).get("channels")
+    if not isinstance(channels, dict):
+        return {}
     expected: dict[str, set[str]] = {}
     for name, channel in channels.items():
-        if name not in SUPPORTED_CHANNELS or not _channel_enabled(channel):
+        if (
+            name not in SUPPORTED_CHANNELS
+            or not isinstance(channel, dict)
+            or not _channel_enabled(channel)
+        ):
             continue
         if name == "openclaw-weixin":
             expected[name] = set()
@@ -1445,9 +1484,7 @@ def _openclaw_config(
     result["agents"]["entries"] = {agent_id: {}}
     if config.instructions is not None and config.instructions.system is not None:
         result["agents"]["defaults"]["contextInjection"] = "never"
-        if _native_interfaces_enabled(
-            config.harness.settings if config.harness else {}
-        ):
+        if _native_chat_enabled(config.harness.settings if config.harness else {}):
             result["plugins"] = {
                 "load": {
                     "paths": [str(Path(__file__).with_name("native_config").resolve())]
@@ -1528,12 +1565,35 @@ def _openclaw_config(
         # Managed runtimes and prepared services both host the channels on
         # the Gateway they start from this configuration.
         result.update(channel_config)
+        _bind_teams_listener_to_loopback(result["channels"], openclaw_version)
     if openclaw_version == "2026.11.13":
         for entry in result.get("plugins", {}).get("entries", {}).values():
             hooks = entry.get("hooks", {})
             if "allowPromptInjection" in hooks:
                 hooks["allowPromptModification"] = hooks.pop("allowPromptInjection")
     return result
+
+
+def _bind_teams_listener_to_loopback(
+    channels: dict[str, Any], openclaw_version: str
+) -> None:
+    """Keep Teams' separate callback listener on loopback unless set otherwise.
+
+    OpenClaw 2026.9.34 opens that listener on port 3978 of every interface
+    when ``legacyWebhook`` is unset; 2026.11.13 opens none by default. A
+    listener without ``host`` binds every interface on both releases.
+    """
+    teams = channels.get("msteams")
+    if not isinstance(teams, dict) or not _channel_enabled(teams):
+        return
+    if openclaw_version == "2026.9.34" and "legacyWebhook" not in teams:
+        teams["legacyWebhook"] = {"port": 3978, "host": LOOPBACK_HOST}
+    accounts = teams.get("accounts")
+    targets = [teams, *(accounts.values() if isinstance(accounts, dict) else ())]
+    for target in targets:
+        listener = target.get("legacyWebhook") if isinstance(target, dict) else None
+        if isinstance(listener, dict) and "host" not in listener:
+            listener["host"] = LOOPBACK_HOST
 
 
 async def _wait_for_channels(
@@ -2115,7 +2175,7 @@ class OpenClawRuntime:
                 if reason == "agent_exited"
                 else "unknown"
                 if config is not None
-                and _native_interfaces_enabled(
+                and _native_chat_enabled(
                     config.harness.settings if config.harness else {}
                 )
                 else (
@@ -3197,7 +3257,7 @@ class OpenClawRuntime:
         instruction = (
             self._config.instructions.system if self._config.instructions else None
         )
-        if instruction is not None and not _native_interfaces_enabled(
+        if instruction is not None and not _native_chat_enabled(
             self._config.harness.settings if self._config.harness else {}
         ):
             messages.append({"role": "system", "content": instruction.content})

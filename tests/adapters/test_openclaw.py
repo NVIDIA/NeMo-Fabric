@@ -1486,6 +1486,12 @@ _DELETE = object()
             "channels.msteams.accounts.sales.appPassword",
             id="teams-account-inherits-root-password",
         ),
+        pytest.param(
+            "channels.telegram.accounts.alerts.botToken",
+            _env_ref("TELEGRAM_BOT_TOKEN"),
+            "channels.telegram.accounts.alerts",
+            id="named-account-uses-fallback-variable",
+        ),
     ],
 )
 def test_openclaw_rejects_unsupported_channel_config(
@@ -1560,6 +1566,7 @@ def test_openclaw_rejects_unsupported_channel_config(
             "channels.msteams",
             {
                 "tenantId": "tenant",
+                "legacyWebhook": {"port": 3978, "host": "127.0.0.1"},
                 "accounts": {
                     "sales": {
                         "appId": "sales-app",
@@ -1568,6 +1575,11 @@ def test_openclaw_rejects_unsupported_channel_config(
                 },
             },
             id="teams-account-with-own-identity",
+        ),
+        pytest.param(
+            "channels.telegram.defaultAccount",
+            "alerts",
+            id="default-account-selects-named-account",
         ),
     ],
 )
@@ -1579,6 +1591,14 @@ def test_openclaw_accepts_native_channel_config(
     value: object,
 ):
     _set_path(channel_config, path, value)
+    if path == "channels.telegram.defaultAccount":
+        # The root token still adds an implicit default account to bind.
+        channel_config["bindings"].append(
+            {
+                "agentId": "default",
+                "match": {"channel": "telegram", "accountId": "default"},
+            }
+        )
     config = _config(mock_openclaw)
     assert config.harness is not None
     config.harness.settings["channel_config"] = channel_config
@@ -1587,6 +1607,110 @@ def test_openclaw_accepts_native_channel_config(
 
     assert generated["channels"] == channel_config["channels"]
     assert generated["bindings"] == channel_config["bindings"]
+
+
+@pytest.mark.parametrize(
+    ("version", "teams", "listeners"),
+    [
+        pytest.param(
+            "2026.9.34",
+            {},
+            {"root": {"port": 3978, "host": "127.0.0.1"}},
+            id="default-listener-on-loopback",
+        ),
+        pytest.param("2026.11.13", {}, {"root": None}, id="no-default-listener"),
+        pytest.param(
+            "2026.11.13",
+            {
+                "legacyWebhook": {"port": 3978},
+                "accounts": {"sales": {"legacyWebhook": {"port": 3979}}},
+            },
+            {
+                "root": {"port": 3978, "host": "127.0.0.1"},
+                "sales": {"port": 3979, "host": "127.0.0.1"},
+            },
+            id="listener-without-host",
+        ),
+        pytest.param(
+            "2026.9.34",
+            {"legacyWebhook": {"port": 3978, "host": "0.0.0.0"}},
+            {"root": {"port": 3978, "host": "0.0.0.0"}},
+            id="explicit-host-kept",
+        ),
+        pytest.param(
+            "2026.9.34", {"legacyWebhook": False}, {"root": False}, id="disabled"
+        ),
+        pytest.param(
+            "2026.9.34", {"enabled": False}, {"root": None}, id="disabled-channel"
+        ),
+    ],
+)
+def test_openclaw_teams_callback_listener_defaults_to_loopback(
+    mock_openclaw: Path,
+    tmp_path: Path,
+    version: str,
+    teams: dict[str, object],
+    listeners: dict[str, object],
+):
+    teams = {
+        "appId": "app",
+        "appPassword": _env_ref("MSTEAMS_APP_PASSWORD"),
+        "tenantId": "tenant",
+        **teams,
+    }
+    if "accounts" in teams:
+        teams["accounts"]["sales"].update(
+            {"appId": "sales", "appPassword": _env_ref("MSTEAMS_SALES_PASSWORD")}
+        )
+    config = _config(mock_openclaw)
+    assert config.harness is not None
+    config.harness.settings["channel_config"] = {
+        "channels": {"msteams": teams},
+        "bindings": [{"agentId": "default", "match": {"channel": "msteams"}}],
+    }
+
+    generated = _generated(config, tmp_path, openclaw_version=version)
+
+    channel = generated["channels"]["msteams"]
+    assert channel.get("legacyWebhook") == listeners["root"]
+    if "sales" in listeners:
+        assert channel["accounts"]["sales"]["legacyWebhook"] == listeners["sales"]
+
+
+async def test_openclaw_channels_receive_the_shared_system_instruction(
+    mock_openclaw: Path, tmp_path: Path
+):
+    capture = tmp_path / "config.json"
+    request_capture = tmp_path / "request.json"
+    os.environ["FAKE_OPENCLAW_CAPTURE"] = str(capture)
+    os.environ["FAKE_OPENCLAW_REQUEST"] = str(request_capture)
+    os.environ["TELEGRAM_BOT_TOKEN"] = "telegram-token"
+    config = _config(mock_openclaw)
+    assert config.harness is not None
+    config.harness.settings["channel_config"] = {
+        "channels": {"telegram": {}},
+        "bindings": [{"agentId": "default", "match": {"channel": "telegram"}}],
+    }
+    runtime = adapter.OpenClawRuntime()
+    await _start(runtime, tmp_path, config)
+    try:
+        result = await runtime.invoke(
+            AgentRunRequest(input="Check shared configuration."), _context(tmp_path)
+        )
+        assert result.status == "succeeded"
+        request = json.loads(request_capture.read_text())
+        # The Gateway hook injects the instruction for SDK and channel turns.
+        assert [message["role"] for message in request["messages"]] == ["user"]
+        generated = json.loads(capture.read_text())
+        assert generated["plugins"]["entries"]["fabric-shared-config"]["config"] == {
+            "agentId": "default",
+            "systemInstruction": "Be concise.",
+        }
+        # Channel turns don't pass through NeMo Fabric, so activity is unknown.
+        assert (await runtime.check("ready"))["activity"] == "unknown"
+        assert not _dashboard_token(tmp_path).parent.exists()
+    finally:
+        await runtime.stop()
 
 
 def test_openclaw_disabled_account_needs_no_credentials(

@@ -175,7 +175,7 @@ Create and manage saved scheduled jobs with `openclaw automations`.
 
 OpenClaw's [derived-port mapping](https://docs.openclaw.ai/gateway/multiple-gateways#port-mapping-derived) uses `base_port + 2` for browser control and allocates browser CDP ports from `base_port + 11` through `base_port + 110`. Set `port_range` when the consumer reserves a port range before configuring NeMo Fabric; the adapter selects a base whose complete derived footprint fits inside that range. The adapter verifies only that `base_port` and `base_port + 2` are available before startup. OpenClaw allocates the CDP ports on demand instead of reserving the complete range, so the adapter cannot guarantee that those ports will still be available when OpenClaw needs them. Keep the configured range reserved for the lifetime of the runtime when using OpenClaw browser features.
 
-With native interfaces enabled, one Gateway owns all four client paths. A small adapter-owned plugin adds the configured instruction for the selected agent through the public `before_prompt_build` hook while preserving OpenClaw's native prompt and tool guidance. SDK requests omit duplicate instruction injection in that mode; SDK-only and service behavior are preserved. The existing `replace` mode selects the Fabric instruction without replacing OpenClaw's internal prompt. Model, workspace, tools, MCP, and skill configuration are shared; native responses remain native.
+With native interfaces enabled, one Gateway owns all four client paths. A small adapter-owned plugin adds the configured instruction for the selected agent through the public `before_prompt_build` hook while preserving OpenClaw's native prompt and tool guidance. The plugin also loads when an enabled [chat channel](#configure-chat-channels) is configured, so channel turns receive the instruction. SDK requests omit duplicate instruction injection in that mode; SDK-only and service behavior are preserved. The existing `replace` mode selects the Fabric instruction without replacing OpenClaw's internal prompt. Model, workspace, tools, MCP, and skill configuration are shared; native responses remain native.
 
 Startup verifies the loaded hook through an authenticated, model-free probe before publishing connection files. Missing, blocked, or mismatched hooks fail with `openclaw_shared_configuration_unavailable`. On OpenClaw 2026.11.13, the plugin requires both `allowConversationAccess` and `allowPromptModification`.
 
@@ -183,7 +183,7 @@ After readiness, private `interfaces/gateway.json` discovery references `dashboa
 
 Refer to the [four-path architecture](../../../docs/integrations/harness/openclaw/openclaw.mdx) and [repeatable examples](../../../examples/interfaces/openclaw/README.md). Native OpenTelemetry is not supported. For NeMo Relay telemetry, refer to [NeMo Relay Telemetry](#nemo-relay-telemetry).
 
-With native browser or terminal access enabled, runtime activity is `unknown`; healthy endpoints can still pass normalized checks. SDK invocation state alone cannot account for native work.
+With native browser or terminal access or an enabled chat channel, runtime activity is `unknown`; healthy endpoints can still pass normalized checks. SDK invocation state alone cannot account for native work.
 
 ### Plugins
 
@@ -516,12 +516,16 @@ Before start, NeMo Fabric checks the following:
   enabled account. For Telegram, Discord, and Slack, credentials on the channel
   root also start an implicit `default` account beside the named accounts,
   as OpenClaw does. OpenClaw 2026.11.13 adds Teams `accounts`, which
-  2026.9.34 rejects. A named Teams account needs its own `appId` and
-  `appPassword` and doesn't inherit `legacyWebhook`; a root `appId` or
-  `appPassword` starts an implicit `default` account.
+  2026.9.34 rejects. A named Teams account needs its own `appId` and, unless
+  it uses `"authType": "federated"`, its own `appPassword`; it doesn't inherit
+  `legacyWebhook`. A root `appId` or `appPassword` starts an implicit
+  `default` account. A named account can't reference a native fallback
+  variable such as `TELEGRAM_BOT_TOKEN`, which OpenClaw would also give to the
+  `default` account.
 - Every binding, and every native `agentId` inside `channels` such as a
   Telegram topic route, targets `agent_id`. Each binding matches a configured
-  channel and, when it names one, a configured account or the default account.
+  channel and, when it names one, a configured account, the default account,
+  or the implicit `default` account.
 - At start, every variable that an enabled channel or account reads is set in
   the runtime environment. That includes the native fallback variable for the
   `default` account without a reference. Disabled channels and accounts
@@ -564,8 +568,12 @@ loopback on a selected port, so the Teams example sets the native
 `legacyWebhook` listener to the fixed loopback endpoint `127.0.0.1:3978`. The
 deployment supplies the public HTTPS route to that listener, for example
 through an ingress or a tunnel, and must forward Microsoft's `Authorization`
-header unchanged. Without `legacyWebhook`, OpenClaw listens on port 3978 on all
-interfaces.
+header unchanged. NeMo Fabric keeps that listener on loopback: a
+`legacyWebhook` without `host` gets `127.0.0.1`, and on OpenClaw 2026.9.34,
+which otherwise listens on port 3978 on all interfaces when `legacyWebhook` is
+unset, the adapter sets `127.0.0.1:3978`. To listen more broadly, set `host`
+explicitly; `legacyWebhook: false` turns the listener off. OpenClaw 2026.11.13
+opens no separate listener unless `legacyWebhook` is set.
 
 WeChat accounts come from QR login, which Tencent's plugin stores in the
 OpenClaw state directory, not from environment variables. Run the runtime with
