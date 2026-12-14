@@ -269,8 +269,14 @@ class InterfaceChildren:
                 await _wait_healthy(child, deadline)
             if messaging_platforms:
                 for child in self._children[:-1]:
+                    await _wait_healthy(child, deadline)
+                for child in self._children:
                     if child.platforms:
-                        await _wait_healthy(child, deadline)
+                        gateway_state, states = child.channel_status()
+                        if gateway_state != "running" or any(
+                            state != "connected" for state in states
+                        ):
+                            await _wait_healthy(child, deadline)
                 for child in self._children:
                     if child.process.returncode is not None:
                         raise lifecycle.LifecycleError(

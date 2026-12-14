@@ -81,8 +81,6 @@ def messaging_child_environment(
         "HERMES_HOME": str(hermes_home),
         "HERMES_CONFIG_BACKEND": "file",
     }
-    if agent_config is not None and agent_config.mcp is not None:
-        validate_messaging_mcp_environment(agent_config, child_environment)
     resolved_identifiers = {}
     for platform, key, name, value in configured_identifiers:
         # Hermes can require the identifier and token together in the
@@ -98,15 +96,35 @@ def messaging_child_environment(
                 metadata={"platform": platform, "identifier": key},
             )
         resolved_identifiers[name] = resolved
-    return child_environment | resolved_identifiers
+    if agent_config is not None and agent_config.mcp is not None:
+        rewritten = {
+            name
+            for name, value in resolved_identifiers.items()
+            if child_environment.get(name) != value
+        }
+        validate_messaging_mcp_environment(agent_config, child_environment, rewritten)
+    child_environment.update(resolved_identifiers)
+    if "weixin" in platforms:
+        account_id = child_environment.get("WEIXIN_ACCOUNT_ID", "").strip()
+        if account_id in {".", ".."} or any(
+            character in account_id for character in ("/", "\\", "\x00")
+        ):
+            raise lifecycle.LifecycleError(
+                "hermes_invalid_messaging_identifier",
+                "A Weixin account ID must be a single path component",
+                metadata={"platform": "weixin", "identifier": "account_id"},
+            )
+    return child_environment
 
 
 def validate_messaging_mcp_environment(
-    agent_config: AgentConfig, child_environment: dict[str, str]
+    agent_config: AgentConfig,
+    child_environment: dict[str, str],
+    rewritten_identifiers: set[str],
 ) -> None:
     """Reject MCP references that gateway startup would remove or overwrite."""
     assert agent_config.mcp is not None
-    reserved = {MESSAGING_MODEL_KEY_ENV}
+    reserved = {MESSAGING_MODEL_KEY_ENV, *rewritten_identifiers}
     if agent_config.models:
         model = _selected_model(agent_config)
         provider_key = PROVIDER_DEFAULT_API_KEY_ENV.get(str(model.provider or "").lower())
@@ -117,13 +135,19 @@ def validate_messaging_mcp_environment(
     )
     for server_name, server in agent_config.mcp.servers.items():
         values = (
-            server.url,
+            os.path.expandvars(server.url),
             *server.args,
             *server.env.values(),
             *server.custom_headers.values(),
         )
         authentication = server.authentication
-        names = set()
+        # The builder expands the target in the host. Still reject reserved
+        # names there because startup can bind them after this check.
+        names = {
+            braced or bare
+            for braced, bare in reference.findall(server.url)
+            if (braced or bare) in reserved
+        }
         if isinstance(authentication, McpOAuth2Config):
             values += (
                 authentication.client_id or "",
@@ -132,11 +156,15 @@ def validate_messaging_mcp_environment(
             )
             if secret_env := authentication.client_secret_env:
                 names.add(secret_env)
-        names.update(
-            braced or bare
-            for value in values
-            for braced, bare in reference.findall(value)
-        )
+        for value in values:
+            for braced, bare in reference.findall(value):
+                names.add(braced or bare)
+                if braced and not child_environment.get(braced) and braced not in reserved:
+                    raise lifecycle.LifecycleError(
+                        "hermes_messaging_mcp_credential_conflict",
+                        "Supply the MCP environment value to the Hermes messaging runtime",
+                        metadata={"server": server_name, "env": braced},
+                    )
         for name in sorted(names):
             if name in reserved or (
                 name.startswith(MESSAGING_ENV_PREFIXES) and name not in child_environment
@@ -337,7 +365,9 @@ def disabled_toolsets(config: AgentConfig) -> list[str]:
     return config.tools.blocked if config.tools is not None else []
 
 
-def _interface_model(model_config: AgentModelConfig, key_env: str) -> dict[str, Any]:
+def _interface_model(
+    model_config: AgentModelConfig, key_env: str, *, messaging_enabled: bool
+) -> dict[str, Any]:
     """Return the model section Hermes's own processes read from config.yaml.
 
     Fabric's embedded agent receives the endpoint and key as arguments; the
@@ -353,7 +383,7 @@ def _interface_model(model_config: AgentModelConfig, key_env: str) -> dict[str, 
     provider = str(model_config.provider or "").lower()
     messaging_default_url = (
         MESSAGING_PROVIDER_DEFAULT_URLS.get(provider)
-        if key_env == MESSAGING_MODEL_KEY_ENV
+        if messaging_enabled
         else None
     )
     base_url = model_config.base_url or messaging_default_url
@@ -372,7 +402,7 @@ def _interface_model(model_config: AgentModelConfig, key_env: str) -> dict[str, 
             "provider": model_config.provider,
             "default": model_config.model,
             "base_url": model_config.base_url,
-            "key_env": key_env if key_env == MESSAGING_MODEL_KEY_ENV else None,
+            "key_env": key_env if messaging_enabled else None,
         }
     )
 
@@ -441,10 +471,11 @@ def build_hermes_config(
     }
 
     if interfaces:
-        key_env = native_model_key_env(
-            model_config, messaging_enabled=bool(messaging_platforms(settings))
+        messaging_enabled = bool(messaging_platforms(settings))
+        key_env = native_model_key_env(model_config, messaging_enabled=messaging_enabled)
+        config["model"] = _interface_model(
+            model_config, key_env, messaging_enabled=messaging_enabled
         )
-        config["model"] = _interface_model(model_config, key_env)
         if config["model"].get("provider") == "custom" and (
             base_url := config["model"].get("base_url")
         ):

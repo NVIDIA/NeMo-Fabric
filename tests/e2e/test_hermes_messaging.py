@@ -130,7 +130,8 @@ async def test_hermes_telegram_receives_and_replies(
                     },
                     "telegram": {
                         "allow_from": ["71001"],
-                        "allowed_chats": [-71003] if sdk_enabled else ["-71003"],
+                        "group_allow_from": ["71001"],
+                        "allowed_chats": [-71003] if api_enabled else ["-71003"],
                         "require_mention": False,
                     },
                     "tools": {"tool_search": {"enabled": "off"}},
@@ -188,11 +189,12 @@ async def test_hermes_telegram_receives_and_replies(
         native_config = yaml.safe_load(config_text)
         assert native_config["platforms"]["discord"] == {"enabled": False}
         assert native_config["telegram"]["allowed_chats"] == (
-            [-71003] if sdk_enabled else ["-71003"]
+            [-71003] if api_enabled else ["-71003"]
         )
         for sequence, user_id, chat, body in (
             (1, 71002, {"id": 71002, "type": "private"}, "denied-telegram-message"),
-            (2, 71001, {"id": -71003, "type": "group"}, "allowed-telegram-message"),
+            (2, 71004, {"id": -71003, "type": "group"}, "denied-group-message"),
+            (3, 71001, {"id": -71003, "type": "group"}, "allowed-telegram-message"),
         ):
             updates.put(
                 {
@@ -216,18 +218,19 @@ async def test_hermes_telegram_receives_and_replies(
                 if reply["text"] == "Fabric channel reply":
                     break
         assert str(reply["chat_id"]) == "-71003"
-        # The two chats can run concurrently. Wait for Hermes to reject the
-        # private sender before checking which messages reached the model.
+        # Wait until Hermes rejects both senders before inspecting model calls.
         async with asyncio.timeout(10):
-            while not any(
-                "unauthorized user" in line.lower() and "71002" in line
-                for path in (home / "logs").glob("*.log")
-                for line in path.read_text(encoding="utf-8").splitlines()
-            ):
-                await asyncio.sleep(0.1)
+            for denied_sender in ("71002", "71004"):
+                while not any(
+                    "unauthorized user" in line.lower() and denied_sender in line
+                    for path in (home / "logs").glob("*.log")
+                    for line in path.read_text(encoding="utf-8").splitlines()
+                ):
+                    await asyncio.sleep(0.1)
         payloads = requests.get(f"{api_server}/_requests", timeout=5).json()
         assert "allowed-telegram-message" in json.dumps(payloads)
         assert "denied-telegram-message" not in json.dumps(payloads)
+        assert "denied-group-message" not in json.dumps(payloads)
         headers = requests.get(
             f"{api_server}/_chat_authorization_headers", timeout=5
         ).json()

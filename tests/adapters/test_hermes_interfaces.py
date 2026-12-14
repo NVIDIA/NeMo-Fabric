@@ -354,7 +354,9 @@ def test_messaging_model_key_cannot_be_used_as_mcp_oauth_client_id(tmp_path):
     assert error.value.code == "hermes_messaging_mcp_credential_conflict"
 
 
-@pytest.mark.parametrize("env_name", ["OPENAI_API_KEY", "SLACK_MCP_TOKEN"])
+@pytest.mark.parametrize(
+    "env_name", ["OPENAI_API_KEY", "SLACK_MCP_TOKEN", "TEAMS_CLIENT_ID"]
+)
 def test_messaging_rejects_mcp_headers_with_conflicting_variables(tmp_path, env_name):
     config = AgentConfig.from_mapping(
         {
@@ -376,13 +378,45 @@ def test_messaging_rejects_mcp_headers_with_conflicting_variables(tmp_path, env_
             },
         }
     )
-    settings = {"platforms": {"telegram": {"enabled": True}}}
+    settings = {
+        "platforms": {
+            "telegram": {"enabled": True},
+            "teams": {"enabled": True, "extra": {"client_id": "configured-app"}},
+        }
+    }
     with pytest.raises(adapter.lifecycle.LifecycleError) as error:
         adapter.configuration.messaging_child_environment(
-            {env_name: "test-mcp-secret"}, ("telegram",), tmp_path, settings, config
+            {env_name: "test-mcp-secret"}, ("telegram", "teams"), tmp_path, settings, config
         )
     assert error.value.code == "hermes_messaging_mcp_credential_conflict"
     assert "test-mcp-secret" not in str(error.value)
+
+
+def test_messaging_allows_host_expanded_mcp_target(tmp_path, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_MCP_BIN", "/opt/mcp/server")
+    config = AgentConfig.from_mapping(
+        {"mcp": {"servers": {"example": {"transport": "stdio", "url": "$TELEGRAM_MCP_BIN"}}}}
+    )
+    settings = {"platforms": {"telegram": {"enabled": True}}}
+    child_environment = adapter.configuration.messaging_child_environment(
+        dict(os.environ), ("telegram",), tmp_path, settings, config
+    )
+    assert "TELEGRAM_MCP_BIN" not in child_environment
+    server = config.mcp.servers["example"]
+    assert configuration.hermes_mcp_server_config(server)["command"] == "/opt/mcp/server"
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_messaging_rejects_weixin_account_path(tmp_path, configured):
+    extra = {"account_id": "../other-profile"} if configured else {}
+    settings = {"platforms": {"weixin": {"enabled": True, "extra": extra}}}
+    inherited_id = "paired-account" if configured else "../other-profile"
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        adapter.configuration.messaging_child_environment(
+            {"WEIXIN_ACCOUNT_ID": inherited_id}, ("weixin",), tmp_path, settings
+        )
+    assert error.value.code == "hermes_invalid_messaging_identifier"
+    assert "other-profile" not in str(error.value)
 
 
 def test_messaging_identifier_expands_once(tmp_path):
@@ -493,6 +527,15 @@ async def test_messaging_readiness_ignores_retained_gateway_state(tmp_path):
     os.utime(status, ns=(fresh_timestamp, fresh_timestamp))
     assert await child.ready()
 
+    record = data["platforms"]["telegram"]
+    for field in ("writer_pid", "writer_start_time"):
+        original = record[field]
+        record[field] = original + 1
+        status.write_text(json.dumps(data), encoding="utf-8")
+        os.utime(status, ns=(fresh_timestamp, fresh_timestamp))
+        assert not await child.ready()
+        record[field] = original
+
 
 async def test_messaging_readiness_requires_recent_gateway_heartbeat(
     tmp_path, monkeypatch
@@ -531,9 +574,17 @@ async def test_messaging_readiness_requires_recent_gateway_heartbeat(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="managed Hermes gateways require POSIX")
-async def test_messaging_readiness_rejects_nonregular_status_file(tmp_path):
+async def test_messaging_readiness_rejects_nonregular_status_file(tmp_path, monkeypatch):
     status = tmp_path / "gateway_state.json"
     os.mkfifo(status)
+    open_descriptor = os.open
+
+    def require_nonblocking(path, flags, *args, **kwargs):
+        if path == status:
+            assert flags & os.O_NONBLOCK
+        return open_descriptor(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(interfaces.os, "open", require_nonblocking)
     child = interfaces._Child(
         "gateway",
         None,

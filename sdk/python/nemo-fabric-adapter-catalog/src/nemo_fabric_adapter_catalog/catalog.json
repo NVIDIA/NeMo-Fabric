@@ -1878,7 +1878,7 @@
                   "items": {
                     "anyOf": [
                       {
-                        "pattern": "[^\\s,]",
+                        "pattern": "^[^,]*[^\\s,][^,]*$",
                         "type": "string"
                       },
                       {
@@ -1995,6 +1995,22 @@
                 }
               },
               "type": "object"
+            },
+            "telegramChatTopicIds": {
+              "anyOf": [
+                {
+                  "pattern": "^\\s*-?[0-9]+:[0-9]+(\\s*,\\s*-?[0-9]+:[0-9]+)*\\s*$",
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "pattern": "^\\s*-?[0-9]+:[0-9]+\\s*$",
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ],
+              "description": "Telegram chat and topic ID pairs."
             }
           },
           "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2441,7 +2457,7 @@
                           "$ref": "#/$defs/messagingIds"
                         },
                         "free_response_topics": {
-                          "$ref": "#/$defs/messagingIds"
+                          "$ref": "#/$defs/telegramChatTopicIds"
                         },
                         "group_allow_from": {
                           "$ref": "#/$defs/messagingIds"
@@ -2771,7 +2787,7 @@
                   "$ref": "#/$defs/messagingIds"
                 },
                 "free_response_topics": {
-                  "$ref": "#/$defs/messagingIds"
+                  "$ref": "#/$defs/telegramChatTopicIds"
                 },
                 "group_allow_from": {
                   "$ref": "#/$defs/messagingIds"
@@ -2896,7 +2912,7 @@
         "name": "nemo-fabric-adapters-hermes",
         "version": "0.8.0"
       },
-      "sha256": "f650621b28ba130ce2e094d7221fa4a7c94061e05f339dd151f1985ef80c0f59",
+      "sha256": "6d76c5f12e5975678207a828d2dc00503c725e235b1d6c62423f06ae75540340",
       "source": "adapters/python/hermes/hermes.fabric-adapter.json"
     },
     "nvidia.fabric.kilo": {
