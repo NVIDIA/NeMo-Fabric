@@ -629,6 +629,11 @@ test-python:
     fi
     uv run --no-sync pytest
 
+# Run FreeHand tests in an environment with the separately installed harness.
+test-freehand:
+    uv run --no-sync python -c 'from importlib.metadata import version; assert version("freehand-ai") == "0.1.2"'
+    uv run --no-sync pytest tests/adapters/test_freehand*.py tests/e2e/test_freehand.py -q
+
 # Run the Rust workspace test suite using the locked dependency set.
 test-rust:
     cargo test --workspace --locked
