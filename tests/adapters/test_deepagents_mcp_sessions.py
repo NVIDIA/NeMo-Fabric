@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from dataclasses import field
 from pathlib import Path
@@ -351,3 +352,66 @@ async def test_failed_start_closes_the_session(
     assert len(stateful_server.initialized) == 1
     assert stateful_server.terminated == stateful_server.initialized
     assert stateful_server.live_sessions() == 0
+
+
+async def test_failed_tool_load_closes_the_session(
+    tmp_path, stateful_server, script_models, monkeypatch
+):
+    import langchain_mcp_adapters.tools as mcp_tools
+
+    async def fail_load(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("tool listing failed")
+
+    script_models.append([_done()])
+    monkeypatch.setattr(mcp_tools, "load_mcp_tools", fail_load)
+    runtime = await Runtime(tmp_path / "a", "rt-a", stateful_server.url).start()
+    try:
+        # The server is reported as unavailable and its session is not kept.
+        assert runtime.runtime._mcp_sessions == []
+        assert [entry["name"] for entry in runtime.runtime._mcp_unavailable] == [
+            "state"
+        ]
+        assert len(stateful_server.initialized) == 1
+        assert stateful_server.terminated == stateful_server.initialized
+        assert stateful_server.live_sessions() == 0
+    finally:
+        await runtime.runtime.stop()
+
+
+async def test_open_gives_up_when_initialize_never_answers(monkeypatch):
+    import langchain_mcp_adapters.sessions as mcp_sessions
+
+    @asynccontextmanager
+    async def hung_session(_connection: Any) -> AsyncIterator[Any]:
+        await asyncio.Event().wait()
+        yield None
+
+    monkeypatch.setattr(mcp_sessions, "create_session", hung_session)
+    monkeypatch.setattr(adapter, "MCP_DISCOVERY_TIMEOUT_SECONDS", 0.05)
+    holder = adapter.PersistentMcpSession(
+        "state", {"transport": "streamable_http", "url": "http://127.0.0.1:9/mcp"}
+    )
+    with pytest.raises(TimeoutError):
+        await holder.session()
+    assert holder._owner is None
+    await asyncio.wait_for(holder.close(), timeout=1)
+
+
+async def test_close_cancels_a_session_task_that_does_not_exit(monkeypatch):
+    monkeypatch.setattr(adapter, "MCP_SESSION_CLOSE_GRACE_SECONDS", 0.05)
+    holder = adapter.PersistentMcpSession(
+        "state", {"transport": "streamable_http", "url": "http://127.0.0.1:9/mcp"}
+    )
+
+    async def ignore_release() -> None:
+        await asyncio.Event().wait()
+
+    owner = asyncio.create_task(ignore_release())
+    holder._owner = owner
+    holder._release = asyncio.Event()
+    holder._session = object()
+
+    await asyncio.wait_for(holder.close(), timeout=1)
+    assert owner.done()
+    with pytest.raises(RuntimeError, match="closed"):
+        await holder.session()

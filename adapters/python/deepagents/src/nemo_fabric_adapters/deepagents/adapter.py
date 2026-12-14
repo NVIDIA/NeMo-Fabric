@@ -833,7 +833,11 @@ class PersistentMcpSession:
                 self._own(ready, release), name=f"fabric-mcp-session-{self.name}"
             )
             try:
-                self._session = await ready
+                # Bounded so a server that never answers initialize cannot hold
+                # the lock (and with it a runtime stop) until the SDK read timeout.
+                self._session = await asyncio.wait_for(
+                    ready, timeout=MCP_DISCOVERY_TIMEOUT_SECONDS
+                )
             except BaseException:
                 await self._shut_down()
                 raise
@@ -845,6 +849,9 @@ class PersistentMcpSession:
         try:
             async with create_session(self._connection) as session:
                 await session.initialize()
+                if ready.done():
+                    # The caller stopped waiting (timeout or cancellation).
+                    return
                 ready.set_result(session)
                 await release.wait()
         except asyncio.CancelledError:
