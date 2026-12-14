@@ -1615,7 +1615,7 @@ def test_freehand_sdk_plan_preserves_no_auth_and_harness_identity(qualification_
     )
     assert row["action"] == "run"
     assert row["model_provider"] == "openai-chat"
-    assert row["model_settings"] == {"auth": "none"}
+    assert not row.get("model_settings")
     expected = {"packages": {"freehand-ai": "0.1.2", "task-library": "1.0"}}
     assert not qualify.unchanged_install(
         expected, {"packages": {"freehand-ai": "0.1.3", "task-library": "1.0"}}

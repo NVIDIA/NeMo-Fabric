@@ -1058,20 +1058,50 @@
                 ]
               },
               "if": {
-                "properties": {
-                  "settings": {
+                "anyOf": [
+                  {
                     "properties": {
-                      "auth": {
-                        "const": "none"
+                      "settings": {
+                        "properties": {
+                          "auth": {
+                            "const": "none"
+                          }
+                        },
+                        "required": [
+                          "auth"
+                        ]
                       }
                     },
                     "required": [
-                      "auth"
+                      "settings"
+                    ]
+                  },
+                  {
+                    "not": {
+                      "required": [
+                        "api_key_env"
+                      ]
+                    },
+                    "properties": {
+                      "provider": {
+                        "enum": [
+                          "openai-chat",
+                          "openai-responses"
+                        ]
+                      },
+                      "settings": {
+                        "not": {
+                          "required": [
+                            "auth"
+                          ]
+                        }
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "base_url"
                     ]
                   }
-                },
-                "required": [
-                  "settings"
                 ]
               },
               "then": {
@@ -1573,7 +1603,7 @@
         "name": "nemo-fabric-adapters-freehand",
         "version": "0.8.0"
       },
-      "sha256": "10c88d43c83846b9e5fa4518f9c6a3eadb9bafa8222feb165864f652f79debb8",
+      "sha256": "18411c1f7a4859d14c9ea2d71a67771597266bc1143adcf667848c8598b6b013",
       "source": "adapters/python/freehand/freehand.fabric-adapter.json"
     },
     "nvidia.fabric.hermes": {

@@ -18,7 +18,7 @@ from importlib.metadata import PackageNotFoundError, version
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Thread
 from typing import Any
 
 from nemo_fabric_adapter_contract import models as contract
@@ -58,8 +58,10 @@ class FreehandRuntime:
         self._agent = None
         self._directory = None
         self._task = None
+        self._worker_finished = Event()
+        self._worker_finished.set()
+        self._cleanup_thread = None
         self._failed = False
-        self._pending_context = ""
         self._capture_artifacts = False
         self._capture_max_bytes = DEFAULT_MAX_BYTES
         self._capture_timeout_seconds = DEFAULT_TIMEOUT_SECONDS
@@ -192,9 +194,7 @@ class FreehandRuntime:
             ) from None
 
         servers = native_servers(config, workspace)
-        self._pending_context = skill_context(
-            config, payload.get("base_dir") or Path.cwd()
-        )
+        discovery_context = skill_context(config, payload.get("base_dir") or Path.cwd())
 
         # Both the editable transcript and Freehand's sibling call trace belong
         # to this temporary root. Neither survives stop; cold resume is deferred.
@@ -212,7 +212,7 @@ class FreehandRuntime:
             command = shlex.join(
                 [sys.executable, "-m", "nemo_fabric_adapters.freehand.mcp_cli"]
             )
-            self._pending_context += "\n" + note(list(servers), command)
+            discovery_context += "\n" + note(list(servers), command)
         native_config = {
             "provider": model.provider,
             "model": model.model,
@@ -227,6 +227,16 @@ class FreehandRuntime:
             **shell_policy,
             "set": {**shell_policy.get("set", {}), "FREEHAND_HOME": str(home)},
         }
+        if native_model["auth"] == "api_key":
+            # The provider keeps its credential in the adapter environment;
+            # shell commands must not inherit it or reintroduce it through set.
+            policy = native_config["shell_environment_policy"]
+            policy["exclude"] = [*shell_policy.get("exclude", []), model.api_key_env]
+            policy["set"] = {
+                key: value
+                for key, value in policy["set"].items()
+                if key.upper() != model.api_key_env.upper()
+            }
         if config.runtime and config.runtime.max_turns is not None:
             native_config["max_turns"] = config.runtime.max_turns
         sampling = {
@@ -260,7 +270,11 @@ class FreehandRuntime:
                 if instruction.mode == "append"
                 else instruction.content
             )
-            (root / "prompt.md").write_text(self._agent.prompt, encoding="utf-8")
+        # Discovery belongs to the persistent prompt, outside compactable user
+        # history, including when the caller replaces the native instructions.
+        if discovery_context.strip():
+            self._agent.prompt += "\n\n" + discovery_context.strip()
+        (root / "prompt.md").write_text(self._agent.prompt, encoding="utf-8")
 
     async def invoke(
         self,
@@ -339,14 +353,15 @@ class FreehandRuntime:
             )
         self._agent.reset_cancel()
         user_input = normalize_user_input(request.input)
-        if self._pending_context:
-            user_input = self._pending_context + "\n\n" + user_input
-            self._pending_context = ""
 
         def submit():
             started.set()
-            return self._agent.submit(user_input, clear_cancel=False)
+            try:
+                return self._agent.submit(user_input, clear_cancel=False)
+            finally:
+                self._worker_finished.set()
 
+        self._worker_finished.clear()
         task = asyncio.create_task(asyncio.to_thread(submit))
         self._task = task
         deadline = asyncio.timeout_at(invocation_deadline)
@@ -448,10 +463,30 @@ class FreehandRuntime:
             self._task = None
 
     async def stop(self) -> None:
+        self._failed = True
         if self._capture_cancel is not None:
             self._capture_cancel.set()
-        if self._agent is not None:
-            await self._abort()
+        try:
+            if self._agent is not None:
+                await self._abort()
+        finally:
+            if not self._worker_finished.is_set():
+                # A timed-out native call still owns its provider and files.
+                # Keep a cleanup owner even after the lifecycle host drops us;
+                # use thread completion rather than a cancellable asyncio task.
+                if self._cleanup_thread is None:
+                    self._cleanup_thread = Thread(
+                        target=self._cleanup_after_worker, daemon=True
+                    )
+                    self._cleanup_thread.start()
+            elif self._cleanup_thread is None:
+                self._cleanup()
+
+    def _cleanup_after_worker(self):
+        self._worker_finished.wait()
+        self._cleanup()
+
+    def _cleanup(self):
         try:
             if self._agent is not None:
                 close = getattr(self._agent.provider, "close", None)

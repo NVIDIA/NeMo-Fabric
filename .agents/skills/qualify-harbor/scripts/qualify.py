@@ -297,9 +297,7 @@ SENSITIVE_MODEL_KEY = re.compile(
 )
 
 
-def reject_model_credentials(
-    value: object, *, root: bool = True, path: tuple[str, ...] = ()
-) -> None:
+def reject_model_credentials(value: object, *, root: bool = True) -> None:
     """Reject inline credentials anywhere in model_config, as the bridge does.
 
     Only the root api_key_env reference is allowed; nested keys such as
@@ -309,22 +307,16 @@ def reject_model_credentials(
     """
     if isinstance(value, dict):
         for name, child in value.items():
-            auth_mode = (
-                path == ("settings",)
-                and name == "auth"
-                and isinstance(child, str)
-                and child in ("none", "api_key")
-            )
-            if not (
-                (root and name == "api_key_env") or auth_mode
-            ) and SENSITIVE_MODEL_KEY.search(str(name)):
+            if not (root and name == "api_key_env") and SENSITIVE_MODEL_KEY.search(
+                str(name)
+            ):
                 raise ValueError(
                     "credentials belong in an environment variable, not model_config"
                 )
-            reject_model_credentials(child, root=False, path=(*path, str(name)))
+            reject_model_credentials(child, root=False)
     elif isinstance(value, list):
         for child in value:
-            reject_model_credentials(child, root=False, path=(*path, "[]"))
+            reject_model_credentials(child, root=False)
 
 
 def validate_plan(plan: dict) -> None:
@@ -691,11 +683,6 @@ def make_plan(args: argparse.Namespace) -> dict:
                         "model_provider": "anthropic"
                         if args.endpoint_kind == "anthropic-messages"
                         else "openai-chat",
-                        **(
-                            {"model_settings": {"auth": "none"}}
-                            if not args.api_key_env
-                            else {}
-                        ),
                     }
                     if adapter_id == "nvidia.fabric.freehand" and args.bridge == "sdk"
                     else {}

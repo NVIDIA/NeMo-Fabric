@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from nemo_fabric_adapter_contract import models as contract
@@ -183,12 +183,13 @@ async def test_start_maps_config_without_inference(runtime, payload, mock_send):
     mock_send.assert_not_called()
 
 
-async def test_explicit_no_auth_does_not_use_ambient_key(payload, mock_send):
+@pytest.mark.parametrize("auth", [None, "none"])
+async def test_no_auth_does_not_use_ambient_key(payload, mock_send, auth):
     from jsonschema import Draft202012Validator
 
     model = payload["config"].models["default"]
     model.api_key_env = None
-    model.settings = {"auth": "none"}
+    model.settings = {} if auth is None else {"auth": auth}
     descriptor = json.loads(
         (ROOT / "adapters/python/freehand/freehand.fabric-adapter.json").read_text()
     )
@@ -232,6 +233,47 @@ async def test_harness_settings_control_native_output(payload):
         assert "0" * 300 in saved
         assert "0" * 300 not in shown
         assert runtime._agent.cfg["unbounded_connection_retries"] is True
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        None,
+        {"inherit": "all", "ignore_default_excludes": True},
+        {
+            "exclude": ["HIDDEN"],
+            "set": {"FREEHAND_TEST_API_KEY": "reintroduced", "VISIBLE": "kept"},
+        },
+    ],
+)
+async def test_model_credential_is_not_available_to_bash(payload, policy):
+    os.environ["VISIBLE"] = "kept"
+    os.environ["HIDDEN"] = "hidden-value"
+    if policy is not None:
+        payload["config"].harness = contract.AgentHarnessConfig(
+            settings={"shell_environment_policy": copy.deepcopy(policy)}
+        )
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        shown = runtime._agent.tool_bash(
+            {
+                "command": 'printf "key=%s visible=%s hidden=%s" "$FREEHAND_TEST_API_KEY" "$VISIBLE" "$HIDDEN"'
+            },
+            1,
+        )
+        assert "key= visible=kept" in shown
+        assert "fixture-key" not in shown
+        assert "reintroduced" not in shown
+        assert runtime._agent.credentials() == ("fixture-key", "api_key")
+        if policy is not None:
+            assert (
+                payload["config"].harness.settings["shell_environment_policy"] == policy
+            )
+            if "exclude" in policy:
+                assert "hidden-value" not in shown
     finally:
         await runtime.stop()
 
@@ -426,7 +468,7 @@ async def test_mcp_configuration_is_private_and_removed_at_stop(payload, tmp_pat
             "selected"
         }
         assert os.environ["FREEHAND_HOME"] == str(ambient)
-        assert "ambient" not in runtime._pending_context
+        assert "ambient" not in runtime._agent.prompt
     finally:
         await runtime.stop()
     assert not home.exists()
@@ -782,8 +824,9 @@ async def test_caller_cancellation_finishes_native_work(runtime, context, monkey
     assert runtime._task is None
 
 
+@pytest.mark.parametrize("stop_before_release", [False, True])
 async def test_unconfirmed_cleanup_keeps_state_until_worker_finishes(
-    runtime, context, monkeypatch, model_reply
+    runtime, context, monkeypatch, model_reply, stop_before_release
 ):
     entered, release = threading.Event(), threading.Event()
 
@@ -793,6 +836,8 @@ async def test_unconfirmed_cleanup_keeps_state_until_worker_finishes(
         return model_reply
 
     monkeypatch.setattr(runtime._agent.provider, "send", blocked_send)
+    close = MagicMock()
+    monkeypatch.setattr(runtime._agent.provider, "close", close, raising=False)
     monkeypatch.setattr(adapter, "_CLEANUP_SECONDS", 0.01)
     deadline = asyncio.timeout(None)
     monkeypatch.setattr(adapter.asyncio, "timeout_at", lambda _: deadline)
@@ -808,14 +853,54 @@ async def test_unconfirmed_cleanup_keeps_state_until_worker_finishes(
         assert caught.value.code == "cleanup_unconfirmed"
         assert root.exists()
         assert runtime._task is not None
+        if stop_before_release:
+            with pytest.raises(lifecycle.LifecycleError) as caught:
+                await runtime.stop()
+            assert caught.value.code == "cleanup_unconfirmed"
+            assert root.exists()
+            close.assert_not_called()
+            assert runtime._cleanup_thread.is_alive()
     finally:
         release.set()
         if runtime._task is not None:
             await asyncio.wait_for(asyncio.shield(runtime._task), 5)
         if not pending.done():
             await pending
+        if runtime._cleanup_thread is not None:
+            await asyncio.to_thread(runtime._cleanup_thread.join, 5)
+            assert not runtime._cleanup_thread.is_alive()
     await runtime.stop()
+    close.assert_called_once()
     assert not root.exists()
+
+
+@pytest.mark.parametrize("failure", ["abort", "provider"])
+async def test_stop_removes_idle_session_even_when_cleanup_raises(
+    runtime, monkeypatch, failure
+):
+    root = Path(runtime._directory.name)
+    close = MagicMock(
+        side_effect=RuntimeError("provider close failed")
+        if failure == "provider"
+        else None
+    )
+    monkeypatch.setattr(runtime._agent.provider, "close", close, raising=False)
+    if failure == "abort":
+        monkeypatch.setattr(
+            runtime,
+            "_abort",
+            AsyncMock(
+                side_effect=lifecycle.LifecycleError(
+                    "cleanup_unconfirmed", "abort failed"
+                )
+            ),
+        )
+    with pytest.raises((RuntimeError, lifecycle.LifecycleError)):
+        await runtime.stop()
+    close.assert_called_once()
+    assert not root.exists()
+    assert runtime._agent is None
+    assert runtime._directory is None
 
 
 async def test_concurrent_invoke_is_rejected(
@@ -1164,7 +1249,7 @@ async def test_disabled_bash_keeps_servers_without_command_note(payload):
     runtime = adapter.FreehandRuntime()
     try:
         await runtime.start(payload)
-        assert runtime._pending_context == ""
+        assert "<mcp_servers>" not in runtime._agent.prompt
         home = Path(runtime._directory.name) / "home" / "config.json"
         assert "docs" in json.loads(home.read_text())["mcp_servers"]
     finally:
@@ -1480,3 +1565,57 @@ def test_raw_chat_usage_invalid_optional_counters(usage):
     assert parsed["output"]["content"] == "done"
     assert parsed["usage"]["input_tokens"] is None
     assert parsed["usage"]["input_tokens_details"]["cached_tokens"] is None
+
+
+@pytest.mark.parametrize("mode", ["replace", "append"])
+async def test_skill_and_mcp_discovery_survive_native_compaction(
+    payload, tmp_path, mock_send, mode
+):
+    skill = tmp_path / "review" / "SKILL.md"
+    skill.parent.mkdir()
+    skill.write_text("---\nname: review\ndescription: Review code.\n---\n")
+    config = payload["config"]
+    config.skills = contract.AgentSkillConfig(paths=[skill])
+    config.mcp = contract.AgentMcpConfig(
+        servers={"docs": contract.AgentMcpServerConfig(transport="stdio", url="true")}
+    )
+    config.instructions = contract.AgentInstructionsConfig(
+        system=contract.AgentInstructionConfig(content="CUSTOM_POLICY", mode=mode)
+    )
+    config.harness = contract.AgentHarnessConfig(
+        settings={
+            "compaction": {
+                "enabled": True,
+                "threshold_tokens": 100000,
+                "keep_recent_tokens": 0,
+            }
+        }
+    )
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
+        for number in range(3):
+            result = await runtime.invoke(
+                contract.AgentRunRequest(
+                    input=f"Turn {number}: " + "old history " * 1000
+                ),
+                context,
+            )
+            assert result.status == "succeeded"
+        assert runtime._agent.compact_context(force=True)
+        result = await runtime.invoke(
+            contract.AgentRunRequest(input="Continue after compaction."), context
+        )
+        assert result.status == "succeeded"
+        prompt = runtime._agent.provider.body(runtime._agent, False)["instructions"]
+        assert prompt.count("CUSTOM_POLICY") == 1
+        assert prompt.count("<skills>") == 1
+        assert str(skill) in prompt
+        assert prompt.count("<mcp_servers>") == 1
+        assert "nemo_fabric_adapters.freehand.mcp_cli" in prompt
+        assert (runtime._agent.h / "prompt.md").read_text() == prompt
+        assert "<skills>" not in json.dumps(runtime._agent.items)
+        assert "<mcp_servers>" not in json.dumps(runtime._agent.items)
+    finally:
+        await runtime.stop()

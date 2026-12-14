@@ -10,8 +10,8 @@ metadata from the first 8,000 characters of each file; descriptions are limited
 to 500 characters. Duplicate names collapse to one entry, with the last winning.
 
 The resulting <skills> catalog lists names, descriptions, and file paths rather
-than full skill instructions. The adapter prepends it to the first invocation
-so FreeHand can read relevant files through bash as needed. Missing or unreadable
+than full skill instructions. The adapter appends it to the persistent system prompt
+so compaction preserves discovery and FreeHand can read relevant files through bash as needed. Missing or unreadable
 skills fail explicitly. Files are not copied, so their paths must be accessible
 inside the execution environment.
 
