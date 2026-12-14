@@ -118,12 +118,6 @@ def _selected_model(config: contract.AgentConfig) -> contract.AgentModelConfig:
     return model
 
 
-def _model_id(model: contract.AgentModelConfig) -> str:
-    """Return the provider-local model ID used in OpenClaw configuration."""
-
-    return model.model.removeprefix(f"{model.provider}/")
-
-
 def _validate_attach_config(config: contract.AgentConfig) -> None:
     unsupported: list[str] = []
     model = _selected_model(config)
@@ -900,7 +894,7 @@ def _openclaw_config(
     relay_plugin: openclaw_relay.RelayPlugin | None = None,
 ) -> dict[str, Any]:
     model = _selected_model(config)
-    model_id = _model_id(model)
+    model_id = model.model
     streaming_usage = model.settings.get("supports_usage_in_streaming")
     if "supports_usage_in_streaming" in model.settings and (
         type(streaming_usage) is not bool or model.base_url is None
