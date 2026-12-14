@@ -113,6 +113,7 @@ async function simulate({
   cohortChanged = false,
   cohortClosed = false,
   baseMoved = false,
+  currentHead = "latest-head",
 } = {}) {
   const cursors = [];
   const reviewCursors = [];
@@ -146,7 +147,7 @@ async function simulate({
       return files;
     }
     if (path === "/graphql") {
-      const kind = options.body.query.includes("latestOpinionatedReviews(")
+      const kind = options.body.query.includes("reviews(")
         ? "reviews"
         : "comments";
       (kind === "reviews" ? reviewCursors : cursors).push(
@@ -179,10 +180,10 @@ async function simulate({
       cohortReads++;
       if (cohortClosed && cohortReads > 1) return [];
       const prs = [
-        { number: 42, head: { sha: "latest-head" } },
+        { number: 42, head: { sha: currentHead } },
         {
           number: 43,
-          head: { sha: sharedHead ? "latest-head" : "second-head" },
+          head: { sha: sharedHead ? currentHead : "second-head" },
         },
       ];
       if (cohortChanged && cohortReads === 1) return [prs[0]];
@@ -193,7 +194,7 @@ async function simulate({
       return {
         ...pullRequest,
         base: { ref: peerBaseBranch },
-        head: { sha: sharedHead ? "latest-head" : "second-head" },
+        head: { sha: sharedHead ? currentHead : "second-head" },
       };
     }
     if (path.endsWith("/pulls/42")) {
@@ -203,7 +204,7 @@ async function simulate({
         ...pullRequest,
         state: cohortClosed ? "closed" : "open",
         base: { ref: baseMoved && lookups.length > 1 ? "release" : baseBranch },
-        head: { sha: headMoved ? "moved-head" : "latest-head" },
+        head: { sha: headMoved ? "moved-head" : currentHead },
       };
     }
     if (/\/issues\/(42|43)\/timeline\?/.test(path)) return history;
@@ -216,7 +217,7 @@ async function simulate({
         repository: { full_name: "NVIDIA/NeMo-Fabric", default_branch: "main" },
         ...event,
       },
-      ...(check === checkHead ? ["latest-head"] : []),
+      ...(check === checkHead ? [currentHead] : []),
       api,
       membership,
     ];
@@ -238,6 +239,29 @@ test("comment events publish a status on the current PR head", async () => {
     ["pending", "success"],
   );
   assert.ok(statuses.every((s) => s.path.endsWith("/statuses/latest-head")));
+});
+
+test("existing PR sign-offs carry forward to new commits without another approval", async () => {
+  for (const source of [
+    { comments: [signoff] },
+    ...["APPROVED", "COMMENTED", "CHANGES_REQUESTED"].map((state) => ({
+      reviews: [{ ...signoff, state }],
+    })),
+  ]) {
+    const statuses = [];
+    for (const currentHead of ["previous-commit", "new-commit"]) {
+      const result = await simulate({
+        ...source,
+        currentHead,
+        statuses,
+        check: checkHead,
+        membership: async () => ({ state: "active" }),
+      });
+      assert.equal(result.error, undefined);
+      assert.equal(statuses.at(-1).state, "success");
+      assert.ok(statuses.at(-1).path.endsWith(`/statuses/${currentHead}`));
+    }
+  }
 });
 
 test("retargeting during review verification cannot retain the earlier base decision", async () => {
@@ -308,23 +332,21 @@ test("checks comments beyond the first GraphQL page", async () => {
   assert.equal(statuses.at(-1).state, "success");
 });
 
-test("accepts an unedited approval review from an active dependency approver", async () => {
-  const { statuses, error } = await simulate({
-    reviews: [
-      { ...signoff, body: "Approved for Dependencies", state: "APPROVED" },
-    ],
-    membership: async () => ({ state: "active" }),
-  });
-  assert.equal(error, undefined);
-  assert.equal(statuses.at(-1).state, "success");
+test("explicit dependency sign-offs count regardless of the submitted review vote", async () => {
+  for (const state of ["APPROVED", "COMMENTED", "CHANGES_REQUESTED"]) {
+    const { statuses, error } = await simulate({
+      reviews: [{ ...signoff, body: "Approved for Dependencies", state }],
+      membership: async () => ({ state: "active" }),
+    });
+    assert.equal(error, undefined);
+    assert.equal(statuses.at(-1).state, "success");
+  }
 });
 
-test("rejects dismissed, pending, non-approval, edited, and non-member reviews", async () => {
+test("rejects dismissed, pending, edited, and non-member reviews", async () => {
   for (const patch of [
     { state: "DISMISSED" },
     { state: "PENDING" },
-    { state: "COMMENTED" },
-    { state: "CHANGES_REQUESTED" },
     { lastEditedAt: "2026-12-14T20:00:00Z" },
     { editor: { login: "writer" } },
     { body: "Not Approved for dependencies" },
@@ -449,7 +471,7 @@ test("review-only grants reject incomplete file lists and non-default bases", as
 test("reconciliation replaces review success after a missed dismissal or edit event", async () => {
   for (const patch of [
     { state: "DISMISSED" },
-    { state: "CHANGES_REQUESTED" },
+    { body: "Dependency approval withdrawn" },
     { lastEditedAt: "2026-12-14T20:00:00Z" },
   ]) {
     const statuses = [];
@@ -475,6 +497,22 @@ test("reconciliation replaces review success after a missed dismissal or edit ev
       );
     }
   }
+});
+
+test("later unrelated review feedback does not erase an explicit dependency sign-off", async () => {
+  const result = await simulate({
+    reviews: [
+      { ...signoff, state: "COMMENTED" },
+      {
+        ...signoff,
+        state: "CHANGES_REQUESTED",
+        body: "Please update the code example.",
+      },
+    ],
+    membership: async () => ({ state: "active" }),
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.statuses.at(-1).state, "success");
 });
 
 test("head evaluation continues after a peer lookup error and recovers on the next pass", async () => {

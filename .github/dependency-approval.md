@@ -7,9 +7,14 @@ SPDX-License-Identifier: Apache-2.0
 
 When `nemo-fabric-dep-approvers` has been requested, an active member must submit
 the complete phrase `Approved for dependencies` in a standalone PR comment or
-an approved review. Capitalization and surrounding whitespace are ignored.
-Edited bodies do not qualify. A review must be the author's current opinionated
-review and remain approved.
+a submitted review. Capitalization and surrounding whitespace are ignored.
+The GitHub review vote (Approve, Comment, or Request changes) is separate from
+the explicit dependency sign-off. Edited bodies, pending reviews, and dismissed
+reviews do not qualify. Later unrelated review feedback does not erase a
+matching sign-off; edit its body or dismiss that review to withdraw it.
+Pushing new commits does not itself withdraw dependency approval. Each new head
+is evaluated using the existing qualifying sign-offs on that PR; another
+approval comment is not required.
 
 A verified standalone comment is sufficient without querying reviews. Review
 approvals also require the PR to target the default branch and retain its trusted

@@ -73,7 +73,7 @@ async function readSignoffs(api, repo, number, kind) {
         query: `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
           repository(owner: $owner, name: $name) {
             pullRequest(number: $number) {
-              ${kind === "reviews" ? "reviews: latestOpinionatedReviews" : "comments"}(first: 100, after: $cursor) {
+              ${kind}(first: 100, after: $cursor) {
                 nodes { body author { login __typename } lastEditedAt editor { login } ${kind === "reviews" ? "state" : ""} }
                 pageInfo { hasNextPage endCursor }
               }
@@ -142,9 +142,12 @@ export async function run(event, api, membershipApi) {
       // A verified standalone comment remains sufficient during review API outages.
       if (result.state !== "success") {
         const reviews = await readSignoffs(api, repo, number, "reviews");
-        // A later request for changes must supersede an older approval.
+        // The explicit dependency sign-off is separate from the code-review vote.
         const signoffs = reviews.filter(
-          (review) => review.state === "APPROVED" && isSignoff(review),
+          (review) =>
+            ["APPROVED", "COMMENTED", "CHANGES_REQUESTED"].includes(
+              review.state,
+            ) && isSignoff(review),
         );
         if (signoffs.length) {
           const files = await pages(api, `${root}/pulls/${number}/files`);
