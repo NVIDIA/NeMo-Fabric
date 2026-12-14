@@ -90,7 +90,7 @@ Run the public Harbor CLI with one attempt and explicit NeMo Fabric settings:
   --n-concurrent 1 --n-attempts 1
 ```
 
-Inspect `jobs/freehand-live/result.json` and the trial's normalized NeMo Fabric result and verifier logs. The expected result is one completed trial, zero exceptions, and reward 1.0. Harbor's CLI exit code alone does not prove a trial passed. This calculator smoke does not establish full-catalog or benchmark qualification.
+Inspect `$FREEHAND_RUN_ROOT/jobs/freehand-live/result.json` and the trial's normalized NeMo Fabric result and verifier logs. The expected result is one completed trial, zero exceptions, and reward 1.0. Harbor's CLI exit code alone does not prove a trial passed. This calculator smoke does not establish full-catalog or benchmark qualification.
 
 The optional [replay helper](./run.sh) automates these steps, records source/image/wheel identities, and fails if Harbor reports a trial error. It accepts `FABRIC_WHEELS_DIR`, `FREEHAND_BASE_URL`, `FREEHAND_MODEL`, `FREEHAND_AUTH` (default `none`, or `api_key` with `MODEL_API_KEY`), and optional `HARBOR_BIN` and `FREEHAND_RUN_ROOT` environment variables.
 

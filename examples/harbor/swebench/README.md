@@ -529,7 +529,11 @@ respects model and Docker resource limits.
 
 ## Freehand
 
-The Freehand profile uses the same Django task and verifier with a separate Python 3.12 NeMo Fabric environment and `freehand-ai==0.1.2`. Benchmark commands retain the testbed Python on `PATH`. Install the [source-build prerequisites](../../../CONTRIBUTING.md#source-development), including `just` >= 1.50.0 and Rust. Build portable NeMo Fabric wheels from the committed revision in a subshell outside the shared Harbor environment:
+The Freehand profile runs the same Django task and verifier with a separate Python 3.12 NeMo Fabric environment and `freehand-ai==0.1.2`. Benchmark commands retain the testbed Python on `PATH`. Use a Linux host and run the steps below from the repository root, in the same Bash shell so the exported variables remain available.
+
+### 1. Prepare the Host and Task
+
+Install the [source-build prerequisites](../../../CONTRIBUTING.md#source-development), including `just` >= 1.50.0 and Rust. Build portable NeMo Fabric wheels from the committed revision outside the shared Harbor environment:
 
 ```bash
 (
@@ -538,7 +542,7 @@ The Freehand profile uses the same Django task and verifier with a separate Pyth
 )
 ```
 
-For both authenticated and unauthenticated runs, first export `FREEHAND_BASE_URL` to the actual model endpoint reachable from the task container. The setup below requires that URL and installs the same noneditable wheel set on the host and task:
+Create a fresh run directory, install the same seven noneditable wheels used by the task, and prepare the Django task:
 
 ```bash
 export FABRIC_WHEELS_DIR="$PWD/dist"
@@ -557,6 +561,15 @@ uv pip install --python "$FREEHAND_HOST_ENV/bin/python" \
 export HARBOR_BIN="$FREEHAND_HOST_ENV/bin/harbor"
 test -x "$HARBOR_BIN"
 bash examples/harbor/swebench/prepare_freehand_swebench.sh
+```
+
+### 2. Configure the Model
+
+Export `FREEHAND_BASE_URL` to the actual Chat Completions endpoint reachable from the task container. No-auth access is the default. For API-key access, set `FREEHAND_AUTH=api_key`, use an HTTPS `FREEHAND_BASE_URL`, and obtain `MODEL_API_KEY` through your credential source before running the block below.
+
+Select the exact served model ID. The block preserves the chosen authentication mode, generates the model JSON, and prepares the credential-reference arguments for Harbor:
+
+```bash
 export TMPDIR="$FREEHAND_SWEBENCH_RUN_ROOT/tmp"
 mkdir -p "$TMPDIR"
 export FREEHAND_MODEL="your-served-model-id"
@@ -578,6 +591,13 @@ if [[ "$FREEHAND_AUTH" == api_key ]]; then
   : "${MODEL_API_KEY:?Export MODEL_API_KEY from your credential source}"
   freehand_agent_env=(--ae 'MODEL_API_KEY=${MODEL_API_KEY}')
 fi
+```
+
+### 3. Run One Trial
+
+Run Harbor with one attempt and the prepared model configuration:
+
+```bash
 "$HARBOR_BIN" run "${freehand_agent_env[@]}" \
   --path "$FREEHAND_SWEBENCH_RUN_ROOT/task" \
   --agent nemo_fabric.integrations.harbor:FabricAgent \
@@ -591,6 +611,10 @@ fi
   --n-concurrent 1 --n-attempts 1 --force-build
 ```
 
-The default is an unauthenticated endpoint. For an authenticated run, export its HTTPS `FREEHAND_BASE_URL`, set `FREEHAND_AUTH=api_key`, and obtain `MODEL_API_KEY` through your credential source **before** running the block above. The block then generates the authenticated JSON and passes the credential reference to Harbor. Freehand's command durations and retry behavior retain their native defaults; the invocation has an explicit total deadline.
+FreeHand's command durations and retry behavior retain their native defaults. The invocation has an explicit 900-second deadline.
 
-Inspect the trial's NeMo Fabric result, native artifacts, exception information and verifier output separately. A completed integration with reward zero records an unsuccessful solution, while a missing verifier or failed invocation leaves qualification incomplete. One task does not qualify the SWE-Bench dataset. Harbor owns this task environment; this profile does not exercise OpenShell.
+### 4. Inspect the Results
+
+Open `$FREEHAND_SWEBENCH_RUN_ROOT/jobs/freehand-django/result.json` and inspect the trial's NeMo Fabric result, native artifacts, exception information, and verifier output separately. A completed integration with reward zero records an unsuccessful solution; a missing verifier or failed invocation leaves qualification incomplete.
+
+This runs one Django task, not the SWE-Bench dataset. Harbor owns the task environment; this profile does not exercise OpenShell.

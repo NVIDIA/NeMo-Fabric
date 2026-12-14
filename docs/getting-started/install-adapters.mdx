@@ -100,6 +100,8 @@ separately.
 The OpenHands adapter also omits `harness` and `full` extras. Install the bare
 adapter and the supported OpenHands packages separately.
 
+FreeHand also has no `harness` or `full` extra. Install `nemo-fabric-adapters-freehand` and the supported FreeHand release separately, following the [FreeHand installation instructions](../integrations/harness/freehand.mdx#installation).
+
 ### Select the Adapter Environment
 
 The NeMo Fabric runtime and agent harness can run in separate, locally accessible Python environments. This scenario isolates their Python dependencies while the runtime launches the adapter through the adapter environment's interpreter.
@@ -131,6 +133,7 @@ pip install nemo-fabric-adapters-claude
 pip install nemo-fabric-adapters-codex
 pip install nemo-fabric-adapters-deepagents
 pip install nemo-fabric-adapters-hermes
+pip install nemo-fabric-adapters-freehand
 pip install nemo-fabric-adapters-nooa
 pip install nemo-fabric-adapters-openclaw
 pip install nemo-fabric-adapters-openhands
@@ -157,6 +160,7 @@ For a separate runtime interpreter, follow [Install an Adapter and Harness Witho
 | Cline | [Install the Cline adapter](../integrations/harness/cline.mdx#install-cline-and-the-adapter) |
 | Codex | [Install the Codex adapter](../integrations/harness/codex.mdx#install-the-adapter) |
 | Factory Droid | [Install the Factory Droid adapter](../integrations/harness/droid.mdx#install-droid-the-sdk-and-the-adapter) |
+| FreeHand | [Install the FreeHand adapter and harness](../integrations/harness/freehand.mdx#installation) |
 | Hermes Agent | [Install the Hermes Agent adapter](../integrations/harness/hermes/hermes.mdx#install-the-adapter) |
 | Kilo Code | [Install the Kilo Code adapter](../integrations/harness/kilo.mdx#install-the-adapter) |
 | AWS Kiro | [Install the AWS Kiro adapter](../integrations/harness/kiro.mdx#install-kiro-and-the-adapter) |
@@ -188,6 +192,20 @@ pip install "nemo-fabric[harbor]"
 Install NeMo Fabric, the selected adapter, and the harness in the task environment. For a Hermes Agent task, install Hermes Agent according to its installation guide, then add `nemo-fabric` and `nemo-fabric-adapters-hermes`. For Relay support, install `nemo-fabric-adapters-hermes[relay]` so the adapter's Relay dependencies are included.
 
 Relay-enabled Claude, Codex, or Pi tasks also require the adapter-compatible NeMo Relay CLI in the task environment. Pi additionally requires its matching Relay extension. Refer to the [Harbor integration guide](../integrations/consumer/harbor.mdx) for details.
+
+## Verify the Installation
+
+### Inspect Metadata Before Starting a Harness
+
+Follow [Inspect Adapter Metadata](../reference/adapter-metadata.mdx#inspect-adapter-metadata) to look up your adapter ID. A known ID returns its descriptor; an unknown ID raises `KeyError`. The catalog contains release metadata: a successful lookup does not verify that the adapter runner or harness is installed, or perform a health check.
+
+After configuring your harness, create `fabric = Fabric()` and use `fabric.plan(config)` to check adapter selection and `fabric.doctor(config)` to diagnose declared runtime requirements, as described in the [Python SDK guide](../sdk/python.mdx#start-with-one-run). Resolve reported configuration or requirement issues before starting the runtime.
+
+### Check the Adapter and Harness Together
+
+Install the supported harness, configure its runtime, and follow [Runtime Health](../sdk/health-checks.mdx#runtime-health) to start it and request a supported health level. Expect `report.outcome` to be `passed`. Check the [adapter support table](../sdk/health-checks.mdx#native-evidence-by-adapter) first: `unsupported/unsupported_adapter` means the adapter does not provide that probe, not that installation failed.
+
+FreeHand does not currently advertise runtime health probes. Its [two-turn lifecycle example](../integrations/harness/freehand.mdx#examples) verifies startup and model execution instead. This live check requires a configured model endpoint and, for API-key access, credentials. A passing health check on another harness does not by itself prove that inference or tool execution works.
 
 ## Configure Your Harness
 

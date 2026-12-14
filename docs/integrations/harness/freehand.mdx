@@ -6,7 +6,7 @@ slug: /integrations/harness/freehand
 {/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 SPDX-License-Identifier: Apache-2.0 */}
 
-The Freehand adapter for NVIDIA NeMo Fabric supports start, invoke, and stop with one isolated native conversation per runtime. Successive invocations retain conversation history until stop. Stop removes temporary session state while preserving collected artifacts and the workspace.
+Use the `nvidia.fabric.freehand` adapter to run FreeHand through NVIDIA NeMo Fabric. Each runtime keeps one isolated conversation across invocations until you stop it.
 
 ## Installation
 
@@ -47,7 +47,7 @@ Instructions remain literal and are applied at startup, with the same prompt use
 
 `runtime.max_turns` limits loop iterations per invocation; omission retains FreeHand's 1,000-iteration default. `runtime.timeout_seconds` sets the total invocation deadline. Deadline expiry aborts native work and requires a new runtime.
 
-FreeHand manages its editable transcript without an additional adapter history cap. Native model context limits still apply.
+FreeHand manages its editable transcript without an additional adapter history cap. Native model context limits still apply. Stop removes temporary session state while preserving collected artifacts and the workspace.
 
 ### Harness Settings
 
