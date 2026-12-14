@@ -223,12 +223,13 @@ harness:
       bindings:
         - agentId: assistant
           match: { channel: telegram }
+          session: { dmScope: per-channel-peer }
 ```
 
 Settings keep OpenClaw's field names, such as `dmPolicy`, `groupPolicy`, and `accounts`, and OpenClaw validates them at start. Before that, the adapter checks the following:
 
 - Every credential is an environment reference, as in the example, never a value.
-- Every enabled account has a credential from its own settings or the channel's. Only the account named `default` can fall back to OpenClaw's environment variables, such as `TELEGRAM_BOT_TOKEN`.
+- Every enabled account has a credential from its own settings or the channel's. Only the account named `default` can fall back to OpenClaw's environment variables, such as `TELEGRAM_BOT_TOKEN`. WeChat accounts are the exception: they come from a QR login, not a credential, as the adapter README describes.
 - Every binding, and every native agent route such as a Telegram topic's `agentId`, targets `agent_id`.
 
 Start then waits until every enabled channel account connects:
@@ -247,7 +248,7 @@ The adapter keeps the Teams callback listener on loopback unless `legacyWebhook`
 
 Settings apply when the Gateway starts. To change channels, credentials, or access rules, restart the managed runtime or prepare the service again. A managed runtime stops its channels when it stops. A prepared service runs its channels until it's released, independent of the runtimes that connect to it.
 
-Channel conversations are OpenClaw sessions, separate from the sessions NeMo Fabric invocations use, so they don't share history with SDK calls. By default, OpenClaw's `session.dmScope` is `main`, so direct messages from every sender and channel share the agent's main session. For a bot that several people message, set a per-sender scope on the binding, such as `session: { dmScope: per-channel-peer }`.
+Channel conversations are OpenClaw sessions, separate from the sessions NeMo Fabric invocations use, so they don't share history with SDK calls. By default, OpenClaw's `session.dmScope` is `main`, so direct messages from every sender and channel share the agent's main session. For a bot that several people message, set a per-sender scope on the binding, as the example does with `session: { dmScope: per-channel-peer }`. Allowlists decide who can message the bot; they don't keep one sender's history out of another sender's turns.
 
 Channel turns produce no `RunResult` and no NeMo Fabric usage or cost reporting, and runtime activity is `unknown` while a channel is enabled. Recording channel turns with [NeMo Relay telemetry](#nemo-relay-telemetry) hasn't been verified.
 
