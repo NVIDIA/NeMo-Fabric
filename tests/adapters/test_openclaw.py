@@ -1444,6 +1444,18 @@ _DELETE = object()
             id="unknown-default-account",
         ),
         pytest.param(
+            "channels.telegram.accounts.alerts",
+            {"dmPolicy": "pairing"},
+            "channels.telegram.accounts.alerts.botToken",
+            id="named-account-reuses-the-root-token",
+        ),
+        pytest.param(
+            "channels.telegram.accounts.alerts.botToken",
+            _env_ref("TELEGRAM_FABRIC_BOT_TOKEN"),
+            "channels.telegram.accounts.alerts.botToken",
+            id="accounts-reference-the-same-token",
+        ),
+        pytest.param(
             "channels.telegram.accounts.ALERTS",
             {"botToken": _env_ref("TELEGRAM_OTHER_BOT_TOKEN")},
             "channels.telegram.accounts.ALERTS",
@@ -1590,8 +1602,11 @@ def test_openclaw_rejects_unsupported_channel_config(
     ("path", "value"),
     [
         pytest.param(
-            "channels.telegram.accounts.alerts",
-            {"dmPolicy": "pairing"},
+            "channels.discord",
+            {
+                "token": _env_ref("DISCORD_FABRIC_BOT_TOKEN"),
+                "accounts": {"support": {}},
+            },
             id="account-inherits-root-credential",
         ),
         pytest.param(
@@ -1702,6 +1717,54 @@ def test_openclaw_rejects_binding_to_an_account_openclaw_does_not_create(
     assert caught.value.metadata["field"] == (
         "harness.settings.channel_config.bindings[2].match.accountId"
     )
+
+
+@pytest.mark.parametrize(
+    ("root_relay", "expected"),
+    [
+        pytest.param({"url": "wss://relay.example.test"}, {"ops"}, id="partial"),
+        pytest.param(
+            {
+                "url": "wss://relay.example.test",
+                "authToken": _env_ref("SLACK_RELAY_TOKEN"),
+                "gatewayId": "fabric",
+            },
+            {"ops", "default"},
+            id="complete",
+        ),
+    ],
+)
+def test_openclaw_expects_a_default_slack_relay_account_only_from_root_relay(
+    mock_openclaw: Path,
+    tmp_path: Path,
+    root_relay: dict[str, object],
+    expected: set[str],
+):
+    channel_config = {
+        "channels": {
+            "slack": {
+                "mode": "relay",
+                "botToken": _env_ref("SLACK_BOT_TOKEN"),
+                "relay": root_relay,
+                "accounts": {
+                    "ops": {
+                        "relay": {
+                            "authToken": _env_ref("SLACK_OPS_RELAY_TOKEN"),
+                            "gatewayId": "ops",
+                        }
+                    }
+                },
+            }
+        },
+        "bindings": [{"agentId": "default", "match": {"channel": "slack"}}],
+    }
+    config = _config(mock_openclaw)
+    assert config.harness is not None
+    config.harness.settings["channel_config"] = channel_config
+
+    _generated(config, tmp_path)
+
+    assert adapter._enabled_channels(channel_config) == {"slack": expected}
 
 
 def test_openclaw_matches_account_ids_as_openclaw_normalizes_them(

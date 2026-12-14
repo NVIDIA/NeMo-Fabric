@@ -519,7 +519,11 @@ Before start, NeMo Fabric checks the following:
   `userToken` in place of `botToken`. An enabled channel needs at least one
   enabled account. For Telegram, Discord, and Slack, credentials on the channel
   root also start an implicit `default` account beside the named accounts,
-  as OpenClaw does. OpenClaw 2026.11.13 adds Teams `accounts`, which
+  as OpenClaw does. For a Slack account in `"mode": "relay"`, that includes
+  `relay.url`, `relay.authToken`, and `relay.gatewayId`, which an account can
+  inherit from the root `relay`. Two enabled Telegram accounts can't use the
+  same bot token: a named Telegram account without its own `botToken` uses the
+  root token, which the implicit `default` account already owns. OpenClaw 2026.11.13 adds Teams `accounts`, which
   2026.9.34 rejects. A named Teams account needs its own `appId` and, unless
   it uses `"authType": "federated"`, its own `appPassword`; it doesn't inherit
   `legacyWebhook`. Every Teams account, federated or not, needs `tenantId`,
@@ -530,9 +534,13 @@ Before start, NeMo Fabric checks the following:
   referenced only by the root or `default` account of its own channel, and no
   credential can reference the `OPENCLAW_*` or `DO_NOT_TRACK` variables that
   NeMo Fabric sets for the Gateway.
+- Account ids follow OpenClaw's normalization: OpenClaw lowercases them and
+  replaces other characters with `-`, so `alerts.east` becomes `alerts-east`.
+  Two account ids that normalize to the same id, or an id OpenClaw can't use,
+  are rejected.
 - Every binding, and every native `agentId` inside `channels` such as a
-  Telegram topic route, targets `agent_id`. Each binding matches a configured
-  channel and, when it names one, a configured account, the default account,
+  Telegram topic route, targets `agent_id`. `defaultAccount` and each
+  binding's `accountId` name an account OpenClaw creates: a configured account
   or the implicit `default` account.
 - At start, every variable that an enabled channel or account reads is set in
   the runtime environment. That includes the native fallback variable for the

@@ -559,8 +559,18 @@ def _required_credentials(
     if mode == "http":
         return (identity, "signingSecret")
     if mode == "relay":
-        return (identity,)
+        # OpenClaw merges relay settings from the root into each account.
+        return (identity, "relay.url", "relay.authToken", "relay.gatewayId")
     return (identity, "appToken")
+
+
+def _has_setting(scope: Any, path: str) -> bool:
+    """Return whether a dotted setting path, such as ``relay.url``, is set."""
+    for key in path.split("."):
+        if not isinstance(scope, dict) or key not in scope:
+            return False
+        scope = scope[key]
+    return True
 
 
 # OpenClaw's account id rules, the same on 2026.9.34 and 2026.11.13.
@@ -622,7 +632,8 @@ def _root_defines_default_account(name: str, channel: dict[str, Any]) -> bool:
     if name == "openclaw-weixin":
         return False
     return all(
-        credential in channel for credential in _required_credentials(name, channel, {})
+        _has_setting(channel, credential)
+        for credential in _required_credentials(name, channel, {})
     )
 
 
@@ -671,10 +682,10 @@ def _validate_channel_accounts(
         )
         for credential in _required_credentials(name, channel, account):
             if (
-                credential in account
+                _has_setting(account, credential)
                 or credential in fallback
                 or (
-                    credential in channel
+                    _has_setting(channel, credential)
                     and _inherits_credential(name, account_id, credential)
                 )
             ):
@@ -682,11 +693,51 @@ def _validate_channel_accounts(
             raise _channel_error(
                 f"OpenClaw channel account requires an environment reference for "
                 f"{credential}; the native environment fallback serves only the "
-                "account named default",
+                "account named default"
+                if credential in CHANNEL_SECRET_FIELDS
+                else f"OpenClaw channel account requires {credential}",
                 f"{field}.accounts.{account_id}.{credential}"
                 if accounts
                 else f"{field}.{credential}",
             )
+    if name == "telegram":
+        _validate_telegram_token_owners(channel, enabled, field=field)
+
+
+def _validate_telegram_token_owners(
+    channel: dict[str, Any],
+    enabled: list[tuple[str, dict[str, Any]]],
+    *,
+    field: str,
+) -> None:
+    """Reject enabled Telegram accounts that would share one bot token.
+
+    OpenClaw starts one account per bot token and fails the others. A named
+    account without its own token uses the root token, which the implicit
+    default account already uses.
+    """
+    owners: dict[str, str] = {}
+    # The default account owns the root token, so name the account that reuses it.
+    ordered = sorted(
+        enabled, key=lambda item: _account_key(item[0]) != DEFAULT_CHANNEL_ACCOUNT
+    )
+    for account_id, account in ordered:
+        if "botToken" in account:
+            source = account["botToken"]
+        elif "botToken" in channel:
+            source = channel["botToken"]
+        elif _account_key(account_id) == DEFAULT_CHANNEL_ACCOUNT:
+            source = CHANNEL_DEFAULT_ACCOUNT_ENV["telegram"]["botToken"]
+        else:
+            continue
+        token = json.dumps(source, sort_keys=True)
+        if token in owners:
+            raise _channel_error(
+                f"OpenClaw Telegram accounts {owners[token]} and {account_id} use "
+                "the same bot token; OpenClaw starts one account per token",
+                f"{field}.accounts.{account_id}.botToken",
+            )
+        owners[token] = account_id
 
 
 def _validate_channel_binding(
@@ -813,7 +864,9 @@ def _channel_secret_env_names(channel_config: Any) -> set[str]:
             if _account_key(account_id) != DEFAULT_CHANNEL_ACCOUNT:
                 continue
             for credential in _required_credentials(name, channel, account):
-                if credential in account or credential in channel:
+                if _has_setting(account, credential) or _has_setting(
+                    channel, credential
+                ):
                     continue
                 fallback = CHANNEL_DEFAULT_ACCOUNT_ENV[name].get(credential)
                 if fallback is not None:
