@@ -1178,6 +1178,31 @@ async def test_openclaw_start_matches_normalized_account_ids_in_status(
 
 
 @_RUNS_FAKE_GATEWAY
+async def test_openclaw_start_retries_a_failed_channel_status_read(
+    mock_openclaw: Path, tmp_path: Path
+):
+    calls = tmp_path / "status-calls"
+    os.environ["FAKE_OPENCLAW_CHANNEL_STATUS_CALLS"] = str(calls)
+    os.environ["FAKE_OPENCLAW_CHANNEL_STATUS"] = json.dumps(
+        ["error", "error", {"telegram": [_account("ready")]}]
+    )
+    os.environ["FAKE_OPENCLAW_CAPTURE"] = str(tmp_path / "config.json")
+    os.environ["TELEGRAM_BOT_TOKEN"] = "telegram-token"
+    config = _config(mock_openclaw)
+    assert config.harness is not None
+    config.harness.settings["channel_config"] = {
+        "channels": {"telegram": {}},
+        "bindings": [{"agentId": "default", "match": {"channel": "telegram"}}],
+    }
+    runtime = adapter.OpenClawRuntime()
+
+    await _start(runtime, tmp_path, config)
+    await runtime.stop()
+
+    assert calls.read_text() == "3"
+
+
+@_RUNS_FAKE_GATEWAY
 async def test_openclaw_start_reports_unanswered_channel_status(
     mock_openclaw: Path, tmp_path: Path
 ):
@@ -1921,6 +1946,30 @@ def test_openclaw_copies_a_hard_linked_instruction_plugin_to_regular_files(
         assert copied.read_bytes() == source.read_bytes()
         assert copied.stat().st_nlink == 1
         assert not copied.is_symlink()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlinks")
+@pytest.mark.parametrize("kind", ["symlink", "file"])
+def test_openclaw_refuses_an_invalid_retained_instruction_plugin_folder(
+    tmp_path: Path, kind: str
+):
+    state_dir = tmp_path / "state"
+    target = state_dir / "fabric" / "fabric-shared-config"
+    target.parent.mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    if kind == "symlink":
+        target.symlink_to(elsewhere)
+    else:
+        target.write_text("not a folder")
+    plugins = {"load": {"paths": [str(adapter.SHARED_CONFIG_PLUGIN_SOURCE)]}}
+
+    with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+        adapter._copy_shared_config_plugin(plugins, state_dir)
+
+    assert caught.value.code == "session_incompatible"
+    assert list(elsewhere.iterdir()) == []
+    assert plugins["load"]["paths"] == [str(adapter.SHARED_CONFIG_PLUGIN_SOURCE)]
 
 
 def test_openclaw_disabled_account_needs_no_credentials(
@@ -3012,6 +3061,55 @@ async def test_openclaw_public_stop_waits_for_gateway_ownership_release(
         with suppress(ProcessLookupError):
             os.killpg(gateway_pid, signal.SIGKILL)
         await runtime.stop()
+
+
+@_RUNS_FAKE_GATEWAY
+async def test_sdk_start_keeps_the_channel_error_code_retryability_and_metadata(
+    mock_openclaw: Path, tmp_path: Path
+):
+    os.environ["FAKE_OPENCLAW_CHANNEL_STATUS"] = json.dumps(
+        [{"slack": [_account("starting")]}]
+    )
+    os.environ["FAKE_OPENCLAW_CAPTURE"] = str(tmp_path / "config.json")
+    os.environ["SLACK_BOT_TOKEN"] = "slack-bot"
+    os.environ["SLACK_APP_TOKEN"] = "slack-app"
+    config = FabricConfig.from_mapping(
+        {
+            "metadata": {"name": "openclaw-channel-timeout-test"},
+            "harness": {
+                "adapter_id": "nvidia.fabric.openclaw",
+                "resolution": "preinstalled",
+                "settings": {
+                    "openclaw_command": str(mock_openclaw),
+                    "startup_timeout_seconds": 5,
+                    "channel_config": {
+                        "channels": {"slack": {}},
+                        "bindings": [
+                            {"agentId": "default", "match": {"channel": "slack"}}
+                        ],
+                    },
+                },
+            },
+            "models": {
+                "default": {
+                    "provider": "test",
+                    "model": "fabric-echo",
+                    "base_url": "https://models.example.test/v1",
+                }
+            },
+            "environment": {"provider": "local", "workspace": "."},
+        }
+    )
+
+    with pytest.raises(FabricRuntimeError) as caught:
+        await Fabric().start_runtime(config, base_dir=tmp_path)
+
+    assert caught.value.code == "openclaw_channel_start_timeout"
+    assert caught.value.retryable is True
+    assert caught.value.details == {
+        "accounts": [{"channel": "slack", "account_id": "default"}]
+    }
+    assert caught.value.cleanup_runtime is None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")

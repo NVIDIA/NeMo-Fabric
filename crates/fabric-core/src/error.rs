@@ -230,6 +230,9 @@ pub enum FabricError {
         runtime_id: String,
         /// Stable failure code.
         code: String,
+        /// Whether retrying may succeed without changing the request, as the
+        /// adapter reported it.
+        retryable: bool,
         /// Human-readable failure message.
         message: String,
         /// Bounded adapter-host diagnostics.

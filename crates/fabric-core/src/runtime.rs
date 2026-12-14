@@ -4773,6 +4773,7 @@ fn exchange_lifecycle_message_with_dispatch(
                 operation: operation.as_str(),
                 runtime_id: runtime_id.to_string(),
                 code: "host_timeout".to_string(),
+                retryable: false,
                 message: format!(
                     "Fabric runtime did not complete {} within {} seconds",
                     operation.as_str(),
@@ -4882,6 +4883,7 @@ fn exchange_lifecycle_message_with_dispatch(
                 operation: operation.as_str(),
                 runtime_id: runtime_id.to_string(),
                 code: error.code,
+                retryable: error.retryable,
                 message: error.message,
                 diagnostics,
                 metadata: error.metadata,
@@ -4901,6 +4903,7 @@ fn lifecycle_error(
         operation: operation.as_str(),
         runtime_id: runtime_id.to_string(),
         code: code.into(),
+        retryable: false,
         message: message.into(),
         diagnostics: diagnostics.into(),
         metadata: BTreeMap::new(),

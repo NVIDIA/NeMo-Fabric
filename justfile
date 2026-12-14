@@ -492,6 +492,7 @@ test-openclaw-native *args:
     fi
     tests=(
         tests/adapters/test_openclaw_native.py
+        tests/adapters/test_openclaw_wheel_native.py
         tests/adapters/test_openclaw.py::test_native_shared_hook_failures_reject_startup
         tests/e2e/test_openclaw_skills.py
     )

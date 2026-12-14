@@ -158,9 +158,10 @@ def channels_status_rpc():
         time.sleep(60)
     if script := os.environ.get("FAKE_OPENCLAW_CHANNEL_STATUS"):
         snapshots = json.loads(script)
-        return {
-            "channelAccounts": snapshots[min(channel_status_calls, len(snapshots)) - 1]
-        }
+        snapshot = snapshots[min(channel_status_calls, len(snapshots)) - 1]
+        if snapshot == "error":
+            raise ValueError("channel status is unavailable")
+        return {"channelAccounts": snapshot}
     config = json.loads(Path(os.environ["OPENCLAW_CONFIG_PATH"]).read_text())
     accounts = {}
     for name, channel in config.get("channels", {}).items():

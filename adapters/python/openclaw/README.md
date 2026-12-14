@@ -534,14 +534,18 @@ Before start, NeMo Fabric checks the following:
   referenced only by the root or `default` account of its own channel, and no
   credential can reference the `OPENCLAW_*` or `DO_NOT_TRACK` variables that
   NeMo Fabric sets for the Gateway.
-- Account ids follow OpenClaw's normalization: OpenClaw lowercases them and
-  replaces other characters with `-`, so `alerts.east` becomes `alerts-east`.
+- Account ids follow OpenClaw's normalization: OpenClaw trims and lowercases
+  them, replaces each run of characters other than letters, digits, `_`, and
+  `-` with one `-`, drops leading and trailing `-`, and keeps the first 64
+  characters. So `alerts.east` and `alerts..east` both become `alerts-east`.
   Two account ids that normalize to the same id, or an id OpenClaw can't use,
   are rejected.
 - Every binding, and every native `agentId` inside `channels` such as a
   Telegram topic route, targets `agent_id`. `defaultAccount` and each
   binding's `accountId` name an account OpenClaw creates: a configured account
-  or the implicit `default` account.
+  or the implicit `default` account. A binding can also use `"accountId": "*"`
+  for every account, and WeChat bindings aren't checked, because WeChat
+  account ids come from QR login.
 - At start, every variable that an enabled channel or account reads is set in
   the runtime environment. That includes the native fallback variable for the
   `default` account without a reference. Disabled channels and accounts

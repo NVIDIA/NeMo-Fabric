@@ -277,18 +277,38 @@ fn command_value(
 ) -> Result<Value> {
     match response {
         TaskCommandResponse::Returned { value } => Ok(value),
-        TaskCommandResponse::Rejected { error } => Err(FabricError::AdapterLifecycleOperation {
-            operation: operation.as_str(),
-            runtime_id: runtime_id.to_string(),
-            code: error.code,
-            message: format!(
-                "task command rejected during {} ({} effects)",
-                error.stage, error.effects
-            ),
-            diagnostics: String::new(),
-            metadata: error.details,
-        }),
+        TaskCommandResponse::Rejected { error } => {
+            // A failed start names the adapter's own code and retryability.
+            let cause = (error.code == "start_failed")
+                .then(|| error.details.get("cause_code").and_then(Value::as_str))
+                .flatten()
+                .filter(|code| valid_cause_code(code))
+                .map(str::to_string);
+            let retryable = cause.is_some()
+                && error.details.get("retryable").and_then(Value::as_bool) == Some(true);
+            Err(FabricError::AdapterLifecycleOperation {
+                operation: operation.as_str(),
+                runtime_id: runtime_id.to_string(),
+                code: cause.unwrap_or(error.code),
+                retryable,
+                message: format!(
+                    "task command rejected during {} ({} effects)",
+                    error.stage, error.effects
+                ),
+                diagnostics: String::new(),
+                metadata: error.details,
+            })
+        }
     }
+}
+
+/// Accept a lowercase snake-case code of at most 64 characters.
+fn valid_cause_code(code: &str) -> bool {
+    code.len() <= 64
+        && code.starts_with(|first: char| first.is_ascii_lowercase())
+        && code.chars().all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+        })
 }
 fn claim(runtime: &RuntimeHandle, stopping: bool) -> Result<Option<(String, State)>> {
     let key = resource_key(&runtime.environment)?;
@@ -1088,6 +1108,47 @@ mod tests {
             };
             assert_eq!(code, "timeout");
             assert_eq!(serde_json::to_value(metadata).unwrap(), details);
+        }
+    }
+
+    #[test]
+    fn cleaned_up_start_failure_reports_the_adapter_code_and_retryability() {
+        for (details, code, retryable) in [
+            (
+                serde_json::json!({"cause_code": "openclaw_channel_start_timeout", "retryable": true}),
+                "openclaw_channel_start_timeout",
+                true,
+            ),
+            (
+                serde_json::json!({"cause_code": "openclaw_invalid_configuration", "retryable": false}),
+                "openclaw_invalid_configuration",
+                false,
+            ),
+            (
+                serde_json::json!({"cause_code": "Not A Code", "retryable": true}),
+                "start_failed",
+                false,
+            ),
+        ] {
+            let response = serde_json::from_value(serde_json::json!({
+                "status": "rejected", "error": {
+                    "code": "start_failed", "stage": "start", "effects": "none",
+                    "details": details
+                }
+            }))
+            .unwrap();
+            let error =
+                command_value(response, AdapterLifecycleOperation::Start, "guest").unwrap_err();
+            let FabricError::AdapterLifecycleOperation {
+                code: actual,
+                retryable: actual_retryable,
+                ..
+            } = error
+            else {
+                panic!("expected lifecycle start failure");
+            };
+            assert_eq!(actual, code);
+            assert_eq!(actual_retryable, retryable);
         }
     }
 

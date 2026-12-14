@@ -1778,26 +1778,24 @@ async def _wait_for_channels(
         return
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
-    client = gateway.SessionClient(f"http://127.0.0.1:{port}", token)
     pending: list[dict[str, Any]] = [
         {"channel": channel, "account_id": None} for channel in channels
     ]
     answered = False
-    try:
-        while (remaining := deadline - loop.time()) > 0:
-            try:
-                status = await client.call("channels.status", {}, timeout=remaining)
-            except lifecycle.LifecycleError as error:
-                # Past a reply showing accounts pending, the deadline is the
-                # cause; without any reply, the status itself is missing.
-                if answered and loop.time() >= deadline:
-                    break
-                raise lifecycle.LifecycleError(
-                    "openclaw_channel_status_unavailable",
-                    "OpenClaw channel status could not be read",
-                    retryable=True,
-                ) from error
-            answered = True
+    failure: lifecycle.LifecycleError | None = None
+    while (remaining := deadline - loop.time()) > 0:
+        # A failed read leaves its client unusable, so each read gets its own.
+        client = gateway.SessionClient(f"http://127.0.0.1:{port}", token)
+        try:
+            status = await client.call("channels.status", {}, timeout=remaining)
+        except lifecycle.LifecycleError as error:
+            # Retry a transient failure while the startup deadline remains.
+            failure = error
+            status = None
+        finally:
+            await client.close()
+        if status is not None:
+            answered, failure = True, None
             failed, pending = _channel_readiness(status, channels, secrets_)
             if failed:
                 raise lifecycle.LifecycleError(
@@ -1807,11 +1805,16 @@ async def _wait_for_channels(
                 )
             if not pending:
                 return
-            await asyncio.sleep(
-                min(CHANNEL_STATUS_INTERVAL_SECONDS, max(deadline - loop.time(), 0))
-            )
-    finally:
-        await client.close()
+        await asyncio.sleep(
+            min(CHANNEL_STATUS_INTERVAL_SECONDS, max(deadline - loop.time(), 0))
+        )
+    if not answered:
+        # Without any reply, the status itself is missing.
+        raise lifecycle.LifecycleError(
+            "openclaw_channel_status_unavailable",
+            "OpenClaw channel status could not be read",
+            retryable=True,
+        ) from failure
     raise lifecycle.LifecycleError(
         "openclaw_channel_start_timeout",
         "OpenClaw channel accounts did not connect before the startup timeout",

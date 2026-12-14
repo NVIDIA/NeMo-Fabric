@@ -78,14 +78,13 @@ def _runtime_error(error: Exception, *, stage: str) -> FabricRuntimeError:
         "timeout" if isinstance(error, TimeoutError) else getattr(error, "code", None)
     )
     retryable = getattr(error, "retryable", False)
+    details = getattr(error, "details", None)
     failure = FabricRuntimeError(
         str(error),
         stage=stage,
         code=code if isinstance(code, str) else None,
         retryable=retryable if isinstance(retryable, bool) else False,
-        details=getattr(error, "details", None)
-        if isinstance(error, TimeoutError)
-        else None,
+        details=details if isinstance(details, Mapping) else None,
     )
     cleanup = getattr(error, "_fabric_cleanup_runtime_handle", None)
     if cleanup is not None:

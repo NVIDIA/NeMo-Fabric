@@ -506,6 +506,8 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
         ) && error.stage == "invoke"
         {
             bounded_timeout_details(error.details)
+        } else if error.code == "start_failed" && error.stage == "start" {
+            bounded_start_failure_details(error.details)
         } else {
             Map::new()
         };
@@ -518,19 +520,35 @@ async fn runtime_command_with_limit<F: GatewayFactory>(
     decode_sdk_command_response(operation, executed.exit_code, &executed.stdout)
 }
 
+fn valid_cause_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 64
+        && code.as_bytes()[0].is_ascii_lowercase()
+        && code
+            .bytes()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == b'_')
+}
+
+/// Keep a cleaned-up start's adapter code and retryability, nothing else.
+fn bounded_start_failure_details(details: Map<String, Value>) -> Map<String, Value> {
+    match (details.get("cause_code"), details.get("retryable")) {
+        (Some(Value::String(code)), retryable) if valid_cause_code(code) => Map::from_iter([
+            ("cause_code".to_string(), Value::String(code.clone())),
+            (
+                "retryable".to_string(),
+                Value::Bool(retryable == Some(&Value::Bool(true))),
+            ),
+        ]),
+        _ => Map::new(),
+    }
+}
+
 fn bounded_timeout_details(details: Map<String, Value>) -> Map<String, Value> {
     details
         .into_iter()
         .filter(|(key, value)| match key.as_str() {
             "owner" => matches!(value.as_str(), Some("adapter" | "fabric_runtime")),
-            "cause_code" | "native_code" => value.as_str().is_some_and(|code| {
-                !code.is_empty()
-                    && code.len() <= 64
-                    && code.as_bytes()[0].is_ascii_lowercase()
-                    && code
-                        .bytes()
-                        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == b'_')
-            }),
+            "cause_code" | "native_code" => value.as_str().is_some_and(valid_cause_code),
             "timeout_seconds" => value
                 .as_f64()
                 .is_some_and(|value| value.is_finite() && value >= 0.0),
@@ -709,17 +727,23 @@ fn decode_sdk_command_response(
         "status": "rejected",
         "error": {"code": code, "stage": stage, "effects": effects}
     });
-    if matches!(code, "timeout" | "invocation_deadline_elapsed") && stage == "invoke" {
-        let details = bounded_timeout_details(
-            error
-                .get("details")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default(),
-        );
-        if !details.is_empty() {
-            response["error"]["details"] = Value::Object(details);
-        }
+    let raw_details = || {
+        error
+            .get("details")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let details = if matches!(code, "timeout" | "invocation_deadline_elapsed") && stage == "invoke"
+    {
+        bounded_timeout_details(raw_details())
+    } else if code == "start_failed" && stage == "start" {
+        bounded_start_failure_details(raw_details())
+    } else {
+        Map::new()
+    };
+    if !details.is_empty() {
+        response["error"]["details"] = Value::Object(details);
     }
     Ok(response)
 }
@@ -4391,6 +4415,46 @@ mod tests {
         assert_eq!(
             output,
             json!({"status": "rejected", "error": {"code": "start_failed", "stage": "start", "effects": "unknown"}})
+        );
+        assert!(!output.to_string().contains("PRIVATE"));
+    }
+
+    #[tokio::test]
+    async fn cleaned_up_start_failure_keeps_only_its_code_and_retryability() {
+        let diagnostic = json!({"operation": "start", "status": "failed", "error": {
+            "code": "start_failed", "stage": "start", "effects": "none", "message": "PRIVATE",
+            "details": {"cause_code": "openclaw_channel_start_timeout", "retryable": true, "secret": "PRIVATE"}
+        }});
+        let factory = MockFactory {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            ready_id: "sandbox-id-1",
+            deletion: None,
+            execution: Some((
+                1,
+                Vec::new(),
+                serde_json::to_vec(&diagnostic).expect("diagnostic JSON"),
+            )),
+        };
+
+        let output = runtime_command(
+            environment_handle_fixture(),
+            TaskCommand::Start {
+                session_ref: None,
+                agent: "echo".to_string(),
+                config: json!({}),
+            },
+            30,
+            &factory,
+        )
+        .await
+        .expect("observed task rejection");
+
+        assert_eq!(
+            output,
+            json!({"status": "rejected", "error": {
+                "code": "start_failed", "stage": "start", "effects": "none",
+                "details": {"cause_code": "openclaw_channel_start_timeout", "retryable": true}
+            }})
         );
         assert!(!output.to_string().contains("PRIVATE"));
     }

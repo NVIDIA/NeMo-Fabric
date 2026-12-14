@@ -542,6 +542,7 @@ fn invoke_runtime(
                             operation: "invoke",
                             runtime_id: runtime.runtime_id.clone(),
                             code: "invocation_deadline_elapsed".into(),
+                            retryable: false,
                             message: "The deadline expired before the invocation was dispatched."
                                 .into(),
                             diagnostics: String::new(),
@@ -740,10 +741,26 @@ fn to_py_error(error: nemo_fabric_core::FabricError) -> PyErr {
         FabricError::ResourceObservationUnsupported { .. } => {
             ResourceObservationUnsupportedError::new_err(error.to_string())
         }
-        FabricError::AdapterLifecycleOperation { code, .. } => {
-            // Keep the adapter's stable code so the SDK can report it.
+        FabricError::AdapterLifecycleOperation {
+            code,
+            retryable,
+            metadata,
+            ..
+        } => {
+            // Keep the adapter's code, retryability, and metadata for the SDK.
             let py_error = PyRuntimeError::new_err(error.to_string());
-            match Python::attach(|py| py_error.value(py).setattr("code", code)) {
+            match Python::attach(|py| -> PyResult<()> {
+                let value = py_error.value(py);
+                value.setattr("code", code)?;
+                value.setattr("retryable", *retryable)?;
+                if !metadata.is_empty() {
+                    let encoded = serde_json::to_string(metadata)
+                        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+                    let details = py.import("json")?.call_method1("loads", (encoded,))?;
+                    value.setattr("details", details)?;
+                }
+                Ok(())
+            }) {
                 Ok(()) => py_error,
                 Err(setattr_error) => setattr_error,
             }
