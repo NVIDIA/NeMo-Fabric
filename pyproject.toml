@@ -84,9 +84,15 @@ collector = [
 ]
 
 adapter-tests = [
+  { include-group = "adapter-tests-harbor" },
+  "nemo-fabric-adapters-deepagents[harness]",
+]
+
+# Adapter tests that can share an environment with Harbor. The Deep Agents
+# adapter's MCP client requires MCP 1, while Harbor requires MCP 2.
+adapter-tests-harbor = [
   "nemo-fabric-adapters-claude[harness]",
   "nemo-fabric-adapters-codex[harness]",
-  "nemo-fabric-adapters-deepagents[harness]",
   "nemo-fabric-adapters-hermes; python_version < '3.15'",
   "nemo-fabric-adapters-mini-swe-agent[harness]",
   "nemo-fabric-adapters-openhands",
@@ -131,10 +137,14 @@ package = [
 ]
 
 test = [
-  "nemo-fabric-adapter-catalog",
-  "fastapi~=0.138",
+  { include-group = "test-common" },
   "mcp>=1.28.1,<2.0",
   "mcp-server-time~=2026.7",
+]
+
+test-common = [
+  "nemo-fabric-adapter-catalog",
+  "fastapi~=0.138",
   "pkginfo~=1.12",
   "pytest>=8",
   "pytest-asyncio>=0.26",
@@ -149,6 +159,14 @@ test = [
 [tool.uv]
 package = false
 default-groups = ["adapters", "collector", "dev", "test"]
+# Harbor 0.28 requires MCP 2, while the harness test and example environments use MCP 1.
+conflicts = [
+  [{ extra = "harbor" }, { group = "test" }],
+  [{ extra = "harbor" }, { group = "langgraph-example" }],
+  [{ extra = "harbor" }, { extra = "deepagents" }],
+  [{ extra = "harbor" }, { group = "adapters" }],
+  [{ extra = "harbor" }, { group = "adapter-tests" }],
+]
 
 [tool.uv.sources]
 nemo-fabric-evidence = { path = "sdk/python/nemo-fabric-evidence", editable = true }

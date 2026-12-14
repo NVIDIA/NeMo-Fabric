@@ -4,6 +4,7 @@
 /target/
 /.tmp/
 /.venv/
+/.venv-harbor/
 /.venv-hermes/
 /external/hermes-agent/
 /.env

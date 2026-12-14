@@ -37,6 +37,12 @@ Documentation = "https://docs.nvidia.com/nemo/fabric"
 [tool.setuptools]
 packages = []
 
+[tool.uv]
+# Harbor requires MCP 2; the Deep Agents adapter's MCP client requires MCP 1.
+conflicts = [
+  [{ extra = "harbor" }, { extra = "deepagents" }],
+]
+
 [tool.uv.sources]
 nemo-fabric-runtime = { path = "../nemo-fabric-runtime", editable = true }
 nemo-fabric-adapter-catalog = { path = "../nemo-fabric-adapter-catalog", editable = true }
@@ -93,7 +99,7 @@ openclaw = [
 
 harbor = [
   "nemo-fabric-adapter-catalog == 0.8.0",
-  "harbor>=0.24,<0.25; python_version >= '3.12'",
+  "harbor>=0.28,<0.29; python_version >= '3.12'",
   "pyyaml>=6.0",
 ]
 
