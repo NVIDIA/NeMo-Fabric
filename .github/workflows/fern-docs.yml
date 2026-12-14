@@ -195,7 +195,7 @@ jobs:
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --location \
-            --retry 10 --retry-all-errors --retry-delay 6 --retry-max-time 180 \
+            --retry 60 --retry-all-errors --retry-delay 10 --retry-max-time 600 \
             --connect-timeout 10 --max-time 20 \
             "${PREVIEW_URL%/}/dev/about-nemo-fabric/overview" > /dev/null
 
