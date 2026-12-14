@@ -110,12 +110,51 @@ def configure_plugin_guard(config: AgentConfig, *, manager: Any = None) -> None:
     )
 
 
+def configure_messaging_gateway() -> None:
+    """Use Fabric's startup environment and config instead of retained gateway settings."""
+    from agent import secret_scope
+    from hermes_cli import env_loader
+
+    env_loader.load_hermes_dotenv = lambda **_options: []
+    if hasattr(env_loader, "apply_config_bootstrap_env"):
+        # Newer Hermes can select its config backend before the first dotenv load.
+        env_loader.apply_config_bootstrap_env = lambda *_args, **_options: None
+    secret_scope.load_env_file = lambda _path: {}
+
+    build_scope = secret_scope.build_profile_secret_scope
+
+    @wraps(build_scope)
+    def managed_scope(*args: Any, **kwargs: Any) -> dict[str, str]:
+        # Scoped loads can also consult administrator-managed secret sources.
+        # Channel policy and credentials must resolve from this gateway's env.
+        return {
+            name: value
+            for name, value in build_scope(*args, **kwargs).items()
+            if not name.startswith(configuration.MESSAGING_ENV_PREFIXES)
+        }
+
+    secret_scope.build_profile_secret_scope = managed_scope
+
+    from gateway import config_loader
+    from hermes_cli import config
+
+    # The control channel can reload the profile directly.
+    config.reload_env = lambda: 0
+    # The native loader deep-merges retained gateway.json data into selected channels.
+    config_loader.load_legacy_gateway_json = lambda _home: {}
+
+
 def main() -> None:
     """Apply runtime-owned agent settings before entering the native CLI."""
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--fabric-config", type=Path, required=True)
     options, arguments = parser.parse_known_args()
     config = AgentConfig.from_mapping(json.loads(options.fabric_config.read_text()))
+
+    if arguments[:2] == ["gateway", "run"] and configuration.messaging_platforms(
+        configuration._settings(config)
+    ):
+        configure_messaging_gateway()
 
     plugins.sanitize_native_diagnostics()
     plugin_environment.bootstrap()

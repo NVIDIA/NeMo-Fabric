@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Own Hermes API and shared browser/terminal TUI backend processes."""
+"""Own the Hermes gateway and shared browser/terminal backend processes."""
 
 from __future__ import annotations
 
@@ -12,7 +12,9 @@ import logging
 import os
 import secrets
 import signal
+import stat
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,9 @@ STOP_GRACE_SECONDS = 5.0
 # Hermes's gateway waits this long for in-flight API runs and cron jobs on
 # SIGTERM, so it exits within STOP_GRACE_SECONDS.
 GATEWAY_DRAIN_TIMEOUT_SECONDS = 3
+GATEWAY_STATUS_MAX_BYTES = 1024 * 1024
+# Hermes writes a heartbeat every 60 seconds and treats two missed writes as stale.
+GATEWAY_STATUS_MAX_AGE_NS = 120_000_000_000
 
 
 def interface_ports(settings: dict[str, Any]) -> dict[str, int]:
@@ -78,9 +83,71 @@ def require_supported_platform() -> None:
 @dataclass
 class _Child:
     name: str
-    port: int
+    port: int | None
     process: asyncio.subprocess.Process
     tui_token: str | None = field(default=None, repr=False)
+    gateway_status: Path | None = None
+    gateway_launch_ns: int = 0
+    platforms: tuple[str, ...] = ()
+
+    def channel_status(self) -> tuple[str | None, tuple[str | None, ...]]:
+        """Read only platform status written by the owned gateway process."""
+        empty = None, (None,) * len(self.platforms)
+        if self.gateway_status is None:
+            return empty
+        try:
+            descriptor = os.open(
+                self.gateway_status, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            )
+            with os.fdopen(descriptor, "rb") as source:
+                metadata = os.fstat(source.fileno())
+                if (
+                    not stat.S_ISREG(metadata.st_mode)
+                    or metadata.st_mtime_ns
+                    < max(
+                        self.gateway_launch_ns,
+                        time.time_ns() - GATEWAY_STATUS_MAX_AGE_NS,
+                    )
+                    or metadata.st_size > GATEWAY_STATUS_MAX_BYTES
+                ):
+                    return empty
+                contents = source.read(GATEWAY_STATUS_MAX_BYTES + 1)
+            if len(contents) > GATEWAY_STATUS_MAX_BYTES:
+                return empty
+            status = json.loads(contents)
+        except (OSError, ValueError):
+            return empty
+        if not isinstance(status, dict) or status.get("pid") != self.process.pid:
+            return empty
+        platforms = status.get("platforms")
+        if not isinstance(platforms, dict):
+            return empty
+        states = tuple(
+            record.get("state")
+            if (
+                isinstance(record := platforms.get(name), dict)
+                and record.get("writer_pid") == self.process.pid
+                and record.get("writer_start_time") == status.get("start_time")
+            )
+            else None
+            for name in self.platforms
+        )
+        return status.get("gateway_state"), states
+
+    async def ready(
+        self, channel_status: tuple[str | None, tuple[str | None, ...]] | None = None
+    ) -> bool:
+        if self.platforms:
+            gateway_state, states = channel_status or self.channel_status()
+            if gateway_state != "running" or any(
+                state != "connected" for state in states
+            ):
+                return False
+        if self.port is None:
+            return True
+        if await _http_status(self.port, HEALTH_PATHS[self.name]) != 200:
+            return False
+        return self.tui_token is None or await tui_ready(self.port, self.tui_token)
 
 
 class InterfaceChildren:
@@ -104,6 +171,8 @@ class InterfaceChildren:
         agent_config: AgentConfig,
         terminal_enabled: bool = False,
         workspace: str = ".",
+        messaging_platforms: tuple[str, ...] = (),
+        gateway_environment: dict[str, str] | None = None,
     ) -> None:
         """Start each backend once and publish credentials after all are ready."""
         require_supported_platform()
@@ -141,13 +210,22 @@ class InterfaceChildren:
                 config_path, json.dumps(agent_config.to_mapping())
             )
             self._agent_config_path = config_path
-            for name, port in ports.items():
+            backends: dict[str, int | None] = dict(ports)
+            if messaging_platforms and "api" not in backends:
+                backends["gateway"] = None
+            for name, port in backends.items():
+                is_gateway = name in {"api", "gateway"}
                 arguments, child_environment = _child_command(
                     name,
                     port,
                     token=token if name == "api" else tui_token,
                     web_dist=web_dist,
-                    environment=environment,
+                    environment=(gateway_environment or environment)
+                    if is_gateway
+                    else environment,
+                )
+                gateway_launch_ns = (
+                    time.time_ns() if is_gateway and messaging_platforms else 0
                 )
                 with open(log_dir / f"fabric-interface-{name}.log", "ab") as log:
                     process = await asyncio.create_subprocess_exec(
@@ -164,8 +242,19 @@ class InterfaceChildren:
                         start_new_session=True,
                         pass_fds=inherited_lock,
                     )
+                platforms = messaging_platforms if is_gateway else ()
                 self._children.append(
-                    _Child(name, port, process, tui_token if name != "api" else None)
+                    _Child(
+                        name,
+                        port,
+                        process,
+                        tui_token=None if is_gateway else tui_token,
+                        gateway_status=hermes_home / "gateway_state.json"
+                        if platforms
+                        else None,
+                        gateway_launch_ns=gateway_launch_ns,
+                        platforms=platforms,
+                    )
                 )
             for child in self._children:
                 await _wait_healthy(child, deadline)
@@ -203,16 +292,7 @@ class InterfaceChildren:
         for child in children:
             if child.process.returncode is not None:
                 return "agent_exited"
-            if (
-                level != "live"
-                and await _http_status(child.port, HEALTH_PATHS[child.name]) != 200
-            ):
-                return "endpoint_unavailable"
-            if (
-                level != "live"
-                and child.tui_token
-                and not await tui_ready(child.port, child.tui_token)
-            ):
+            if level != "live" and not await child.ready():
                 return "endpoint_unavailable"
         if children != tuple(self._children):
             return "observation_changed"
@@ -290,9 +370,16 @@ async def _wait_healthy(child: _Child, deadline: float) -> None:
                 f"Hermes {child.name} exited before passing its health check",
                 metadata={"interface": child.name},
             )
-        if await _http_status(child.port, HEALTH_PATHS[child.name]) == 200:
-            if not child.tui_token or await tui_ready(child.port, child.tui_token):
-                return
+        channel_status = child.channel_status()
+        gateway_state, channel_states = channel_status
+        if gateway_state == "startup_failed" or "fatal" in channel_states:
+            raise lifecycle.LifecycleError(
+                "hermes_messaging_start_failed",
+                "A configured Hermes messaging channel could not start",
+                metadata={"interface": child.name},
+            )
+        if await child.ready(channel_status):
+            return
         await asyncio.sleep(0.1)
     raise lifecycle.LifecycleError(
         "hermes_interface_start_timeout",
@@ -304,7 +391,7 @@ async def _wait_healthy(child: _Child, deadline: float) -> None:
 
 def _child_command(
     name: str,
-    port: int,
+    port: int | None,
     *,
     token: str,
     web_dist: Path | None,
@@ -324,6 +411,8 @@ def _child_command(
             "HERMES_SERVE_HEADLESS",
         }
     }
+    if name == "gateway":
+        return ["gateway", "run"], child_environment
     if name == "api":
         child_environment.update(
             API_SERVER_KEY=token,

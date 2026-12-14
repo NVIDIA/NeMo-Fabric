@@ -241,7 +241,7 @@
         "exclusiveMinimum": 0,
         "maximum": 75,
         "default": 60,
-        "description": "Health-check deadline when native interfaces are enabled. Includes SDK and MCP setup. Managed plugin package preparation has a separate allowance."
+        "description": "Health-check deadline for native interfaces or messaging channels. Includes SDK and MCP setup. Managed plugin package preparation has a separate allowance."
       },
       "sdk": {
         "type": "object",
@@ -314,6 +314,429 @@
         "additionalProperties": false,
         "description": "Native Hermes tools section written to config.yaml. Distinct from NeMo Fabric's normalized top-level tools.enabled and tools.blocked. Only authored fields are written."
       },
+      "platforms": {
+        "type": "object",
+        "properties": {
+          "telegram": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/messagingPlatform"
+              }
+            ],
+            "properties": {
+              "extra": {
+                "type": "object",
+                "properties": {
+                  "allow_from": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "group_allow_from": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "require_mention": {
+                    "type": "boolean"
+                  },
+                  "allowed_chats": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "group_allowed_chats": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "free_response_chats": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "allowed_topics": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "free_response_topics": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "ignored_threads": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "base_url": {
+                    "type": "string",
+                    "pattern": "^https?://[^$]+$"
+                  },
+                  "base_file_url": {
+                    "type": "string",
+                    "pattern": "^https?://[^$]+$"
+                  },
+                  "local_mode": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false,
+                "dependentRequired": {
+                  "base_file_url": [
+                    "base_url"
+                  ]
+                }
+              },
+              "home_channel": {
+                "properties": {
+                  "platform": {
+                    "const": "telegram"
+                  }
+                }
+              }
+            },
+            "unevaluatedProperties": false,
+            "description": "Supply TELEGRAM_BOT_TOKEN in the runtime environment."
+          },
+          "slack": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/messagingPlatform"
+              }
+            ],
+            "properties": {
+              "extra": {
+                "type": "object",
+                "properties": {
+                  "allow_from": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "group_allow_from": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "require_mention": {
+                    "type": "boolean"
+                  },
+                  "reply_in_thread": {
+                    "type": "boolean"
+                  },
+                  "reply_broadcast": {
+                    "type": "boolean"
+                  },
+                  "allowed_channels": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "ignored_channels": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "free_response_channels": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "require_mention_channels": {
+                    "$ref": "#/$defs/messagingIds"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "home_channel": {
+                "properties": {
+                  "platform": {
+                    "const": "slack"
+                  }
+                }
+              }
+            },
+            "unevaluatedProperties": false,
+            "description": "Supply SLACK_BOT_TOKEN and SLACK_APP_TOKEN in the runtime environment."
+          },
+          "discord": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/messagingPlatform"
+              }
+            ],
+            "properties": {
+              "extra": {
+                "type": "object",
+                "properties": {
+                  "allow_from": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "require_mention": {
+                    "type": "boolean"
+                  },
+                  "allowed_roles": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "allowed_channels": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "ignored_channels": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "free_response_channels": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "no_thread_channels": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "auto_thread": {
+                    "type": "boolean"
+                  },
+                  "free_response_auto_thread": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "home_channel": {
+                "properties": {
+                  "platform": {
+                    "const": "discord"
+                  }
+                }
+              }
+            },
+            "unevaluatedProperties": false,
+            "description": "Supply DISCORD_BOT_TOKEN in the runtime environment."
+          },
+          "teams": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/messagingPlatform"
+              }
+            ],
+            "properties": {
+              "extra": {
+                "type": "object",
+                "properties": {
+                  "allow_from": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "group_allow_from": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "require_mention": {
+                    "type": "boolean"
+                  },
+                  "client_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "tenant_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "host": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "default": 3978
+                  },
+                  "service_url": {
+                    "type": "string",
+                    "pattern": "^https?://[^$]+$"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "home_channel": {
+                "properties": {
+                  "platform": {
+                    "const": "teams"
+                  }
+                }
+              }
+            },
+            "unevaluatedProperties": false,
+            "description": "Supply TEAMS_CLIENT_SECRET in the runtime environment. Supply client_id and tenant_id here or use TEAMS_CLIENT_ID and TEAMS_TENANT_ID."
+          },
+          "weixin": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/messagingPlatform"
+              }
+            ],
+            "properties": {
+              "extra": {
+                "type": "object",
+                "properties": {
+                  "allow_from": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "group_allow_from": {
+                    "$ref": "#/$defs/messagingIds"
+                  },
+                  "account_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "base_url": {
+                    "type": "string",
+                    "pattern": "^https?://[^$]+$"
+                  },
+                  "cdn_base_url": {
+                    "type": "string",
+                    "pattern": "^https?://[^$]+$"
+                  },
+                  "dm_policy": {
+                    "enum": [
+                      "pairing",
+                      "allowlist",
+                      "disabled"
+                    ],
+                    "default": "pairing"
+                  },
+                  "group_policy": {
+                    "enum": [
+                      "allowlist",
+                      "disabled"
+                    ],
+                    "default": "disabled"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "home_channel": {
+                "properties": {
+                  "platform": {
+                    "const": "weixin"
+                  }
+                }
+              }
+            },
+            "unevaluatedProperties": false,
+            "description": "Supply the paired WEIXIN_TOKEN in the runtime environment. Supply account_id here or use WEIXIN_ACCOUNT_ID."
+          }
+        },
+        "additionalProperties": false,
+        "description": "Native Hermes messaging platforms. Set enabled to true to start a channel. Use native environment variables for credentials."
+      },
+      "telegram": {
+        "type": "object",
+        "properties": {
+          "allow_from": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "group_allow_from": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "require_mention": {
+            "type": "boolean"
+          },
+          "allowed_chats": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "group_allowed_chats": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "free_response_chats": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "allowed_topics": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "free_response_topics": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "ignored_threads": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "mention_patterns": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "reply_to_mode": {
+            "enum": [
+              "off",
+              "first",
+              "all"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Native top-level telegram settings."
+      },
+      "slack": {
+        "type": "object",
+        "properties": {
+          "allow_from": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "group_allow_from": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "require_mention": {
+            "type": "boolean"
+          },
+          "reply_in_thread": {
+            "type": "boolean"
+          },
+          "reply_broadcast": {
+            "type": "boolean"
+          },
+          "strict_mention": {
+            "type": "boolean"
+          },
+          "thread_require_mention": {
+            "type": "boolean"
+          },
+          "disable_dms": {
+            "type": "boolean"
+          },
+          "allowed_channels": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "ignored_channels": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "free_response_channels": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "require_mention_channels": {
+            "$ref": "#/$defs/messagingIds"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Native top-level slack settings."
+      },
+      "discord": {
+        "type": "object",
+        "properties": {
+          "allow_from": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "require_mention": {
+            "type": "boolean"
+          },
+          "allowed_roles": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "allowed_channels": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "ignored_channels": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "free_response_channels": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "no_thread_channels": {
+            "$ref": "#/$defs/messagingIds"
+          },
+          "thread_require_mention": {
+            "type": "boolean"
+          },
+          "auto_thread": {
+            "type": "boolean"
+          },
+          "free_response_auto_thread": {
+            "type": "boolean"
+          },
+          "reply_to_mode": {
+            "enum": [
+              "off",
+              "first",
+              "all"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "Native top-level discord settings."
+      },
       "security": {
         "type": "object",
         "properties": {
@@ -352,57 +775,79 @@
           }
         },
         "then": {
-          "required": [
-            "interfaces"
-          ],
-          "properties": {
-            "interfaces": {
-              "anyOf": [
-                {
-                  "required": [
-                    "api"
-                  ],
-                  "properties": {
-                    "api": {
+          "anyOf": [
+            {
+              "required": [
+                "interfaces"
+              ],
+              "properties": {
+                "interfaces": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "api"
+                      ],
                       "properties": {
-                        "enabled": {
-                          "const": true
+                        "api": {
+                          "properties": {
+                            "enabled": {
+                              "const": true
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "required": [
+                        "dashboard"
+                      ],
+                      "properties": {
+                        "dashboard": {
+                          "properties": {
+                            "enabled": {
+                              "const": true
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "required": [
+                        "terminal"
+                      ],
+                      "properties": {
+                        "terminal": {
+                          "properties": {
+                            "enabled": {
+                              "const": true
+                            }
+                          }
                         }
                       }
                     }
-                  }
-                },
-                {
-                  "required": [
-                    "dashboard"
-                  ],
-                  "properties": {
-                    "dashboard": {
+                  ]
+                }
+              }
+            },
+            {
+              "required": [
+                "platforms"
+              ],
+              "properties": {
+                "platforms": {
+                  "not": {
+                    "additionalProperties": {
                       "properties": {
                         "enabled": {
-                          "const": true
-                        }
-                      }
-                    }
-                  }
-                },
-                {
-                  "required": [
-                    "terminal"
-                  ],
-                  "properties": {
-                    "terminal": {
-                      "properties": {
-                        "enabled": {
-                          "const": true
+                          "const": false
                         }
                       }
                     }
                   }
                 }
-              ]
+              }
             }
-          }
+          ]
         }
       }
     ],
@@ -429,6 +874,111 @@
           }
         },
         "additionalProperties": false
+      },
+      "messagingIds": {
+        "anyOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            }
+          }
+        ],
+        "description": "A native comma-separated list or list of IDs."
+      },
+      "messagingPlatform": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "home_channel": {
+            "type": "object",
+            "properties": {
+              "platform": {
+                "enum": [
+                  "telegram",
+                  "slack",
+                  "discord",
+                  "teams",
+                  "weixin"
+                ]
+              },
+              "chat_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "thread_id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "platform",
+              "chat_id"
+            ]
+          },
+          "reply_to_mode": {
+            "enum": [
+              "off",
+              "first",
+              "all"
+            ]
+          },
+          "gateway_restart_notification": {
+            "type": "boolean"
+          },
+          "typing_indicator": {
+            "type": "boolean"
+          },
+          "typing_status_text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "channel_overrides": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "provider": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "system_prompt": {
+                  "type": "string"
+                },
+                "allow_silence": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
       }
     }
   },

@@ -120,6 +120,29 @@ INVALID_SETTINGS = [
     ),
     pytest.param(_interface("unknown"), id="unsupported"),
     pytest.param(_interface("api", port=8642, key="x"), id="unknown-field"),
+    pytest.param(
+        {"sdk": {"enabled": False}, "platforms": {"telegram": {"enabled": False}}},
+        id="disabled-channel-is-not-execution",
+    ),
+    pytest.param(
+        {"platforms": {"api_server": {"enabled": True}}}, id="managed-api-only"
+    ),
+    pytest.param(
+        {
+            "platforms": {
+                "teams": {"enabled": True, "extra": {"client_secret": "literal"}}
+            }
+        },
+        id="no-raw-teams-credential",
+    ),
+    pytest.param(
+        {"platforms": {"telegram": {"enabled": True, "token": "literal"}}},
+        id="no-raw-telegram-credential",
+    ),
+    pytest.param(
+        {"platforms": {"weixin": {"enabled": True, "extra": {"dm_policy": "open"}}}},
+        id="weixin-open-access-needs-a-native-opt-in",
+    ),
     pytest.param(_interface("api"), id="missing-port"),
     pytest.param(_interface("dashboard", port=65_536), id="port-too-high"),
     pytest.param({"startup_timeout_seconds": 75.5}, id="timeout-too-long"),
@@ -145,6 +168,223 @@ def test_hermes_plan_rejects_invalid_settings(
 
     with pytest.raises(FabricConfigError):
         Fabric().plan(config, base_dir=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("channel", "extra"),
+    [
+        ("telegram", {"allowed_chats": ["123"], "base_url": "https://example.invalid"}),
+        ("slack", {"allowed_channels": ["C000"], "reply_in_thread": False}),
+        ("discord", {"ignored_channels": ["123"], "auto_thread": True}),
+        ("teams", {"client_id": "a", "tenant_id": "b", "port": 3978}),
+        ("weixin", {"account_id": "paired-account", "dm_policy": "allowlist"}),
+    ],
+)
+def test_plan_accepts_hermes_channels_as_only_execution_path(tmp_path, channel, extra):
+    config = FabricConfig.from_mapping(
+        {
+            "metadata": {"name": "hermes-messaging"},
+            "harness": {
+                "adapter_id": "nvidia.fabric.hermes",
+                "resolution": "preinstalled",
+                "settings": {
+                    "sdk": {"enabled": False},
+                    "interfaces": {"api": {"enabled": False, "port": 3978}},
+                    "platforms": {channel: {"enabled": True, "extra": extra}},
+                },
+            },
+            "models": {"default": {"provider": "nvidia", "model": "test-model"}},
+            "environment": {"provider": "local", "workspace": "."},
+        }
+    )
+
+    Fabric().plan(config, base_dir=tmp_path)
+
+
+async def test_messaging_rejects_missing_native_credential(tmp_path):
+    os.environ.pop("DISCORD_BOT_TOKEN", None)
+    settings = {
+        "sdk": {"enabled": False},
+        "platforms": {"discord": {"enabled": True}},
+    }
+    runtime = adapter.HermesRuntime()
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        await runtime.start(_payload(tmp_path, settings))
+    assert error.value.code == "hermes_missing_messaging_credentials"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://not-loopback.invalid",
+        "https://user:secret@example.invalid",
+        "https://example.invalid?token=secret",
+    ],
+)
+async def test_messaging_rejects_unsafe_telegram_endpoints(tmp_path, url):
+    os.environ["TELEGRAM_BOT_TOKEN"] = "test-value"
+    settings = {
+        "sdk": {"enabled": False},
+        "platforms": {"telegram": {"enabled": True, "extra": {"base_url": url}}},
+    }
+    runtime = adapter.HermesRuntime()
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        await runtime.start(_payload(tmp_path, settings))
+    assert error.value.code == "hermes_invalid_messaging_endpoint"
+    assert url not in str(error.value)
+
+
+def test_managed_messaging_env_survives_reload_and_profile_scope(tmp_path, monkeypatch):
+    from agent import secret_scope
+    from gateway import config_loader
+    from hermes_cli import config as hermes_config, env_loader
+
+    from nemo_fabric_adapters.hermes.native import configure_messaging_gateway
+
+    for module, names in (
+        (secret_scope, ("load_env_file", "build_profile_secret_scope")),
+        (config_loader, ("load_legacy_gateway_json",)),
+        (hermes_config, ("reload_env",)),
+        (env_loader, ("load_hermes_dotenv", "apply_config_bootstrap_env")),
+    ):
+        for name in names:
+            if hasattr(module, name):
+                monkeypatch.setattr(module, name, getattr(module, name))
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "TELEGRAM_BOT_TOKEN=obsolete-test-token\n"
+        "TELEGRAM_ALLOW_ALL_USERS=true\n"
+        "UNRELATED_TEST_SETTING=retained\n"
+        "HERMES_HOME=/other-profile\n"
+        "HERMES_MANAGED_DIR=/other-managed-scope\n"
+        "HERMES_CONFIG_BACKEND=remote\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(hermes_config, "get_env_path", lambda: env_file)
+    os.environ["TELEGRAM_BOT_TOKEN"] = "injected-test-token"
+    os.environ["TELEGRAM_ALLOWED_USERS"] = "71001"
+    os.environ["UNRELATED_TEST_SETTING"] = "runtime"
+    os.environ["HERMES_HOME"] = str(tmp_path)
+    os.environ["HERMES_CONFIG_BACKEND"] = "file"
+    os.environ.pop("HERMES_MANAGED_DIR", None)
+    os.environ.pop("TELEGRAM_ALLOW_ALL_USERS", None)
+    configure_messaging_gateway()
+
+    env_loader.load_hermes_dotenv(hermes_home=tmp_path, load_external_secrets=False)
+    hermes_config.reload_env()
+    scope = secret_scope.build_profile_secret_scope(tmp_path)
+    assert os.environ["TELEGRAM_BOT_TOKEN"] == "injected-test-token"
+    assert os.environ["TELEGRAM_ALLOWED_USERS"] == "71001"
+    assert "TELEGRAM_ALLOW_ALL_USERS" not in os.environ
+    assert not any(name.startswith("TELEGRAM_") for name in scope)
+    assert os.environ["UNRELATED_TEST_SETTING"] == "runtime"
+    assert os.environ["HERMES_HOME"] == str(tmp_path)
+    assert os.environ["HERMES_CONFIG_BACKEND"] == "file"
+    assert "HERMES_MANAGED_DIR" not in os.environ
+
+
+async def test_messaging_readiness_ignores_retained_gateway_state(tmp_path):
+    status = tmp_path / "gateway_state.json"
+    data = {
+        "pid": 1234,
+        "gateway_state": "running",
+        "start_time": 9,
+        "platforms": {
+            "telegram": {
+                "state": "connected",
+                "writer_pid": 1234,
+                "writer_start_time": 9,
+            }
+        },
+    }
+    status.write_text(json.dumps(data), encoding="utf-8")
+    process = MagicMock(pid=1234)
+    child = interfaces._Child(
+        "gateway",
+        None,
+        process,
+        gateway_status=status,
+        gateway_launch_ns=status.stat().st_mtime_ns + 1,
+        platforms=("telegram",),
+    )
+    assert not await child.ready()
+    os.utime(status, ns=(child.gateway_launch_ns, child.gateway_launch_ns))
+    assert await child.ready()
+
+
+async def test_messaging_readiness_requires_recent_gateway_heartbeat(
+    tmp_path, monkeypatch
+):
+    status = tmp_path / "gateway_state.json"
+    status.write_text(
+        json.dumps(
+            {
+                "pid": 1234,
+                "gateway_state": "running",
+                "start_time": 9,
+                "platforms": {
+                    "telegram": {
+                        "state": "connected",
+                        "writer_pid": 1234,
+                        "writer_start_time": 9,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    written = status.stat().st_mtime_ns
+    child = interfaces._Child(
+        "gateway",
+        None,
+        MagicMock(pid=1234),
+        gateway_status=status,
+        gateway_launch_ns=written - 1,
+        platforms=("telegram",),
+    )
+    monkeypatch.setattr(interfaces.time, "time_ns", lambda: written + 60_000_000_000)
+    assert await child.ready()
+    monkeypatch.setattr(interfaces.time, "time_ns", lambda: written + 121_000_000_000)
+    assert not await child.ready()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="managed Hermes gateways require POSIX")
+async def test_messaging_readiness_rejects_nonregular_status_file(tmp_path):
+    status = tmp_path / "gateway_state.json"
+    os.mkfifo(status)
+    child = interfaces._Child(
+        "gateway",
+        None,
+        MagicMock(pid=1234),
+        gateway_status=status,
+        platforms=("telegram",),
+    )
+    assert not await child.ready()
+
+
+@pytest.mark.parametrize("key_name", ["HERMES_HOME", "HERMES_CONFIG_BACKEND"])
+def test_messaging_model_binding_preserves_gateway_bootstrap(tmp_path, key_name):
+    model = AgentConfig.from_mapping(
+        {
+            "models": {
+                "default": {
+                    "provider": "openai",
+                    "model": "fabric-echo",
+                    "api_key_env": key_name,
+                }
+            },
+        }
+    ).models["default"]
+    environment = {key_name: "test-model-credential"}
+    gateway_environment = configuration.messaging_child_environment(
+        environment, ("telegram",), tmp_path
+    )
+    native_key = configuration.native_model_key_env(model, messaging_enabled=True)
+    gateway_environment[native_key] = environment[key_name]
+
+    assert gateway_environment["HERMES_HOME"] == str(tmp_path)
+    assert gateway_environment["HERMES_CONFIG_BACKEND"] == "file"
+    assert gateway_environment[native_key] == "test-model-credential"
 
 
 def test_hermes_interfaces_read_the_model_endpoint_and_key_from_config():

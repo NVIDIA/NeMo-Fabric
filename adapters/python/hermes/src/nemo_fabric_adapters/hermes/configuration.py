@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+from urllib.parse import urlsplit
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from nemo_fabric_adapter_contract.models import AgentModelConfig
 from nemo_fabric_adapter_contract.models import McpOAuth2Config
 from nemo_fabric_adapter_contract.models import McpServiceAccountConfig
 import nemo_fabric_adapters.common.utils as common_utils
+from nemo_fabric_adapters.common import lifecycle
 from nemo_fabric_adapters.hermes import plugins as hermes_plugins
 from nemo_fabric_adapters.hermes.interfaces import GATEWAY_DRAIN_TIMEOUT_SECONDS
 from nemo_fabric_adapters.hermes.skills import SkillPlan
@@ -28,6 +30,132 @@ PROVIDER_DEFAULT_API_KEY_ENV = {
     "openrouter": "OPENROUTER_API_KEY",
 }
 DEFAULT_MAX_ITERATIONS = 90
+
+MESSAGING_CREDENTIALS = {
+    "telegram": ("TELEGRAM_BOT_TOKEN",),
+    "slack": ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN"),
+    "discord": ("DISCORD_BOT_TOKEN",),
+    "teams": ("TEAMS_CLIENT_SECRET",),
+    "weixin": ("WEIXIN_TOKEN",),
+}
+MESSAGING_IDENTIFIERS = {
+    "teams": {"client_id": "TEAMS_CLIENT_ID", "tenant_id": "TEAMS_TENANT_ID"},
+    "weixin": {"account_id": "WEIXIN_ACCOUNT_ID"},
+}
+
+
+MESSAGING_ENV_PREFIXES = (
+    "API_SERVER_",
+    "GATEWAY_",
+    *(f"{name.upper()}_" for name in MESSAGING_CREDENTIALS),
+)
+
+
+def messaging_child_environment(
+    environment: dict[str, str], platforms: tuple[str, ...], hermes_home: Path
+) -> dict[str, str]:
+    """Give the gateway selected credentials and let native config supply channel policy."""
+    bindings = set()
+    for platform in platforms:
+        bindings.update(MESSAGING_CREDENTIALS[platform])
+        bindings.update(MESSAGING_IDENTIFIERS.get(platform, {}).values())
+    return {
+        **{
+            key: value
+            for key, value in environment.items()
+            if not key.startswith(MESSAGING_ENV_PREFIXES) or key in bindings
+        },
+        "HOME": str(hermes_home),
+        "HERMES_HOME": str(hermes_home),
+        "HERMES_CONFIG_BACKEND": "file",
+    }
+
+
+def messaging_platforms(settings: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        platform
+        for platform, config in settings.get("platforms", {}).items()
+        if platform in MESSAGING_CREDENTIALS and config.get("enabled") is True
+    )
+
+
+def validate_messaging(
+    settings: dict[str, Any], platforms: tuple[str, ...], environment: dict[str, str]
+) -> None:
+    for platform in platforms:
+        extra = settings["platforms"][platform].get("extra", {})
+        missing = [
+            name
+            for name in MESSAGING_CREDENTIALS[platform]
+            if not environment.get(name, "").strip()
+        ]
+        missing.extend(
+            name
+            for key, name in MESSAGING_IDENTIFIERS.get(platform, {}).items()
+            if not extra.get(key) and not environment.get(name, "").strip()
+        )
+        if missing:
+            raise lifecycle.LifecycleError(
+                "hermes_missing_messaging_credentials",
+                "A configured Hermes channel is missing native environment variables",
+                metadata={"platform": platform, "missing_env": missing},
+            )
+        for key in ("base_url", "base_file_url", "cdn_base_url", "service_url"):
+            if key not in extra:
+                continue
+            try:
+                endpoint = urlsplit(extra[key])
+                valid = (
+                    "$" not in extra[key]
+                    and bool(endpoint.hostname)
+                    and endpoint.username is None
+                    and endpoint.password is None
+                    and not endpoint.query
+                    and not endpoint.fragment
+                    and (
+                        endpoint.scheme == "https"
+                        or (
+                            endpoint.scheme == "http"
+                            and endpoint.hostname in {"127.0.0.1", "::1"}
+                        )
+                    )
+                )
+            except ValueError:
+                valid = False
+            if not valid:
+                raise lifecycle.LifecycleError(
+                    "hermes_invalid_messaging_endpoint",
+                    "A Hermes channel endpoint must use HTTPS or loopback HTTP without credentials",
+                    metadata={
+                        "field": f"harness.settings.platforms.{platform}.extra.{key}"
+                    },
+                )
+
+
+def gateway_configuration(
+    settings: dict[str, Any], hermes_home: Path, *, api_enabled: bool
+) -> dict[str, Any]:
+    from hermes_cli.profile_channels import platform_ids
+
+    # Hermes may auto-enable a platform based on inherited or retained credentials.
+    # Limit managed gateways to this runtime's explicit selections.
+    platforms = {
+        name: {"enabled": False}
+        for name in platform_ids(hermes_home)
+        if name != "api_server" or not api_enabled
+    }
+    for name in MESSAGING_CREDENTIALS:
+        if name in settings.get("platforms", {}):
+            platforms[name] = settings["platforms"][name]
+    return {
+        "platforms": platforms,
+        "gateway": {"multiplex_profiles": False},
+        **{
+            name: settings[name]
+            for name in ("telegram", "slack", "discord")
+            if name in settings
+        },
+    }
 
 
 def agent_behavior_kwargs(
@@ -98,11 +226,18 @@ def _api_key_env(model_config: AgentModelConfig) -> str:
     return default
 
 
+def native_model_key_env(model: AgentModelConfig, *, messaging_enabled: bool) -> str:
+    """Keep an explicit model credential name separate from gateway settings."""
+    if messaging_enabled:
+        return "FABRIC_HERMES_MESSAGING_MODEL_KEY"
+    return _api_key_env(model)
+
+
 def disabled_toolsets(config: AgentConfig) -> list[str]:
     return config.tools.blocked if config.tools is not None else []
 
 
-def _interface_model(model_config: AgentModelConfig) -> dict[str, Any]:
+def _interface_model(model_config: AgentModelConfig, key_env: str) -> dict[str, Any]:
     """Return the model section Hermes's own processes read from config.yaml.
 
     Fabric's embedded agent receives the endpoint and key as arguments; the
@@ -121,7 +256,7 @@ def _interface_model(model_config: AgentModelConfig) -> dict[str, Any]:
             "provider": "custom",
             "default": model_config.model,
             "base_url": model_config.base_url,
-            "api_key": f"${{{_api_key_env(model_config)}}}",
+            "api_key": f"${{{key_env}}}",
         }
         if provider == "anthropic":
             model["api_mode"] = "anthropic_messages"
@@ -199,21 +334,24 @@ def build_hermes_config(
     }
 
     if interfaces:
-        config["model"] = _interface_model(model_config)
+        key_env = native_model_key_env(
+            model_config, messaging_enabled=bool(messaging_platforms(settings))
+        )
+        config["model"] = _interface_model(model_config, key_env)
         if model_config.base_url and config["model"].get("provider") == "custom":
             # Hermes ignores model.api_key for openrouter.ai and reads
             # OPENROUTER_API_KEY instead. Bind this route's declared key first.
             config["providers"] = {
                 "custom": {
                     "base_url": model_config.base_url,
-                    "key_env": _api_key_env(model_config),
+                    "key_env": key_env,
                 }
             }
             if api_mode := config["model"].get("api_mode"):
                 # Hermes resolves the route from this entry, which sets its
                 # own wire protocol; its migrations name the field transport.
                 config["providers"]["custom"]["transport"] = api_mode
-    if "api" in interfaces:
+    if "api" in interfaces or "gateway" in interfaces:
         config["agent"]["cron_drain_timeout"] = GATEWAY_DRAIN_TIMEOUT_SECONDS
         config["agent"]["restart_drain_timeout"] = 0
 

@@ -441,11 +441,11 @@ install-hermes-agent:
         uv venv --python 3.14 --clear "$REPO_ROOT/.venv-hermes"
     fi
     # Use the release lockfile, including upstream's security dependency overrides.
-    # From the messaging extra, install only aiohttp, which Hermes's API server needs.
+    # Keep Telegram from the messaging extra for the native gateway integration test.
     # The anthropic extra serves models whose provider is anthropic.
     UV_PROJECT_ENVIRONMENT="$REPO_ROOT/.venv-hermes" uv sync \
         --project "$hermes_checkout" --frozen --no-default-groups --extra mcp --extra messaging --extra anthropic \
-        --no-install-package discord-py --no-install-package python-telegram-bot \
+        --no-install-package discord-py \
         --no-install-package slack-bolt --no-install-package slack-sdk \
         --no-install-package qrcode --no-install-package brotlicffi \
         --config-settings-package hermes-agent:editable_mode=compat
@@ -472,7 +472,7 @@ build-hermes-frontends: install-hermes-agent
     npm run build --workspace web
 
 test-hermes: install-hermes-agent
-    .venv-hermes/bin/python -m pytest tests/adapters/test_hermes_adapter.py tests/adapters/test_hermes_config_builder.py tests/adapters/test_hermes_native_config.py tests/adapters/test_hermes_interfaces.py tests/adapters/test_hermes_native_clients.py tests/adapters/test_hermes_terminal.py tests/adapters/test_hermes_streaming.py tests/adapters/test_hermes_health.py tests/e2e/test_hermes_e2e.py tests/e2e/test_hermes_checks.py tests/adapters/test_hermes_sessions.py tests/adapters/test_hermes_session_lock.py tests/adapters/test_hermes_plugins.py tests/adapters/test_hermes_plugins_native.py tests/adapters/test_hermes_plugin_environment.py tests/e2e/test_hermes_resume.py -q
+    .venv-hermes/bin/python -m pytest tests/adapters/test_hermes_adapter.py tests/adapters/test_hermes_config_builder.py tests/adapters/test_hermes_native_config.py tests/adapters/test_hermes_interfaces.py tests/adapters/test_hermes_native_clients.py tests/adapters/test_hermes_terminal.py tests/adapters/test_hermes_streaming.py tests/adapters/test_hermes_health.py tests/e2e/test_hermes_e2e.py tests/e2e/test_hermes_messaging.py tests/e2e/test_hermes_checks.py tests/adapters/test_hermes_sessions.py tests/adapters/test_hermes_session_lock.py tests/adapters/test_hermes_plugins.py tests/adapters/test_hermes_plugins_native.py tests/adapters/test_hermes_plugin_environment.py tests/e2e/test_hermes_resume.py -q
 
 # Qualify the OpenClaw native interfaces against an installed, pinned OpenClaw:
 # the Gateway API, the Control UI in headless Chromium, and the terminal
