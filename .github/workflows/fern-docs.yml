@@ -50,9 +50,23 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      docs: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.docs == 'true' }}
+      docs: ${{ steps.mirror.outputs.native != 'true' && (github.event_name == 'workflow_dispatch' || steps.filter.outputs.docs == 'true') }}
     steps:
+      - name: Identify native PR mirrors
+        id: mirror
+        if: ${{ github.event_name == 'push' && startsWith(github.ref_name, 'pull-request/') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pr_number="${GITHUB_REF_NAME#pull-request/}"
+          head_repo="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}" --jq '.head.repo.full_name')"
+          if [ "$head_repo" = "$GITHUB_REPOSITORY" ]; then
+            echo 'native=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout
+        if: ${{ steps.mirror.outputs.native != 'true' }}
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           fetch-depth: 0
@@ -60,7 +74,7 @@ jobs:
 
       - name: Detect changed paths
         id: filter
-        if: ${{ github.event_name != 'workflow_dispatch' }}
+        if: ${{ github.event_name != 'workflow_dispatch' && steps.mirror.outputs.native != 'true' }}
         uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.01
         with:
           filters: .github/ci-path-filters.yml

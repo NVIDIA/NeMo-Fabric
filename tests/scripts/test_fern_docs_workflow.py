@@ -47,9 +47,13 @@ def _enabled(
         "needs.changed-files.outputs.docs": str(docs).lower(),
         "inputs.tag": tag,
     }
-    expression = JOBS[job]["if"].strip().removeprefix("${{").removesuffix("}}")
+    return _evaluate(JOBS[job]["if"], context)
+
+
+def _evaluate(expression, context):
+    expression = expression.strip().removeprefix("${{").removesuffix("}}")
     expression = re.sub(
-        r"\b(?:github|needs|inputs)(?:\.[\w-]+)+",
+        r"\b(?:github|needs|inputs|steps)(?:\.[\w-]+)+",
         lambda match: repr(context.get(match[0], "")),
         expression,
     )
@@ -92,6 +96,39 @@ def test_fork_prs_require_the_vetted_mirror():
     assert _enabled("changed-files", event="push", branch="pull-request/786")
     assert _enabled("preview-docs", event="push", branch="pull-request/786")
     assert not _enabled("publish-dev-docs", event="push", branch="pull-request/786")
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_native_mirrors_do_not_duplicate_preview_deployments(tmp_path, native):
+    job = JOBS["changed-files"]
+    step = next(s for s in job["steps"] if s.get("id") == "mirror")
+    repo = "NVIDIA/NeMo-Fabric"
+    head_repo = repo if native else "contributor/NeMo-Fabric"
+    gh = tmp_path / "gh"
+    gh.write_text(f"#!/bin/bash\nprintf '%s\\n' '{head_repo}'\n")
+    gh.chmod(0o755)
+    output = tmp_path / "output"
+    output.touch()
+    subprocess.run(
+        ["bash", "-c", step["run"]],
+        check=True,
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "GITHUB_REF_NAME": "pull-request/813",
+            "GITHUB_REPOSITORY": repo,
+            "GITHUB_OUTPUT": str(output),
+        },
+    )
+    assert output.read_text() == ("native=true\n" if native else "")
+    assert _evaluate(
+        job["outputs"]["docs"],
+        {
+            "steps.mirror.outputs.native": "true" if native else "",
+            "steps.filter.outputs.docs": "true",
+            "github.event_name": "push",
+        },
+    ) == (not native)
 
 
 @pytest.mark.parametrize("merged", [False, True])
