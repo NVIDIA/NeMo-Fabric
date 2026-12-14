@@ -682,7 +682,8 @@ agent. It restricts direct messages and one forum group to listed senders:
     }
   },
   "bindings": [
-    {"agentId": "default", "match": {"channel": "telegram", "accountId": "*"}}
+    {"agentId": "default", "match": {"channel": "telegram", "accountId": "*"},
+     "session": {"dmScope": "per-channel-peer"}}
   ]
 }
 ```
