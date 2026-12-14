@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   evaluate,
   isSignoff,
+  pullRequestNumber,
   requiresApproval,
   run,
   teamSlug,
@@ -84,23 +85,32 @@ test("requires active team membership and bypasses lookup for unrelated PRs", as
 
 async function simulate({
   comments = [],
+  reviews = [],
   membership = null,
   graphqlErrors = false,
   paginate = false,
+  event = { issue: { number: 42 } },
 } = {}) {
   const statuses = [];
   const cursors = [];
+  const reviewCursors = [];
   const api = async (path, options) => {
     if (path === "/graphql") {
-      cursors.push(options.body.variables.cursor);
-      if (graphqlErrors) return { errors: [{ message: "forbidden" }] };
+      const kind = options.body.query.includes("latestOpinionatedReviews(")
+        ? "reviews"
+        : "comments";
+      (kind === "reviews" ? reviewCursors : cursors).push(
+        options.body.variables.cursor,
+      );
+      if (graphqlErrors === true || graphqlErrors === kind)
+        return { errors: [{ message: "forbidden" }] };
       const firstPage = paginate && options.body.variables.cursor === null;
       return {
         data: {
           repository: {
             pullRequest: {
-              comments: {
-                nodes: firstPage ? [] : comments,
+              [kind]: {
+                nodes: firstPage ? [] : kind === "reviews" ? reviews : comments,
                 pageInfo: {
                   hasNextPage: firstPage,
                   endCursor: firstPage ? "next" : null,
@@ -125,7 +135,7 @@ async function simulate({
     await run(
       {
         repository: { full_name: "NVIDIA/NeMo-Fabric" },
-        issue: { number: 42 },
+        ...event,
       },
       api,
       membership,
@@ -133,7 +143,7 @@ async function simulate({
   } catch (caught) {
     error = caught;
   }
-  return { statuses, cursors, error };
+  return { statuses, cursors, reviewCursors, error };
 }
 
 test("comment events publish a status on the current PR head", async () => {
@@ -172,6 +182,11 @@ test("missing membership credentials, API errors and GraphQL errors fail closed"
       },
     },
     { graphqlErrors: true },
+    {
+      comments: [signoff],
+      graphqlErrors: "reviews",
+      membership: async () => ({ state: "active" }),
+    },
   ]) {
     const { statuses, error } = await simulate(options);
     assert.ok(error);
@@ -188,4 +203,87 @@ test("checks comments beyond the first GraphQL page", async () => {
   assert.equal(error, undefined);
   assert.deepEqual(cursors, [null, "next"]);
   assert.equal(statuses.at(-1).state, "success");
+});
+
+test("accepts an unedited approval review from an active dependency approver", async () => {
+  const { statuses, error } = await simulate({
+    reviews: [{ ...signoff, state: "APPROVED" }],
+    membership: async () => ({ state: "active" }),
+  });
+  assert.equal(error, undefined);
+  assert.equal(statuses.at(-1).state, "success");
+});
+
+test("rejects dismissed, pending, non-approval, edited, and non-member reviews", async () => {
+  for (const patch of [
+    { state: "DISMISSED" },
+    { state: "PENDING" },
+    { state: "COMMENTED" },
+    { state: "CHANGES_REQUESTED" },
+    { lastEditedAt: "2026-12-14T20:00:00Z" },
+    { editor: { login: "writer" } },
+    { body: "Not Approved for dependencies" },
+    { author: { login: "bot", __typename: "Bot" } },
+  ]) {
+    const { statuses, error } = await simulate({
+      reviews: [{ ...signoff, state: "APPROVED", ...patch }],
+      membership: async () => {
+        throw new Error("must not check membership");
+      },
+    });
+    assert.equal(error, undefined);
+    assert.equal(statuses.at(-1).state, "failure");
+  }
+  const { statuses } = await simulate({
+    reviews: [{ ...signoff, state: "APPROVED" }],
+    membership: async () => ({ state: "pending" }),
+  });
+  assert.equal(statuses.at(-1).state, "failure");
+});
+
+test("review notifications and manual rechecks read the latest PR state", async () => {
+  for (const event of [
+    {
+      workflow_run: {
+        event: "pull_request_review",
+        display_title: "42",
+        pull_requests: [],
+      },
+    },
+    { inputs: { pull_request_number: "42" } },
+  ]) {
+    const { statuses, error } = await simulate({
+      event,
+      reviews: [{ ...signoff, state: "APPROVED" }],
+      membership: async () => ({ state: "active" }),
+    });
+    assert.equal(error, undefined);
+    assert.equal(statuses.at(-1).state, "success");
+    assert.ok(statuses.every((s) => s.path.endsWith("/statuses/latest-head")));
+  }
+  for (const value of ["", "0", "-1", "42; echo test", "9007199254740992"]) {
+    assert.throws(() =>
+      pullRequestNumber({ inputs: { pull_request_number: value } }),
+    );
+  }
+  assert.throws(() =>
+    pullRequestNumber({ workflow_run: { event: "push", display_title: "42" } }),
+  );
+});
+
+test("paginates reviews and retains an independent comment after review dismissal", async () => {
+  const { statuses, reviewCursors, error } = await simulate({
+    reviews: [{ ...signoff, state: "APPROVED" }],
+    membership: async () => ({ state: "active" }),
+    paginate: true,
+  });
+  assert.equal(error, undefined);
+  assert.deepEqual(reviewCursors, [null, "next"]);
+  assert.equal(statuses.at(-1).state, "success");
+  const retained = await simulate({
+    comments: [signoff],
+    reviews: [{ ...signoff, state: "DISMISSED" }],
+    membership: async () => ({ state: "active" }),
+  });
+  assert.equal(retained.statuses.at(-1).state, "success");
 });

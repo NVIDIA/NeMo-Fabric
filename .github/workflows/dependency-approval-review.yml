@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Dependency Approval Review
+# A numeric title lets the trusted workflow identify fork PRs even when the
+# workflow_run.pull_requests array is empty. It is only a PR selector, not approval.
+run-name: "${{ github.event.pull_request.number }}"
+
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      # No checkout, PR code, secrets, or approval decision in this workflow.
+      - run: echo "Recheck dependency approval in the trusted workflow."

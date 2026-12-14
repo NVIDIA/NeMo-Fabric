@@ -61,7 +61,7 @@ async function pages(api, path) {
 }
 
 // GraphQL exposes body-edit provenance; REST's author is unchanged by edits.
-async function readComments(api, repo, number) {
+async function readSignoffs(api, repo, number, kind) {
   const [owner, name] = repo.split("/");
   const comments = [];
   let cursor = null;
@@ -72,8 +72,8 @@ async function readComments(api, repo, number) {
         query: `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
           repository(owner: $owner, name: $name) {
             pullRequest(number: $number) {
-              comments(first: 100, after: $cursor) {
-                nodes { body author { login __typename } lastEditedAt editor { login } }
+              ${kind === "reviews" ? "reviews: latestOpinionatedReviews" : "comments"}(first: 100, after: $cursor) {
+                nodes { body author { login __typename } lastEditedAt editor { login } ${kind === "reviews" ? "state" : ""} }
                 pageInfo { hasNextPage endCursor }
               }
             }
@@ -84,7 +84,7 @@ async function readComments(api, repo, number) {
     });
     if (result.errors?.length)
       throw new Error("Cannot verify comment edit history.");
-    const connection = result.data?.repository?.pullRequest?.comments;
+    const connection = result.data?.repository?.pullRequest?.[kind];
     if (!connection) throw new Error("Missing comment edit history.");
     comments.push(...connection.nodes);
     cursor = connection.pageInfo.hasNextPage
@@ -94,9 +94,23 @@ async function readComments(api, repo, number) {
   return comments;
 }
 
+export function pullRequestNumber(event) {
+  const value =
+    event.pull_request?.number ??
+    event.issue?.number ??
+    event.inputs?.pull_request_number ??
+    (event.workflow_run?.event === "pull_request_review"
+      ? event.workflow_run.display_title
+      : undefined);
+  const number = Number(value);
+  if (!/^[1-9]\d*$/.test(String(value)) || !Number.isSafeInteger(number))
+    throw new Error("Missing or invalid pull request number.");
+  return number;
+}
+
 export async function run(event, api, membershipApi) {
   const repo = event.repository.full_name;
-  const number = event.pull_request?.number ?? event.issue.number;
+  const number = pullRequestNumber(event);
   const root = `/repos/${repo}`;
   const pr = await api(`${root}/pulls/${number}`);
   if (pr.state !== "open") return;
@@ -115,8 +129,16 @@ export async function run(event, api, membershipApi) {
     if (!requiresApproval(pr, timeline)) {
       result = await evaluate(pr, timeline, [], null);
     } else {
-      const comments = await readComments(api, repo, number);
-      result = await evaluate(pr, timeline, comments, async (login) => {
+      const [comments, reviews] = await Promise.all([
+        readSignoffs(api, repo, number, "comments"),
+        readSignoffs(api, repo, number, "reviews"),
+      ]);
+      const signoffs = [
+        ...comments,
+        // A later request for changes must supersede an older approval.
+        ...reviews.filter((review) => review.state === "APPROVED"),
+      ];
+      result = await evaluate(pr, timeline, signoffs, async (login) => {
         if (!membershipApi)
           throw new Error(
             "Configure DEPENDENCY_APPROVAL_TOKEN with organization Members read permission.",

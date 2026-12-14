@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/dependency-approval.yml"
+      - ".github/workflows/dependency-approval-review.yml"
       - "scripts/ci/dependency_approval.mjs"
       - "tests/scripts/dependency_approval.test.mjs"
   pull_request_target:
@@ -14,6 +15,15 @@ on:
       [opened, reopened, synchronize, review_requested, review_request_removed]
   issue_comment:
     types: [created, edited, deleted]
+  workflow_run:
+    workflows: [Dependency Approval Review]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pull_request_number:
+        description: Pull request to recheck
+        required: true
+        type: string
 
 jobs:
   test:
@@ -33,11 +43,12 @@ jobs:
     name: Check dependency approval
     concurrency:
       # Keep test runs out of the approval reconciliation queue.
-      group: dependency-approval-${{ github.event.pull_request.number || github.event.issue.number }}
+      group: dependency-approval-${{ github.event.pull_request.number || github.event.issue.number || inputs.pull_request_number || github.event.workflow_run.display_title }}
       cancel-in-progress: false
     if: >-
       github.event_name != 'pull_request' &&
       github.repository == 'NVIDIA/NeMo-Fabric' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request_review') &&
       (github.event_name != 'issue_comment' || github.event.issue.pull_request)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
