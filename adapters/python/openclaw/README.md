@@ -518,7 +518,8 @@ Before start, NeMo Fabric checks the following:
   as OpenClaw does. OpenClaw 2026.11.13 adds Teams `accounts`, which
   2026.9.34 rejects. A named Teams account needs its own `appId` and, unless
   it uses `"authType": "federated"`, its own `appPassword`; it doesn't inherit
-  `legacyWebhook`. A root `appId` or `appPassword` starts an implicit
+  `legacyWebhook`. Every Teams account, federated or not, needs `tenantId`,
+  which a named account can inherit from the channel root. A root `appId` or `appPassword` starts an implicit
   `default` account. A named account can't reference a native fallback
   variable such as `TELEGRAM_BOT_TOKEN`, which OpenClaw would also give to the
   `default` account.
