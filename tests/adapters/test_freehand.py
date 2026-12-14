@@ -468,7 +468,7 @@ async def test_mcp_configuration_is_private_and_removed_at_stop(payload, tmp_pat
             "selected"
         }
         assert os.environ["FREEHAND_HOME"] == str(ambient)
-        assert "ambient" not in runtime._pending_context
+        assert "ambient" not in runtime._agent.prompt
     finally:
         await runtime.stop()
     assert not home.exists()
@@ -1206,7 +1206,7 @@ async def test_disabled_bash_keeps_servers_without_command_note(payload):
     runtime = adapter.FreehandRuntime()
     try:
         await runtime.start(payload)
-        assert runtime._pending_context == ""
+        assert "<mcp_servers>" not in runtime._agent.prompt
         home = Path(runtime._directory.name) / "home" / "config.json"
         assert "docs" in json.loads(home.read_text())["mcp_servers"]
     finally:
@@ -1522,3 +1522,57 @@ def test_raw_chat_usage_invalid_optional_counters(usage):
     assert parsed["output"]["content"] == "done"
     assert parsed["usage"]["input_tokens"] is None
     assert parsed["usage"]["input_tokens_details"]["cached_tokens"] is None
+
+
+@pytest.mark.parametrize("mode", ["replace", "append"])
+async def test_skill_and_mcp_discovery_survive_native_compaction(
+    payload, tmp_path, mock_send, mode
+):
+    skill = tmp_path / "review" / "SKILL.md"
+    skill.parent.mkdir()
+    skill.write_text("---\nname: review\ndescription: Review code.\n---\n")
+    config = payload["config"]
+    config.skills = contract.AgentSkillConfig(paths=[skill])
+    config.mcp = contract.AgentMcpConfig(
+        servers={"docs": contract.AgentMcpServerConfig(transport="stdio", url="true")}
+    )
+    config.instructions = contract.AgentInstructionsConfig(
+        system=contract.AgentInstructionConfig(content="CUSTOM_POLICY", mode=mode)
+    )
+    config.harness = contract.AgentHarnessConfig(
+        settings={
+            "compaction": {
+                "enabled": True,
+                "threshold_tokens": 100000,
+                "keep_recent_tokens": 0,
+            }
+        }
+    )
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        context = contract.RuntimeContext.from_mapping(payload["runtime_context"])
+        for number in range(3):
+            result = await runtime.invoke(
+                contract.AgentRunRequest(
+                    input=f"Turn {number}: " + "old history " * 1000
+                ),
+                context,
+            )
+            assert result.status == "succeeded"
+        assert runtime._agent.compact_context(force=True)
+        result = await runtime.invoke(
+            contract.AgentRunRequest(input="Continue after compaction."), context
+        )
+        assert result.status == "succeeded"
+        prompt = runtime._agent.provider.body(runtime._agent, False)["instructions"]
+        assert prompt.count("CUSTOM_POLICY") == 1
+        assert prompt.count("<skills>") == 1
+        assert str(skill) in prompt
+        assert prompt.count("<mcp_servers>") == 1
+        assert "nemo_fabric_adapters.freehand.mcp_cli" in prompt
+        assert (runtime._agent.h / "prompt.md").read_text() == prompt
+        assert "<skills>" not in json.dumps(runtime._agent.items)
+        assert "<mcp_servers>" not in json.dumps(runtime._agent.items)
+    finally:
+        await runtime.stop()

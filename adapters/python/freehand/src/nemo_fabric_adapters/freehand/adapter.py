@@ -59,7 +59,6 @@ class FreehandRuntime:
         self._directory = None
         self._task = None
         self._failed = False
-        self._pending_context = ""
         self._capture_artifacts = False
         self._capture_max_bytes = DEFAULT_MAX_BYTES
         self._capture_timeout_seconds = DEFAULT_TIMEOUT_SECONDS
@@ -192,9 +191,7 @@ class FreehandRuntime:
             ) from None
 
         servers = native_servers(config, workspace)
-        self._pending_context = skill_context(
-            config, payload.get("base_dir") or Path.cwd()
-        )
+        discovery_context = skill_context(config, payload.get("base_dir") or Path.cwd())
 
         # Both the editable transcript and Freehand's sibling call trace belong
         # to this temporary root. Neither survives stop; cold resume is deferred.
@@ -212,7 +209,7 @@ class FreehandRuntime:
             command = shlex.join(
                 [sys.executable, "-m", "nemo_fabric_adapters.freehand.mcp_cli"]
             )
-            self._pending_context += "\n" + note(list(servers), command)
+            discovery_context += "\n" + note(list(servers), command)
         native_config = {
             "provider": model.provider,
             "model": model.model,
@@ -270,7 +267,11 @@ class FreehandRuntime:
                 if instruction.mode == "append"
                 else instruction.content
             )
-            (root / "prompt.md").write_text(self._agent.prompt, encoding="utf-8")
+        # Discovery belongs to the persistent prompt, outside compactable user
+        # history, including when the caller replaces the native instructions.
+        if discovery_context.strip():
+            self._agent.prompt += "\n\n" + discovery_context.strip()
+        (root / "prompt.md").write_text(self._agent.prompt, encoding="utf-8")
 
     async def invoke(
         self,
@@ -349,9 +350,6 @@ class FreehandRuntime:
             )
         self._agent.reset_cancel()
         user_input = normalize_user_input(request.input)
-        if self._pending_context:
-            user_input = self._pending_context + "\n\n" + user_input
-            self._pending_context = ""
 
         def submit():
             started.set()
