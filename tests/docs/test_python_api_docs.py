@@ -287,6 +287,10 @@ def test_generated_reference_documents_pydantic_field_contracts():
                 assert row["default"] == f"`{field.default!r}`"
             if field.metadata:
                 constraints = ", ".join(repr(item) for item in field.metadata)
+                # Preserve the documented form across Pydantic metadata names.
+                constraints = constraints.replace(
+                    "AllowInfNan(", "_PydanticGeneralMetadata("
+                )
                 assert row["constraints"] == f"`{constraints}`"
             else:
                 assert row["constraints"] == "—"

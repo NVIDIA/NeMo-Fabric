@@ -197,7 +197,11 @@ def _model_fields_table(model: type[BaseModel]) -> str:
         else:
             default = _inline_code(repr(field.default))
         constraints = (
-            _inline_code(", ".join(repr(item) for item in field.metadata))
+            _inline_code(
+                ", ".join(repr(item) for item in field.metadata).replace(
+                    "AllowInfNan(", "_PydanticGeneralMetadata("
+                )
+            )
             if field.metadata
             else "—"
         )
