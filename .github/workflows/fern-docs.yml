@@ -186,7 +186,7 @@ jobs:
           line="$(printf '%s\n' "$output" | sed -n 's/^.*Published docs to //p' | tail -n 1)"
           url="$(printf '%s' "$line" | grep -oE 'https?://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+' | head -n 1)"
           if [ -n "$url" ]; then
-            printf 'url=%s\n' "$url" >> "$GITHUB_OUTPUT"
+            printf 'url=%s/dev/about-nemo-fabric/overview\n' "${url%/}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Verify docs preview
@@ -197,7 +197,7 @@ jobs:
           curl --fail --silent --show-error --location \
             --retry 60 --retry-all-errors --retry-delay 10 --retry-max-time 600 \
             --connect-timeout 10 --max-time 20 \
-            "${PREVIEW_URL%/}/dev/about-nemo-fabric/overview" > /dev/null
+            "$PREVIEW_URL" > /dev/null
 
       - name: Comment preview URL on PR
         if: ${{ steps.preview.outputs.url != '' }}
@@ -205,7 +205,7 @@ jobs:
         with:
           header: nemo-fabric-fern-preview
           number: ${{ steps.preview.outputs.pr_number }}
-          message: 'Fern docs preview: ${{ steps.preview.outputs.url }}'
+          message: 'Fern docs preview (PR changes, dev): ${{ steps.preview.outputs.url }}'
 
   cleanup-preview-docs:
     name: Clean up docs preview

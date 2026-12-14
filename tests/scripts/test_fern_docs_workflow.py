@@ -219,7 +219,9 @@ def test_preview_shell_preserves_id_url_and_failures(
         assert "url" not in values
         assert "Fern docs preview generation failed" in result.stdout
     else:
-        assert values["url"] == "https://preview.example/nemo/fabric"
+        assert values["url"] == (
+            "https://preview.example/nemo/fabric/dev/about-nemo-fabric/overview"
+        )
 
 
 def test_preview_checks_the_published_page_before_commenting():
@@ -229,7 +231,11 @@ def test_preview_checks_the_published_page_before_commenting():
     verify = steps[names.index("Verify docs preview")]
     assert verify["env"]["PREVIEW_URL"] == "${{ steps.preview.outputs.url }}"
     assert "--fail" in verify["run"]
-    assert "${PREVIEW_URL%/}/dev/about-nemo-fabric/overview" in verify["run"]
+    assert '"$PREVIEW_URL" > /dev/null' in verify["run"]
+    comment = steps[names.index("Comment preview URL on PR")]
+    assert comment["with"]["message"] == (
+        "Fern docs preview (PR changes, dev): ${{ steps.preview.outputs.url }}"
+    )
     cleanup = next(
         s
         for s in JOBS["cleanup-preview-docs"]["steps"]
