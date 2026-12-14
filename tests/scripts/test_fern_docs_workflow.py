@@ -99,6 +99,9 @@ def test_fork_prs_require_the_vetted_mirror():
 
 
 @pytest.mark.parametrize("native", [False, True])
+@pytest.mark.skipif(
+    os.name == "nt", reason="The Fern workflow runs on Ubuntu with Bash."
+)
 def test_native_mirrors_do_not_duplicate_preview_deployments(tmp_path, native):
     job = JOBS["changed-files"]
     step = next(s for s in job["steps"] if s.get("id") == "mirror")
@@ -173,6 +176,9 @@ def test_native_preview_uses_head_commit_and_pr_metadata_permission():
     "pr_number,ref_name", [("786", "786/merge"), ("", "pull-request/786")]
 )
 @pytest.mark.parametrize("fern_exit", [0, 1])
+@pytest.mark.skipif(
+    os.name == "nt", reason="The Fern workflow runs on Ubuntu with Bash."
+)
 def test_preview_shell_preserves_id_url_and_failures(
     tmp_path, pr_number, ref_name, fern_exit
 ):
