@@ -18,7 +18,7 @@ from importlib.metadata import PackageNotFoundError, version
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Thread
 from typing import Any
 
 from nemo_fabric_adapter_contract import models as contract
@@ -58,6 +58,9 @@ class FreehandRuntime:
         self._agent = None
         self._directory = None
         self._task = None
+        self._worker_finished = Event()
+        self._worker_finished.set()
+        self._cleanup_thread = None
         self._failed = False
         self._capture_artifacts = False
         self._capture_max_bytes = DEFAULT_MAX_BYTES
@@ -353,8 +356,12 @@ class FreehandRuntime:
 
         def submit():
             started.set()
-            return self._agent.submit(user_input, clear_cancel=False)
+            try:
+                return self._agent.submit(user_input, clear_cancel=False)
+            finally:
+                self._worker_finished.set()
 
+        self._worker_finished.clear()
         task = asyncio.create_task(asyncio.to_thread(submit))
         self._task = task
         deadline = asyncio.timeout_at(invocation_deadline)
@@ -456,10 +463,30 @@ class FreehandRuntime:
             self._task = None
 
     async def stop(self) -> None:
+        self._failed = True
         if self._capture_cancel is not None:
             self._capture_cancel.set()
-        if self._agent is not None:
-            await self._abort()
+        try:
+            if self._agent is not None:
+                await self._abort()
+        finally:
+            if not self._worker_finished.is_set():
+                # A timed-out native call still owns its provider and files.
+                # Keep a cleanup owner even after the lifecycle host drops us;
+                # use thread completion rather than a cancellable asyncio task.
+                if self._cleanup_thread is None:
+                    self._cleanup_thread = Thread(
+                        target=self._cleanup_after_worker, daemon=True
+                    )
+                    self._cleanup_thread.start()
+            elif self._cleanup_thread is None:
+                self._cleanup()
+
+    def _cleanup_after_worker(self):
+        self._worker_finished.wait()
+        self._cleanup()
+
+    def _cleanup(self):
         try:
             if self._agent is not None:
                 close = getattr(self._agent.provider, "close", None)

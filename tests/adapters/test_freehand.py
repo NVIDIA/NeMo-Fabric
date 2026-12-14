@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from nemo_fabric_adapter_contract import models as contract
@@ -824,8 +824,9 @@ async def test_caller_cancellation_finishes_native_work(runtime, context, monkey
     assert runtime._task is None
 
 
+@pytest.mark.parametrize("stop_before_release", [False, True])
 async def test_unconfirmed_cleanup_keeps_state_until_worker_finishes(
-    runtime, context, monkeypatch, model_reply
+    runtime, context, monkeypatch, model_reply, stop_before_release
 ):
     entered, release = threading.Event(), threading.Event()
 
@@ -835,6 +836,8 @@ async def test_unconfirmed_cleanup_keeps_state_until_worker_finishes(
         return model_reply
 
     monkeypatch.setattr(runtime._agent.provider, "send", blocked_send)
+    close = MagicMock()
+    monkeypatch.setattr(runtime._agent.provider, "close", close, raising=False)
     monkeypatch.setattr(adapter, "_CLEANUP_SECONDS", 0.01)
     deadline = asyncio.timeout(None)
     monkeypatch.setattr(adapter.asyncio, "timeout_at", lambda _: deadline)
@@ -850,14 +853,54 @@ async def test_unconfirmed_cleanup_keeps_state_until_worker_finishes(
         assert caught.value.code == "cleanup_unconfirmed"
         assert root.exists()
         assert runtime._task is not None
+        if stop_before_release:
+            with pytest.raises(lifecycle.LifecycleError) as caught:
+                await runtime.stop()
+            assert caught.value.code == "cleanup_unconfirmed"
+            assert root.exists()
+            close.assert_not_called()
+            assert runtime._cleanup_thread.is_alive()
     finally:
         release.set()
         if runtime._task is not None:
             await asyncio.wait_for(asyncio.shield(runtime._task), 5)
         if not pending.done():
             await pending
+        if runtime._cleanup_thread is not None:
+            await asyncio.to_thread(runtime._cleanup_thread.join, 5)
+            assert not runtime._cleanup_thread.is_alive()
     await runtime.stop()
+    close.assert_called_once()
     assert not root.exists()
+
+
+@pytest.mark.parametrize("failure", ["abort", "provider"])
+async def test_stop_removes_idle_session_even_when_cleanup_raises(
+    runtime, monkeypatch, failure
+):
+    root = Path(runtime._directory.name)
+    close = MagicMock(
+        side_effect=RuntimeError("provider close failed")
+        if failure == "provider"
+        else None
+    )
+    monkeypatch.setattr(runtime._agent.provider, "close", close, raising=False)
+    if failure == "abort":
+        monkeypatch.setattr(
+            runtime,
+            "_abort",
+            AsyncMock(
+                side_effect=lifecycle.LifecycleError(
+                    "cleanup_unconfirmed", "abort failed"
+                )
+            ),
+        )
+    with pytest.raises((RuntimeError, lifecycle.LifecycleError)):
+        await runtime.stop()
+    close.assert_called_once()
+    assert not root.exists()
+    assert runtime._agent is None
+    assert runtime._directory is None
 
 
 async def test_concurrent_invoke_is_rejected(
