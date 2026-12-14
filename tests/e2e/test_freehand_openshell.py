@@ -161,6 +161,20 @@ async def test_live_native_mcp_policy_context_and_teardown(tmp_path):
                     + "\n"
                 )
             report["environment"] = environment.to_mapping()
+            model_url = (
+                os.environ["OPENSHELL_CODE_REVIEW_BASE_URL"].rstrip("/") + "/models"
+            )
+            curl = await asyncio.to_thread(
+                sandbox_json,
+                name,
+                "import json,subprocess; "
+                "p=subprocess.run(['curl','--noproxy','*','--connect-timeout','3',"
+                f"'--max-time','5','--silent','--show-error','--fail',{model_url!r}],"
+                "capture_output=True,text=True); "
+                "print(json.dumps({'returncode':p.returncode}))",
+            )
+            report["model_curl_probe"] = curl
+            assert curl["returncode"] != 0, "curl bypassed the model interpreter policy"
             first = await fabric.start_runtime_in(config, environment)
             cleanup.push_async_callback(first.stop)
             answer = await first.invoke(

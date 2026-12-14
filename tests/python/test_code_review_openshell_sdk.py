@@ -294,7 +294,7 @@ def test_sdk_error_report_keeps_structured_stage_without_diagnostic_text(
         ("https://model.example/v1", "model.example", 443),
     ],
 )
-def test_freehand_model_policy_limits_destination_without_limiting_command_choice(
+def test_freehand_model_policy_limits_destination_and_allowed_interpreters(
     base_url, host, port
 ):
     from examples.code_review_agent.openshell_freehand_policy import model_policy
@@ -304,7 +304,11 @@ def test_freehand_model_policy_limits_destination_without_limiting_command_choic
     assert network["endpoints"][0]["host"] == host
     assert network["endpoints"][0]["port"] == port
     assert len(network["endpoints"]) == 1
-    assert network["binaries"] == [{"path": "/**"}]
+    assert network["binaries"] == [
+        {"path": "/usr/local/bin/python3.13"},
+        {"path": "/usr/local/bin/python3.14"},
+        {"path": "/opt/fabric/bin/python"},
+    ]
     assert policy["filesystem_policy"]["include_workdir"] is False
     assert "/home/sandbox" in policy["filesystem_policy"]["read_write"]
 
