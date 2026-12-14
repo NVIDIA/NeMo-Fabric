@@ -975,6 +975,22 @@ def test_state_folder_refuses_a_symlink(tmp_path: Path):
     assert caught.value.code == "session_incompatible"
 
 
+def _with_plugin_copy(
+    expected: dict[str, object], started: dict[str, object]
+) -> dict[str, object]:
+    """Expect the runtime-owned instruction plugin copy in place of the package."""
+    [copied] = [
+        path
+        for path in started["load"]["paths"]
+        if path.endswith("/fabric/fabric-shared-config")
+    ]
+    expected["load"]["paths"] = [
+        copied if path == str(adapter.SHARED_CONFIG_PLUGIN_SOURCE) else path
+        for path in expected["load"]["paths"]
+    ]
+    return expected
+
+
 @posix_only
 async def test_without_keep_state_the_configuration_is_unchanged(
     mock_openclaw: Path, tmp_path: Path, capture: Path
@@ -989,7 +1005,9 @@ async def test_without_keep_state_the_configuration_is_unchanged(
     await runtime.stop()
 
     generated = json.loads(capture.read_text())
-    assert generated["plugins"] == _generated(config, tmp_path)["plugins"]
+    assert generated["plugins"] == _with_plugin_copy(
+        _generated(config, tmp_path)["plugins"], generated["plugins"]
+    )
     assert readonly.read_text() == "1"
     assert not list(tmp_path.rglob("plugins.json"))
 
@@ -1015,7 +1033,10 @@ async def test_keep_state_moves_plugins_into_a_writable_include(
         assert (folder / "openclaw.json").stat().st_mode & 0o777 == 0o600
         assert readonly.read_text() == ""
         plugins = json.loads((folder / "plugins.json").read_text())
-        assert plugins == _generated(config, tmp_path)["plugins"]
+        assert plugins == _with_plugin_copy(
+            _generated(config, tmp_path)["plugins"], plugins
+        )
+        assert plugins["load"]["paths"][0] == str(folder / "fabric-shared-config")
         assert "fabric-shared-config" in plugins["entries"]
         assert (tmp_path / "plugin-commands").read_text().splitlines() == [
             "plugins.list",

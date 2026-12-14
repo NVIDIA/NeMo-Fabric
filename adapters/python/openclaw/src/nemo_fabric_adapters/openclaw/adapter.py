@@ -80,6 +80,8 @@ MCP_SERVER_DIAGNOSTIC_PREFIX = "mcp-server-diagnostic:"
 NATIVE_SETTING_SECTIONS = ("agents", "tools", "plugins")
 # The adapter's own plugin, which shares the system instruction with native clients.
 SHARED_CONFIG_PLUGIN = openclaw_plugins.SHARED_CONFIG_PLUGIN
+# The packaged instruction plugin; start loads a runtime-owned copy of it.
+SHARED_CONFIG_PLUGIN_SOURCE = Path(__file__).with_name("native_config").resolve()
 
 
 logger = logging.getLogger(__name__)
@@ -504,23 +506,32 @@ def _channel_enabled(value: dict[str, Any]) -> bool:
     return value.get("enabled", True) is not False
 
 
-def _default_account_id(channel: dict[str, Any]) -> str:
-    value = channel.get("defaultAccount")
-    return value if isinstance(value, str) and value else DEFAULT_CHANNEL_ACCOUNT
-
-
 def _channel_accounts(channel: dict[str, Any], *, field: str) -> dict[str, Any]:
     accounts = channel.get("accounts", {})
     if not isinstance(accounts, dict):
         raise _channel_error(
             "OpenClaw channel accounts must be an object", f"{field}.accounts"
         )
+    seen: dict[str, str] = {}
     for account_id, account in accounts.items():
         if not isinstance(account, dict):
             raise _channel_error(
                 "OpenClaw channel account settings must be an object",
                 f"{field}.accounts.{account_id}",
             )
+        key = _account_key(account_id)
+        if not key:
+            raise _channel_error(
+                "OpenClaw cannot use this channel account id",
+                f"{field}.accounts.{account_id}",
+            )
+        if key in seen:
+            raise _channel_error(
+                f"OpenClaw channel account ids {seen[key]} and {account_id} "
+                f"both normalize to {key}",
+                f"{field}.accounts.{account_id}",
+            )
+        seen[key] = account_id
     return accounts
 
 
@@ -552,9 +563,35 @@ def _required_credentials(
     return (identity, "appToken")
 
 
+# OpenClaw's account id rules, the same on 2026.9.34 and 2026.11.13.
+ACCOUNT_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}", re.IGNORECASE)
+ACCOUNT_ID_INVALID_CHARACTERS = re.compile(r"[^a-z0-9_-]+")
+BLOCKED_ACCOUNT_IDS = frozenset({"__proto__", "prototype", "constructor"})
+
+
 def _account_key(account_id: Any) -> str:
-    """Normalize an account id the way OpenClaw compares them."""
-    return account_id.strip().lower() if isinstance(account_id, str) else ""
+    """Normalize an account id as OpenClaw does, such as ``alerts.east`` to
+    ``alerts-east``; return an empty string for an id OpenClaw cannot use."""
+    if not isinstance(account_id, str) or not account_id.strip():
+        return ""
+    trimmed = account_id.strip()
+    key = trimmed.lower()
+    if not ACCOUNT_ID_PATTERN.fullmatch(trimmed):
+        key = ACCOUNT_ID_INVALID_CHARACTERS.sub("-", key).strip("-")[:64]
+    return "" if key in BLOCKED_ACCOUNT_IDS else key
+
+
+def _known_account_ids(
+    name: str, channel: dict[str, Any], accounts: dict[str, Any]
+) -> set[str]:
+    """Return the normalized ids of every account OpenClaw resolves for a
+    channel: the configured accounts and the implicit ``default`` account."""
+    if not accounts:
+        return {DEFAULT_CHANNEL_ACCOUNT}
+    known = {_account_key(account_id) for account_id in accounts}
+    if _root_defines_default_account(name, channel):
+        known.add(DEFAULT_CHANNEL_ACCOUNT)
+    return known
 
 
 def _enabled_accounts(
@@ -608,11 +645,11 @@ def _validate_channel_accounts(
     whose id is ``default``, so every other account needs a reference.
     """
     accounts = _channel_accounts(channel, field=field)
-    keys = {_account_key(account_id) for account_id in accounts}
     if (
         "defaultAccount" in channel
-        and accounts
-        and _account_key(channel["defaultAccount"]) not in keys
+        and name != "openclaw-weixin"
+        and _account_key(channel["defaultAccount"])
+        not in _known_account_ids(name, channel, accounts)
     ):
         raise _channel_error(
             "OpenClaw channel defaultAccount must name a configured account",
@@ -677,16 +714,13 @@ def _validate_channel_binding(
     account_id = match.get("accountId")
     if account_id is None or account_id == "*":
         return
-    accounts = channel.get("accounts") or {}
-    known = {_account_key(name) for name in accounts}
-    known.add(_account_key(_default_account_id(channel)))
-    if isinstance(accounts, dict):
-        # Root credentials can add an implicit default account.
-        known.update(
-            _account_key(name)
-            for name, _ in _enabled_accounts(channel_name, channel, accounts)
-        )
-    if _account_key(account_id) not in known:
+    if channel_name == "openclaw-weixin":
+        return  # WeChat account ids come from QR login, not the configuration.
+    accounts = channel.get("accounts")
+    accounts = accounts if isinstance(accounts, dict) else {}
+    if _account_key(account_id) not in _known_account_ids(
+        channel_name, channel, accounts
+    ):
         raise _channel_error(
             "OpenClaw channel binding must match a configured account",
             f"{field}.match.accountId",
@@ -1534,9 +1568,7 @@ def _openclaw_config(
         result["agents"]["defaults"]["contextInjection"] = "never"
         if _native_chat_enabled(config.harness.settings if config.harness else {}):
             result["plugins"] = {
-                "load": {
-                    "paths": [str(Path(__file__).with_name("native_config").resolve())]
-                },
+                "load": {"paths": [str(SHARED_CONFIG_PLUGIN_SOURCE)]},
                 "entries": {
                     SHARED_CONFIG_PLUGIN: {
                         "enabled": True,
@@ -1620,6 +1652,38 @@ def _openclaw_config(
             if "allowPromptInjection" in hooks:
                 hooks["allowPromptModification"] = hooks.pop("allowPromptInjection")
     return result
+
+
+def _copy_shared_config_plugin(plugins: dict[str, Any], state_dir: Path) -> None:
+    """Load the instruction plugin from regular files that the runtime owns.
+
+    OpenClaw rejects hard-linked plugin files, and installers such as uv
+    hard-link a wheel's files from their cache, so the packaged files cannot
+    be loaded in place.
+    """
+    paths = plugins.get("load", {}).get("paths", [])
+    if str(SHARED_CONFIG_PLUGIN_SOURCE) not in paths:
+        return
+    target = openclaw_plugins.state_folder(state_dir) / SHARED_CONFIG_PLUGIN
+    if target.is_symlink() or (target.exists() and not target.is_dir()):
+        raise lifecycle.LifecycleError(
+            "session_incompatible",
+            "Retained OpenClaw instruction plugin folder is invalid",
+            metadata={"path": str(target)},
+        )
+    target.mkdir(mode=0o700, exist_ok=True)
+    for source in SHARED_CONFIG_PLUGIN_SOURCE.iterdir():
+        if not source.is_file():
+            continue
+        copied = target / source.name
+        # Replace rather than rewrite, so no earlier link survives.
+        copied.unlink(missing_ok=True)
+        copied.write_bytes(source.read_bytes())
+        copied.chmod(0o600)
+    plugins["load"]["paths"] = [
+        str(target) if path == str(SHARED_CONFIG_PLUGIN_SOURCE) else path
+        for path in paths
+    ]
 
 
 def _bind_teams_listener_to_loopback(
@@ -2578,6 +2642,7 @@ class OpenClawRuntime:
             openclaw_version=version,
             relay_plugin=relay_plugin,
         )
+        _copy_shared_config_plugin(generated.get("plugins", {}), state_dir)
         plugin_section = generated.get("plugins", {})
         if context.state_dir:
             # The agent's plugin commands write through the include.

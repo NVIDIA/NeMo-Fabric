@@ -1147,6 +1147,37 @@ async def test_openclaw_start_waits_for_accounts_missing_from_status(
 
 
 @_RUNS_FAKE_GATEWAY
+async def test_openclaw_start_matches_normalized_account_ids_in_status(
+    mock_openclaw: Path, tmp_path: Path, channel_config: dict[str, object]
+):
+    # OpenClaw reports the account configured as alerts.east as alerts-east.
+    telegram = channel_config["channels"]["telegram"]
+    telegram["accounts"] = {"alerts.east": telegram["accounts"]["alerts"]}
+    channel_config["bindings"][1]["match"]["accountId"] = "alerts.east"
+    os.environ["FAKE_OPENCLAW_CHANNEL_STATUS"] = json.dumps(
+        [
+            {
+                "telegram": [
+                    _account("ready"),
+                    _account("ready", accountId="alerts-east"),
+                ]
+            }
+        ]
+    )
+    os.environ["FAKE_OPENCLAW_CAPTURE"] = str(tmp_path / "config.json")
+    os.environ["TELEGRAM_FABRIC_BOT_TOKEN"] = "root-token"
+    os.environ["TELEGRAM_ALERTS_BOT_TOKEN"] = "alerts-token"
+    config = _config(mock_openclaw)
+    assert config.harness is not None
+    config.harness.settings["startup_timeout_seconds"] = 5
+    config.harness.settings["channel_config"] = channel_config
+    runtime = adapter.OpenClawRuntime()
+
+    await _start(runtime, tmp_path, config)
+    await runtime.stop()
+
+
+@_RUNS_FAKE_GATEWAY
 async def test_openclaw_start_reports_unanswered_channel_status(
     mock_openclaw: Path, tmp_path: Path
 ):
@@ -1413,6 +1444,18 @@ _DELETE = object()
             id="unknown-default-account",
         ),
         pytest.param(
+            "channels.telegram.accounts.ALERTS",
+            {"botToken": _env_ref("TELEGRAM_OTHER_BOT_TOKEN")},
+            "channels.telegram.accounts.ALERTS",
+            id="account-ids-normalize-to-the-same-id",
+        ),
+        pytest.param(
+            "channels.telegram.accounts.__proto__",
+            {"botToken": _env_ref("TELEGRAM_OTHER_BOT_TOKEN")},
+            "channels.telegram.accounts.__proto__",
+            id="account-id-openclaw-cannot-use",
+        ),
+        pytest.param(
             "channels.slack",
             {
                 "botToken": {
@@ -1608,6 +1651,11 @@ def test_openclaw_rejects_unsupported_channel_config(
             "alerts",
             id="default-account-selects-named-account",
         ),
+        pytest.param(
+            "channels.telegram.defaultAccount",
+            "default",
+            id="default-account-selects-implicit-default",
+        ),
     ],
 )
 def test_openclaw_accepts_native_channel_config(
@@ -1634,6 +1682,44 @@ def test_openclaw_accepts_native_channel_config(
 
     assert generated["channels"] == channel_config["channels"]
     assert generated["bindings"] == channel_config["bindings"]
+
+
+def test_openclaw_rejects_binding_to_an_account_openclaw_does_not_create(
+    mock_openclaw: Path, tmp_path: Path, channel_config: dict[str, object]
+):
+    # Without a root token, OpenClaw creates no implicit default account.
+    del channel_config["channels"]["telegram"]["botToken"]
+    channel_config["bindings"].append(
+        {"agentId": "default", "match": {"channel": "telegram", "accountId": "default"}}
+    )
+    config = _config(mock_openclaw)
+    assert config.harness is not None
+    config.harness.settings["channel_config"] = channel_config
+
+    with pytest.raises(adapter.lifecycle.LifecycleError) as caught:
+        _generated(config, tmp_path)
+
+    assert caught.value.metadata["field"] == (
+        "harness.settings.channel_config.bindings[2].match.accountId"
+    )
+
+
+def test_openclaw_matches_account_ids_as_openclaw_normalizes_them(
+    mock_openclaw: Path, tmp_path: Path, channel_config: dict[str, object]
+):
+    telegram = channel_config["channels"]["telegram"]
+    telegram["accounts"] = {"Alerts.East": telegram["accounts"]["alerts"]}
+    telegram["defaultAccount"] = "alerts-east"
+    channel_config["bindings"][1]["match"]["accountId"] = "ALERTS.east"
+    config = _config(mock_openclaw)
+    assert config.harness is not None
+    config.harness.settings["channel_config"] = channel_config
+
+    _generated(config, tmp_path)
+
+    assert adapter._enabled_channels(channel_config) == {
+        "telegram": {"alerts-east", "default"}
+    }
 
 
 @pytest.mark.parametrize(
@@ -1734,11 +1820,44 @@ async def test_openclaw_channels_receive_the_shared_system_instruction(
             "agentId": "default",
             "systemInstruction": "Be concise.",
         }
+        # The Gateway loads a runtime-owned copy, not the installed package.
+        [loaded] = generated["plugins"]["load"]["paths"]
+        assert Path(loaded) != adapter.SHARED_CONFIG_PLUGIN_SOURCE
+        assert sorted(path.name for path in Path(loaded).iterdir()) == sorted(
+            path.name for path in adapter.SHARED_CONFIG_PLUGIN_SOURCE.iterdir()
+        )
         # Channel turns don't pass through NeMo Fabric, so activity is unknown.
         assert (await runtime.check("ready"))["activity"] == "unknown"
         assert not _dashboard_token(tmp_path).parent.exists()
     finally:
         await runtime.stop()
+
+
+def test_openclaw_copies_a_hard_linked_instruction_plugin_to_regular_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # Installers such as uv hard-link a wheel's files, which OpenClaw rejects.
+    installed = tmp_path / "site-packages" / "native_config"
+    installed.mkdir(parents=True)
+    for source in adapter.SHARED_CONFIG_PLUGIN_SOURCE.iterdir():
+        cache = tmp_path / f"cache-{source.name}"
+        cache.write_bytes(source.read_bytes())
+        os.link(cache, installed / source.name)
+    monkeypatch.setattr(adapter, "SHARED_CONFIG_PLUGIN_SOURCE", installed)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    plugins = {"load": {"paths": [str(installed), "/mounted/probe"]}}
+
+    for _ in range(2):  # A retained state is refreshed in place.
+        adapter._copy_shared_config_plugin(plugins, state_dir)
+
+    copy_dir = state_dir / "fabric" / "fabric-shared-config"
+    assert plugins["load"]["paths"] == [str(copy_dir), "/mounted/probe"]
+    for source in installed.iterdir():
+        copied = copy_dir / source.name
+        assert copied.read_bytes() == source.read_bytes()
+        assert copied.stat().st_nlink == 1
+        assert not copied.is_symlink()
 
 
 def test_openclaw_disabled_account_needs_no_credentials(
