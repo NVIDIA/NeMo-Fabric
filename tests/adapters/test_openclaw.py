@@ -920,6 +920,13 @@ def channel_config_fixture() -> dict[str, object]:
     }
 
 
+_RUNS_FAKE_GATEWAY = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows cannot execute the fake Gateway script directly",
+)
+
+
+@_RUNS_FAKE_GATEWAY
 @pytest.mark.parametrize("enabled", [True, False])
 async def test_openclaw_managed_runtime_hosts_native_channels(
     mock_openclaw: Path,
@@ -991,6 +998,7 @@ def _account(lifecycle: str, **fields: object) -> dict[str, object]:
     }
 
 
+@_RUNS_FAKE_GATEWAY
 @pytest.mark.parametrize("operation", ["managed", "prepare"])
 async def test_openclaw_start_waits_for_channel_accounts_to_connect(
     mock_openclaw: Path, tmp_path: Path, operation: str
@@ -1037,6 +1045,7 @@ async def test_openclaw_start_waits_for_channel_accounts_to_connect(
     assert calls.read_text(encoding="utf-8") == "3"
 
 
+@_RUNS_FAKE_GATEWAY
 async def test_openclaw_start_fails_when_a_channel_account_is_blocked(
     mock_openclaw: Path, tmp_path: Path
 ):
@@ -1082,6 +1091,7 @@ async def test_openclaw_start_fails_when_a_channel_account_is_blocked(
     assert runtime._process is None
 
 
+@_RUNS_FAKE_GATEWAY
 async def test_openclaw_start_times_out_when_a_channel_never_connects(
     mock_openclaw: Path, tmp_path: Path
 ):
@@ -1109,6 +1119,7 @@ async def test_openclaw_start_times_out_when_a_channel_never_connects(
     }
 
 
+@_RUNS_FAKE_GATEWAY
 async def test_openclaw_start_waits_for_accounts_missing_from_status(
     mock_openclaw: Path, tmp_path: Path, channel_config: dict[str, object]
 ):
@@ -1135,6 +1146,7 @@ async def test_openclaw_start_waits_for_accounts_missing_from_status(
     assert runtime._process is None
 
 
+@_RUNS_FAKE_GATEWAY
 async def test_openclaw_start_reports_unanswered_channel_status(
     mock_openclaw: Path, tmp_path: Path
 ):
@@ -1692,6 +1704,7 @@ def test_openclaw_teams_callback_listener_defaults_to_loopback(
         assert channel["accounts"]["sales"]["legacyWebhook"] == listeners["sales"]
 
 
+@_RUNS_FAKE_GATEWAY
 async def test_openclaw_channels_receive_the_shared_system_instruction(
     mock_openclaw: Path, tmp_path: Path
 ):

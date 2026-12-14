@@ -589,7 +589,10 @@ header unchanged. NeMo Fabric keeps that listener on loopback: a
 which otherwise listens on port 3978 on all interfaces when `legacyWebhook` is
 unset, the adapter sets `127.0.0.1:3978`. To listen more broadly, set `host`
 explicitly; `legacyWebhook: false` turns the listener off. OpenClaw 2026.11.13
-opens no separate listener unless `legacyWebhook` is set.
+opens no separate listener unless `legacyWebhook` is set. NeMo Fabric picks the
+Gateway port but not this listener port: give each Teams-enabled runtime that
+shares a host or network namespace its own `legacyWebhook.port` and ingress
+route.
 
 WeChat accounts come from QR login, which Tencent's plugin stores in the
 OpenClaw state directory, not from environment variables. Run the runtime with
@@ -617,7 +620,9 @@ NeMo Fabric invocations use, so they never share history with SDK calls. By
 default, OpenClaw's `session.dmScope` is `main`: direct messages from every
 sender and channel share the agent's main session. For a bot that several
 people message, set a per-sender scope on the binding, for example
-`"session": {"dmScope": "per-channel-peer"}`.
+`"session": {"dmScope": "per-channel-peer"}`, as the examples do. Account
+allowlists decide who can message the bot; they don't keep one sender's history
+out of another sender's turns.
 
 Channel turns don't pass through NeMo Fabric. They produce no `RunResult` and
 no NeMo Fabric usage or cost reporting, and runtime activity reads `unknown`

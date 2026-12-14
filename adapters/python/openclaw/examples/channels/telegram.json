@@ -30,7 +30,8 @@
       }
     },
     "bindings": [
-      {"agentId": "default", "match": {"channel": "telegram", "accountId": "*"}}
+      {"agentId": "default", "match": {"channel": "telegram", "accountId": "*"},
+       "session": {"dmScope": "per-channel-peer"}}
     ]
   }
 }

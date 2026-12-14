@@ -11,7 +11,8 @@
       "openclaw-weixin": {"enabled": true}
     },
     "bindings": [
-      {"agentId": "default", "match": {"channel": "openclaw-weixin"}}
+      {"agentId": "default", "match": {"channel": "openclaw-weixin"},
+       "session": {"dmScope": "per-channel-peer"}}
     ]
   }
 }

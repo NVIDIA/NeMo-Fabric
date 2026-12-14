@@ -38,7 +38,8 @@
       }
     },
     "bindings": [
-      {"agentId": "default", "match": {"channel": "slack", "accountId": "*"}}
+      {"agentId": "default", "match": {"channel": "slack", "accountId": "*"},
+       "session": {"dmScope": "per-channel-peer"}}
     ]
   }
 }

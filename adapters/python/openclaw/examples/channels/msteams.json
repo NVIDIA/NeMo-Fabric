@@ -31,7 +31,8 @@
       }
     },
     "bindings": [
-      {"agentId": "default", "match": {"channel": "msteams"}}
+      {"agentId": "default", "match": {"channel": "msteams"},
+       "session": {"dmScope": "per-channel-peer"}}
     ]
   }
 }

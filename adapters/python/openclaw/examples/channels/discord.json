@@ -41,7 +41,8 @@
       }
     },
     "bindings": [
-      {"agentId": "default", "match": {"channel": "discord", "accountId": "*"}},
+      {"agentId": "default", "match": {"channel": "discord", "accountId": "*"},
+       "session": {"dmScope": "per-channel-peer"}},
       {
         "agentId": "default",
         "match": {
