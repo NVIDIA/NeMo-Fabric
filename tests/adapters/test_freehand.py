@@ -236,6 +236,47 @@ async def test_harness_settings_control_native_output(payload):
         await runtime.stop()
 
 
+@pytest.mark.parametrize(
+    "policy",
+    [
+        None,
+        {"inherit": "all", "ignore_default_excludes": True},
+        {
+            "exclude": ["HIDDEN"],
+            "set": {"FREEHAND_TEST_API_KEY": "reintroduced", "VISIBLE": "kept"},
+        },
+    ],
+)
+async def test_model_credential_is_not_available_to_bash(payload, policy):
+    os.environ["VISIBLE"] = "kept"
+    os.environ["HIDDEN"] = "hidden-value"
+    if policy is not None:
+        payload["config"].harness = contract.AgentHarnessConfig(
+            settings={"shell_environment_policy": copy.deepcopy(policy)}
+        )
+    runtime = adapter.FreehandRuntime()
+    try:
+        await runtime.start(payload)
+        shown = runtime._agent.tool_bash(
+            {
+                "command": 'printf "key=%s visible=%s hidden=%s" "$FREEHAND_TEST_API_KEY" "$VISIBLE" "$HIDDEN"'
+            },
+            1,
+        )
+        assert "key= visible=kept" in shown
+        assert "fixture-key" not in shown
+        assert "reintroduced" not in shown
+        assert runtime._agent.credentials() == ("fixture-key", "api_key")
+        if policy is not None:
+            assert (
+                payload["config"].harness.settings["shell_environment_policy"] == policy
+            )
+            if "exclude" in policy:
+                assert "hidden-value" not in shown
+    finally:
+        await runtime.stop()
+
+
 async def test_native_shell_filter_preserves_runtime_home(payload):
     os.environ["FREEHAND_FILTER_TEST_SECRET"] = "should-not-reach-bash"
     payload["config"].harness = contract.AgentHarnessConfig(

@@ -227,6 +227,16 @@ class FreehandRuntime:
             **shell_policy,
             "set": {**shell_policy.get("set", {}), "FREEHAND_HOME": str(home)},
         }
+        if native_model["auth"] == "api_key":
+            # The provider keeps its credential in the adapter environment;
+            # shell commands must not inherit it or reintroduce it through set.
+            policy = native_config["shell_environment_policy"]
+            policy["exclude"] = [*shell_policy.get("exclude", []), model.api_key_env]
+            policy["set"] = {
+                key: value
+                for key, value in policy["set"].items()
+                if key.upper() != model.api_key_env.upper()
+            }
         if config.runtime and config.runtime.max_turns is not None:
             native_config["max_turns"] = config.runtime.max_turns
         sampling = {
