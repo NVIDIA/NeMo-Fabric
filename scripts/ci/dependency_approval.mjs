@@ -24,7 +24,7 @@ export function isSignoff(comment) {
     comment.author?.__typename === "User" &&
     comment.lastEditedAt === null &&
     (!comment.editor || comment.editor.login === comment.author.login) &&
-    comment.body?.trim().toLowerCase() === "approved for dependencies"
+    /^Approved for dependencies$/i.test(comment.body?.trim() ?? "")
   );
 }
 
