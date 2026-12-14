@@ -5,9 +5,9 @@ SPDX-License-Identifier: Apache-2.0
 
 # NVIDIA NeMo Fabric Hermes Agent Adapter
 
-Start with [hermes.mdx](../../../docs/integrations/harness/hermes/hermes.mdx) for shared setup and an overview of all four invocation paths.
+See the [Hermes adapter guide](../../../docs/integrations/harness/hermes/hermes.mdx) for setup and client options.
 
-This adapter hosts Hermes Agent SDK, API, browser, and terminal invocation paths within one NeMo Fabric runtime. All four use normalized `FabricConfig`, translated into Hermes's native configuration and agent settings.
+This adapter hosts Hermes Agent SDK, API, browser, and terminal clients within one NeMo Fabric runtime. The runtime also supports [native messaging channels](../../../docs/integrations/harness/hermes/hermes.mdx#connect-messaging-channels).
 
 **Experimental terminal interface:** Before NeMo Fabric 1.0, `interfaces.terminal` (including `terminal.port`), the `tui.json` / `tui.token` attachment files, and the `nemo_fabric_adapters.hermes.terminal` helper may change without backward compatibility guarantees. Refer to the [terminal stability criteria](../../../docs/integrations/harness/hermes/hermes-tui.mdx#stability-criteria) and [terminal guide](../../../docs/integrations/harness/hermes/hermes-tui.mdx).
 
@@ -24,7 +24,7 @@ The adapter supports the following client paths:
 
 Browser and terminal clients share one backend process and use separate conversations. Neither requires the API gateway.
 
-Set `harness.settings.sdk.enabled` to `false` for native-only execution, with at least one native interface enabled. Your application can still start, check, and stop that runtime through the NeMo Fabric SDK. SDK invocation returns a failed `RunResult` with `hermes_sdk_disabled`, leaving native interfaces and health checks available.
+Set `harness.settings.sdk.enabled` to `false` for native-only execution, with a native interface or messaging channel enabled. Your application can still start, check, and stop that runtime through the NeMo Fabric SDK. SDK invocation returns a failed `RunResult` with `hermes_sdk_disabled`, leaving native interfaces and health checks available.
 
 ## Runtime Health
 
@@ -32,11 +32,11 @@ Set `harness.settings.sdk.enabled` to `false` for native-only execution, with at
 
 | Level | SDK Enabled (Including Mixed Runtimes) | SDK Disabled: Managed Native Backends |
 | --- | --- | --- |
-| `live` | Session/database ownership and fresh native diagnostics | Owned API/TUI processes have not exited |
-| `active` | Available `run_conversation()` interface and fresh native diagnostics | Process checks plus API `/health` or TUI `/api/status`; TUI also requires an authenticated RPC |
+| `live` | Session/database ownership and fresh native diagnostics | Owned gateway and TUI processes have not exited |
+| `active` | Available `run_conversation()` interface and fresh native diagnostics | Process checks, selected messaging channel status, and API or TUI health when enabled |
 | `ready` | A valid `get_activity_summary()` response after session/interface checks | The same native process and endpoint checks used for `active` |
 
-Hermes's `/health` and `/api/status` are native endpoints. Startup probes every enabled interface. After startup, mixed-runtime health and `idle`/`busy` activity describe the SDK agent; a failed API/TUI child does not fail SDK runtime health. Probe native endpoints and interface logs separately to diagnose those services. Native-only runtimes check native backends and report activity as `unknown` because native turns are not fully aggregated.
+Hermes's `/health` and `/api/status` are native endpoints. Startup probes each enabled interface and waits for the selected messaging channels to connect. After startup, mixed-runtime health and `idle`/`busy` activity describe the SDK agent; a failed API/TUI child does not fail SDK runtime health. Probe native endpoints and interface logs separately to diagnose those services. Native-only runtimes check native backends and report activity as `unknown` because native turns are not fully aggregated.
 
 Refer to the [SDK health-check overview](../../../docs/sdk/health-checks.mdx) and [Hermes API health guidance](../../../docs/integrations/harness/hermes/hermes-api.mdx#health-testing-and-limitations) for the distinction between native health and normalized checks.
 
@@ -130,7 +130,7 @@ The descriptor validates the following `harness.settings` fields:
 
 | Setting | Type | Default | Description |
 | --- | --- | --- | --- |
-| `sdk.enabled` | boolean | `true` | Initialize the embedded Hermes `AIAgent`. Disable only with an enabled native interface; invocation then fails with `hermes_sdk_disabled` while runtime management remains available. |
+| `sdk.enabled` | boolean | `true` | Initialize the embedded Hermes `AIAgent`. Disable only with an enabled native interface or messaging channel. An SDK invocation then fails with `hermes_sdk_disabled` while runtime management remains available. |
 | `reasoning_config` | object | `{"effort": "none"}` | Configures Hermes model reasoning. The closed object accepts an optional `enabled` boolean and an optional `effort` value of `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. |
 | `plugins` | object | None | To enable plugins at startup or during a task, set `runtime.keep_state: true`, put `runtime.artifacts` on durable storage, and enable the Hermes SDK. See [plugin setup and cold resume](../../../docs/integrations/harness/hermes/hermes.mdx#plugins). |
 | `plugins_enabled` | array of nonempty strings | `[]` | Native Hermes plugin identifiers to enable. |
@@ -139,7 +139,8 @@ The descriptor validates the following `harness.settings` fields:
 | `max_tokens` | positive integer | Hermes native default | Used when the selected model has no explicit `max_tokens`. A model-level limit takes precedence; if both are omitted, Hermes uses its native default. |
 | `terminal_timeout` | positive number | `60` | Limits a Hermes terminal tool operation in seconds; it does not enable a TUI. |
 | `interfaces.api`, `interfaces.dashboard`, `interfaces.terminal` | object | None | Serve Hermes's API or shared dashboard/terminal TUI backend, with an exact `port` and optional `enabled`. Dashboard and terminal ports must match when both are enabled; API requires a distinct port; see [Hermes invocation paths](../../../docs/integrations/harness/hermes/hermes.mdx). |
-| `startup_timeout_seconds` | number, greater than 0 and at most 75 | `60` | Health-check deadline when native interfaces are enabled. Includes SDK and MCP setup. Managed plugin package preparation has a separate allowance. |
+| `platforms` | object | None | Start explicitly enabled Hermes messaging channels. See [channel setup and credentials](../../../docs/integrations/harness/hermes/hermes.mdx#connect-messaging-channels). |
+| `startup_timeout_seconds` | number, greater than 0 and at most 75 | `60` | Health-check deadline for native interfaces and messaging channels. Includes SDK and MCP setup. Managed plugin package preparation has a separate allowance. |
 | `auxiliary.title_generation.enabled` | boolean | Hermes native default; `false` with Relay | Native automatic session-title generation. An explicit value wins over the Relay default. |
 | `auxiliary.background_review.enabled` | boolean | Hermes native default | Native automatic background memory and skill review after turns. Explicit native `/refine` remains available. |
 | `tools.tool_search.enabled` | `auto`, `on`, `off`, or boolean | Hermes native default | Native tool search; `true` and `false` are aliases for `on` and `off`. `off` presents the selected tool schemas directly. |
@@ -244,7 +245,7 @@ for selection, recovery, and storage details.
 The runtime owns the enabled execution backends:
 
 - **SDK agent:** Enabled by default and initialized during startup with its parent `SessionDB` and SDK-owned MCP connections. Ordered SDK invocations reuse the agent and conversation until stop closes them. Setting `sdk.enabled: false` skips these resources.
-- **API gateway:** Starts when `interfaces.api` is enabled. Clients use the per-start `interfaces/api.token` with `Authorization: Bearer <token>` and receive native HTTP responses.
+- **Gateway:** Starts for an enabled messaging channel or API interface. Enable `interfaces.api` to serve HTTP requests. HTTP clients use the per-start `interfaces/api.token`.
 - **Shared TUI service:** Starts in dashboard mode when `interfaces.dashboard` is enabled, or headless `hermes serve` mode for terminal-only use. Browser and terminal clients attach to the same service with separate conversations. Terminal attachment uses private `interfaces/tui.json` and `interfaces/tui.token` files; the helper runs the prebuilt renderer without starting another backend.
 
 SDK invocations return normalized NeMo Fabric `RunResult` objects. API, browser, and terminal responses remain native. With NeMo Relay enabled, the adapter finalizes and flushes SDK invocation evidence and managed native turn segments while preserving conversation history. Standard ATOF/ATIF formats do not imply normalized native results or complete session-scoped artifact collection.

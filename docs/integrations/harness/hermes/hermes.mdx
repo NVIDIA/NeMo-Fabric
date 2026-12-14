@@ -1,20 +1,19 @@
 ---
 title: Use the Hermes Agent Adapter
-description: Choose SDK, HTTP API, browser chat, or terminal TUI with explicit runtime
-  ownership.
+description: Choose how to use Hermes through the SDK, native interfaces, or messaging channels.
 slug: /integrations/harness-integrations/hermes-agent
 ---
 {/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 SPDX-License-Identifier: Apache-2.0 */}
 
-You can use Hermes Agent through the NVIDIA NeMo Fabric adapter in four ways:
+The NVIDIA NeMo Fabric adapter supports these Hermes Agent clients:
 
 - **SDK:** Invoke the embedded agent programmatically and receive normalized NeMo Fabric results.
 - **HTTP API:** Send requests to Hermes's native API and receive native HTTP responses.
 - **Dashboard/browser TUI:** Chat with Hermes through its dashboard in a browser.
 - **Terminal TUI:** Chat with Hermes from a terminal attached to the managed TUI backend.
 
-SDK execution is enabled by default; native interfaces are explicit options. All four paths use the normalized `FabricConfig`, which the adapter translates into Hermes's native configuration and agent settings.
+Fabric enables SDK execution by default. Enable the native interfaces and messaging channels you need in `harness.settings`.
 
 ![Four client invocation paths share three Hermes execution backends within one NeMo Fabric runtime: embedded SDK, API gateway, and a TUI service shared by browser and terminal clients.](../../../../assets/hermes-invocation-paths.png)
 
@@ -26,7 +25,7 @@ SDK execution is enabled by default; native interfaces are explicit options. All
 | Terminal TUI | Terminal renderer attaches over WebSocket to the same TUI service; headless `serve` when dashboard is off | [Hermes Terminal TUI](./hermes-tui.mdx) |
 
 - **Agent execution:** All four paths use the same Hermes agent loop, with separate live agents and conversations.
-- **Runtime ownership:** One NeMo Fabric runtime owns up to three backend processes: the adapter host, API gateway, and TUI service.
+- **Runtime ownership:** One NeMo Fabric runtime owns up to three backend processes: the adapter host, gateway, and TUI service.
 - **TUI clients:** Browser and terminal clients share the TUI service and use separate conversations. Neither requires the API gateway.
 
 ## Install the Adapter
@@ -82,6 +81,65 @@ This example enables three native client paths without an embedded SDK agent. Om
 - **Ports:** Dashboard and terminal must use the same port when both are enabled because they share one TUI service. The API requires a separate port.
 - **Startup:** Terminal-only mode starts `hermes serve`; dashboard mode starts `hermes dashboard --isolated --skip-build`. Build the required frontends before runtime startup; terminal-only mode needs no browser assets.
 - **Startup timeout:** Defaults to 60 seconds and must be greater than zero and no more than 75 seconds.
+
+## Connect Messaging Channels
+
+Set `enabled: true` under `harness.settings.platforms` for each channel. Fabric starts one Hermes gateway for all selected channels and the HTTP API if enabled. You can use messaging with the SDK and HTTP API disabled.
+
+This example enables Telegram for one sender:
+
+```yaml
+harness:
+  adapter_id: nvidia.fabric.hermes
+  settings:
+    sdk:
+      enabled: false
+    platforms:
+      telegram:
+        enabled: true
+    telegram:
+      allow_from: ["123456789"]
+```
+
+Supply credentials through the runtime environment. Install the required Hermes client libraries in the environment that runs the gateway.
+
+| Channel | Native credential variables | Other setup |
+| --- | --- | --- |
+| Telegram | `TELEGRAM_BOT_TOKEN` | Set the sender and chat rules under `harness.settings.telegram`. |
+| Slack | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` | Enable Socket Mode in the Slack app. |
+| Discord | `DISCORD_BOT_TOKEN` | Set the sender and channel rules under `harness.settings.discord`. |
+| Microsoft Teams | `TEAMS_CLIENT_SECRET` | Provide `client_id` and `tenant_id` in `platforms.teams.extra` or set `TEAMS_CLIENT_ID` and `TEAMS_TENANT_ID`. Forward the bot's public HTTPS callback to `POST /api/messages` on the Teams listener. |
+| WeChat/iLink | `WEIXIN_TOKEN` | Pair the account first. Supply `account_id` in `platforms.weixin.extra` or set `WEIXIN_ACCOUNT_ID`. |
+
+Use the settings for the channels you want to enable. This example sets an allowlist for each of the other four channels:
+
+```yaml
+harness:
+  adapter_id: nvidia.fabric.hermes
+  settings:
+    platforms:
+      slack:
+        enabled: true
+        extra:
+          allow_from: ["U0123456789"]
+      discord:
+        enabled: true
+        extra:
+          allow_from: ["123456789"]
+      teams:
+        enabled: true
+        extra:
+          allow_from: ["11111111-1111-4111-8111-111111111111"]
+          host: "127.0.0.1"
+          port: 3978
+      weixin:
+        enabled: true
+        extra:
+          dm_policy: allowlist
+          allow_from: ["wxid_example"]
+```
+
+The messaging gateway reads Fabric's generated configuration and injected environment. It skips retained profile `.env` and `gateway.json` settings. Restart the runtime to apply changes or rotate credentials. Hermes receives messages, runs the agent, and sends replies in native conversations.
 
 ## What NeMo Fabric Normalizes
 
@@ -300,7 +358,7 @@ Startup removes stale `interfaces/api.token`, `interfaces/tui.json`, `interfaces
 
 Managed native processes run through the adapter's launcher without modifying the installed Hermes source. Independently started processes do not automatically receive the adapter's configuration mapping.
 
-The managed API gateway disables ambient messaging platforms and profile multiplexing. Inherited settings such as `TELEGRAM_BOT_TOKEN` do not start chat-channel dependency installers in this runtime.
+The managed gateway starts the channels you enable in `harness.settings.platforms`. Fabric disables profile multiplexing.
 
 ## Health and Shutdown
 
