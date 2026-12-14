@@ -56,8 +56,10 @@ gh api "repos/NVIDIA/NeMo-Fabric/commits/$head_sha/status" \
 ## Rollback to Comment-Only Approval
 
 A code revert does not erase statuses previously granted by a review. Inventory
-the open PRs before rollback. After restoring comment-only evaluation, recheck
-each current head using an event supported by the restored workflow.
+the open PRs before rollback. Pause the Dependency Approval workflow and drain
+or cancel its in-flight runs before restoring comment-only evaluation, so a
+worker using the previous policy cannot publish after recovery. Re-enable the
+restored workflow, then recheck each current head using an event it supports.
 
 The original workflow handles `pull_request_target` and `issue_comment`. For
 each affected PR, rerun a **Check dependency approval** workflow run associated
