@@ -205,7 +205,7 @@ For an exact dashboard base port, use the [native interface settings](#select-na
 
 ### Chat Channels
 
-`harness.settings.channel_config` adds OpenClaw-native `channels` and `bindings` to the Gateway of a managed runtime or a [NeMo Fabric-owned service](./openclaw-sdk.mdx#use-a-shared-service). The supported channels are Telegram, Discord, Slack, Microsoft Teams (`msteams`), and WeChat (`openclaw-weixin`). Channel traffic flows directly between the channel and OpenClaw; it does not pass through a NeMo Fabric runtime. Attached Gateways reject `channel_config`.
+`harness.settings.channel_config` adds OpenClaw-native `channels` and `bindings` to the Gateway of a managed runtime or a [NeMo Fabric-owned service](./openclaw-sdk.mdx#use-a-shared-service). The supported channels are Telegram, Discord, Slack, Microsoft Teams (`msteams`), and WeChat (`openclaw-weixin`). Channel traffic flows directly between the channel and OpenClaw; it does not pass through a NeMo Fabric runtime. Attached Gateways reject `channel_config`, but channels that the Gateway's owner configured keep working.
 
 The following settings connect one Telegram bot that answers direct messages from one user:
 
@@ -240,6 +240,12 @@ Start then waits until every enabled channel account connects:
 | `openclaw_channel_status_unavailable` | The Gateway didn't report channel status. |
 
 Channel turns receive the configured system instruction through the [shared configuration](#shared-configuration) plugin. The adapter keeps the Teams callback listener on loopback unless `legacyWebhook` sets another `host`.
+
+Settings apply when the Gateway starts. To change channels, credentials, or access rules, restart the managed runtime or prepare the service again. A managed runtime stops its channels when it stops. A prepared service runs its channels until it's released, independent of the runtimes that connect to it.
+
+Channel conversations are OpenClaw sessions, separate from the sessions NeMo Fabric invocations use, so they don't share history with SDK calls. By default, OpenClaw's `session.dmScope` is `main`, so direct messages from every sender and channel share the agent's main session. For a bot that several people message, set a per-sender scope on the binding, such as `session: { dmScope: per-channel-peer }`.
+
+Channel turns produce no `RunResult` and no NeMo Fabric usage or cost reporting, and runtime activity is `unknown` while a channel is enabled. Recording channel turns with [NeMo Relay telemetry](#nemo-relay-telemetry) hasn't been verified.
 
 Load Discord, Slack, Teams, and WeChat as [external plugins](#plugins) when the OpenClaw installation doesn't include them. The adapter [README](https://github.com/NVIDIA/NeMo-Fabric/blob/main/adapters/python/openclaw/README.md#configure-chat-channels) has a complete example for each channel, and covers the Teams callback listener and WeChat login.
 
