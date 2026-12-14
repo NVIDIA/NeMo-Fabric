@@ -557,7 +557,7 @@ for package in nemo_fabric nemo_fabric_runtime nemo_fabric_evidence nemo_fabric_
   freehand_wheels+=("$FABRIC_WHEELS_DIR/${package}-"*.whl)
 done
 uv pip install --python "$FREEHAND_HOST_ENV/bin/python" \
-  "${freehand_wheels[@]}" 'harbor==0.24.0' 'freehand-ai==0.1.2'
+  "${freehand_wheels[@]}" 'harbor==0.28.0' 'freehand-ai==0.1.2'
 export HARBOR_BIN="$FREEHAND_HOST_ENV/bin/harbor"
 test -x "$HARBOR_BIN"
 bash examples/harbor/swebench/prepare_freehand_swebench.sh

@@ -49,7 +49,7 @@ Install the same wheels into an isolated host environment and select the live mo
 ```bash
 uv venv --python 3.12 "$FREEHAND_RUN_ROOT/host"
 uv pip install --python "$FREEHAND_RUN_ROOT/host/bin/python" \
-  "$TASK_DIR/environment/wheels/"*.whl 'harbor==0.24.0' 'freehand-ai==0.1.2'
+  "$TASK_DIR/environment/wheels/"*.whl 'harbor==0.28.0' 'freehand-ai==0.1.2'
 export FREEHAND_MODEL="your-served-model-id"
 export FREEHAND_BASE_URL="${FREEHAND_BASE_URL:-http://your-model-host:8000/v1}"
 export FREEHAND_AUTH="${FREEHAND_AUTH:-none}"
