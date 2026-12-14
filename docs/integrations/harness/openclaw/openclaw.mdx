@@ -205,9 +205,41 @@ For an exact dashboard base port, use the [native interface settings](#select-na
 
 ### Chat Channels
 
-For a [NeMo Fabric-owned service](./openclaw-sdk.mdx#use-a-shared-service), `harness.settings.channel_config` accepts OpenClaw-native `channels` and `bindings`, including multiple accounts for Telegram and other channels.
+`harness.settings.channel_config` adds OpenClaw-native `channels` and `bindings` to the Gateway of a managed runtime or a [NeMo Fabric-owned service](./openclaw-sdk.mdx#use-a-shared-service). The supported channels are Telegram, Discord, Slack, Microsoft Teams (`msteams`), and WeChat (`openclaw-weixin`). Channel traffic flows directly between the channel and OpenClaw; it does not pass through a NeMo Fabric runtime. Attached Gateways reject `channel_config`.
 
-Every binding must target the configured `agent_id`. OpenClaw validates the nested channel settings. Channel traffic flows directly between the channel and OpenClaw; it does not pass through a NeMo Fabric runtime.
+The following settings connect one Telegram bot that answers direct messages from one user:
+
+```yaml
+harness:
+  adapter_id: nvidia.fabric.openclaw
+  settings:
+    agent_id: assistant
+    channel_config:
+      channels:
+        telegram:
+          botToken: { source: env, provider: default, id: TELEGRAM_BOT_TOKEN }
+          dmPolicy: allowlist
+          allowFrom: ["tg:123456789"]
+      bindings:
+        - agentId: assistant
+          match: { channel: telegram }
+```
+
+Settings keep OpenClaw's field names, such as `dmPolicy`, `groupPolicy`, and `accounts`, and OpenClaw validates them at start. Before that, the adapter checks the following:
+
+- Every credential is an environment reference, as in the example, never a value.
+- Every enabled account has a credential from its own settings or the channel's. Only the account named `default` can fall back to OpenClaw's environment variables, such as `TELEGRAM_BOT_TOKEN`.
+- Every binding, and every native agent route such as a Telegram topic's `agentId`, targets `agent_id`.
+
+Start then waits until every enabled channel account connects:
+
+| Error | Cause |
+| --- | --- |
+| `openclaw_channel_unavailable` | An account is blocked, unconfigured, or not logged in, such as after a rejected token. |
+| `openclaw_channel_start_timeout` | An account was still connecting at the startup deadline. |
+| `openclaw_channel_status_unavailable` | The Gateway didn't report channel status. |
+
+Load Discord, Slack, Teams, and WeChat as [external plugins](#plugins) when the OpenClaw installation doesn't include them. The adapter [README](https://github.com/NVIDIA/NeMo-Fabric/blob/main/adapters/python/openclaw/README.md#configure-chat-channels) has a complete example for each channel, and covers the Teams callback listener and WeChat login.
 
 ### Native Gateway Controls
 
