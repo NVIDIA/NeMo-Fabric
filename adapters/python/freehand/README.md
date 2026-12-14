@@ -62,18 +62,18 @@ The [adapter descriptor](./freehand.fabric-adapter.json) defines the supported m
 | `models` | Exactly one model; preserve its model ID unchanged. |
 | Model `provider` | `openai-responses`, `openai-chat`, or `anthropic`; these values select Freehand's native API protocol. |
 | Model `base_url` | Optional for Responses and Anthropic; required for `openai-chat`. Include the API version expected by the endpoint. |
-| Model `api_key_env` | Environment-variable name for API-key mode. Explicit `models.<name>.settings.auth="none"` omits authentication for OpenAI-compatible endpoints; saved credentials are never used. |
+| Model `api_key_env` | Environment-variable name for API-key mode. Omit it with an explicit OpenAI-compatible `base_url` to use no-auth mode; saved credentials are never used. |
 | Model `max_tokens` | Positive output-token limit per model request. Omission preserves native defaults. |
 | `instructions.system` | Replace the bundled prompt or append literal instructions after it. Omission preserves the bundled prompt. |
 | `runtime.max_turns` | Maximum loop iterations per invocation. Omission retains Freehand's 1,000-iteration default. |
 | `runtime.timeout_seconds` | NeMo Fabric's total invocation deadline. Expiry aborts native work and requires a new runtime. |
 | `environment.workspace` | Existing working directory for native shell commands. |
 
-The adapter rejects custom tool definitions. It does not load the user's project instruction files or attach user lifecycle hooks. Calls default to API-key authentication. Explicit `models.<name>.settings.auth="none"` selects an unauthenticated OpenAI-compatible endpoint without a dummy key or ambient credential lookup. Anthropic requires an API key; interactive sign-in remains outside this adapter's scope.
+The adapter rejects custom tool definitions. It does not load the user's project instruction files or attach user lifecycle hooks. An explicit OpenAI-compatible `base_url` without `api_key_env` selects no-auth mode. Otherwise, API-key authentication is required. `models.<name>.settings.auth` can explicitly select `none` or `api_key`; an explicit selection takes precedence. No-auth mode requires a URL and never uses a dummy key or saved credentials. Anthropic requires an API key; interactive sign-in remains outside this adapter's scope.
 
 ## System Instructions
 
-Configure `instructions.system` before starting a runtime. `append` retains Freehand's bundled runtime guidance and adds the supplied text after it; `replace` uses only the supplied text. When the instruction is present and its mode is omitted, NeMo Fabric defaults to `replace`.
+Configure `instructions.system` before starting a runtime. `append` retains Freehand's bundled runtime guidance and adds the supplied text after it; `replace` substitutes the supplied text for the bundled guidance. Configured skill and MCP discovery notes are appended in either mode. When the instruction is present and its mode is omitted, NeMo Fabric defaults to `replace`.
 
 The following configuration preserves Freehand's prompt and adds a review policy:
 
@@ -119,7 +119,7 @@ Configure native behavior and optional artifact capture under `harness.settings`
 | `stream_idle_timeout_ms` | Positive stream-idle timeout in milliseconds. |
 | `unbounded_connection_retries` | Boolean; native default is enabled. |
 | `retry_budget_s` | Nonnegative limit on accumulated retry waits, or null. It does not limit request duration. |
-| `shell_environment_policy` | Environment inheritance, include/exclude patterns, and explicit string assignments. The adapter's private home and session path variables cannot be reassigned. This filter is not a sandbox. |
+| `shell_environment_policy` | Environment inheritance, include/exclude patterns, and explicit string assignments. The adapter's private home and session path variables cannot be reassigned. In API-key mode, the model credential variable is excluded from shell inheritance and assignments. This filter is not a sandbox. |
 | `compaction` | Optional native summarization and token budgets, including per-model overrides. Disabled by default; summary requests contribute to usage. |
 | `capture_native_artifacts` | Save native transcripts, journals, and available call traces. Disabled by default. |
 | `native_artifact_max_bytes` | Nonnegative byte budget for copied files per invocation; default 64 MiB. |
@@ -129,11 +129,11 @@ NeMo Fabric's invocation deadline remains the overall execution bound. Artifact 
 
 ## Skills
 
-`skills.paths` selects a SKILL.md file, a skill directory, or a folder of immediate skill directories. Relative paths resolve from the configuration base directory. Skill metadata follows native Freehand behavior: the folder name supplies a missing name, descriptions are optional, and a later skill with the same name replaces an earlier selection. Missing explicit paths fail startup. The adapter lists only these skills in the first user message using Freehand's native metadata format; the agent reads the selected file with bash as needed. Skills are instructions, not executable lifecycle hooks. Structured discovery and bundled-skill controls are not advertised.
+`skills.paths` selects a SKILL.md file, a skill directory, or a folder of immediate skill directories. Relative paths resolve from the configuration base directory. Skill metadata follows native Freehand behavior: the folder name supplies a missing name, descriptions are optional, and a later skill with the same name replaces an earlier selection. Missing explicit paths fail startup. The adapter lists only these skills in the persistent system prompt using Freehand's native metadata format, preserving discovery through compaction; the agent reads the selected file with bash as needed. Skills are instructions, not executable lifecycle hooks. Structured discovery and bundled-skill controls are not advertised.
 
 ## MCP
 
-Configure `mcp.servers` with `stdio` or `streamable-http` (`http` is an alias). Freehand reaches servers through its native `mcp tools` and `mcp call` commands from bash, rather than registering each MCP tool with the model API. Server names and command usage are listed once in the conversation. No server is contacted at startup.
+Configure `mcp.servers` with `stdio` or `streamable-http` (`http` is an alias). Freehand reaches servers through its native `mcp tools` and `mcp call` commands from bash, rather than registering each MCP tool with the model API. Server names and command usage remain in the system prompt across invocations and compaction. No server is contacted at startup.
 
 Stdio uses the configured executable, arguments, environment, and runtime workspace. HTTP uses the configured URL and headers. Native `${NAME}` references resolve in the command environment. Configuration is private to each runtime and deleted at stop; global Freehand settings are not imported. The supplied stdio configuration uses clients scoped to each command, without an adapter-managed persistent daemon. Native commands can modify the runtime-private MCP configuration within the environment policy.
 

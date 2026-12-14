@@ -27,7 +27,7 @@ Select `harness.adapter_id="nvidia.fabric.freehand"`. The [adapter guide](https:
 
 Configure exactly one model. Its `provider` selects `openai-responses`, `openai-chat`, or `anthropic`; `model` supplies the served model ID. `openai-chat` requires `base_url`.
 
-For API-key access, set `api_key_env` to an environment-variable name containing the credential in the adapter process. For an unauthenticated OpenAI-compatible endpoint, set `models.<name>.settings.auth="none"` and provide `base_url`; no dummy key is needed. Saved FreeHand credentials and interactive sign-in are not used.
+For API-key access, set `api_key_env` to an environment-variable name containing the credential in the adapter process. For an unauthenticated OpenAI-compatible endpoint, provide `base_url` and omit `api_key_env`; no dummy key is needed. An explicit `models.<name>.settings.auth` value takes precedence over this inference. Anthropic requires API-key access. Saved FreeHand credentials and interactive sign-in are not used.
 
 Credentialed remote endpoints require HTTPS. Canonical loopback HTTP is supported for local endpoints and proxies. The adapter guards credential-bearing model redirects and advertises a guarded entry point for FreeHand's native MCP CLI.
 
@@ -41,7 +41,7 @@ Chat Completions also supports `temperature` (0–2) and `top_p` (0–1). Native
 
 `instructions.system` supports `replace` and `append`. Append preserves FreeHand's bundled guidance; replace uses the supplied text. Omission preserves the bundled prompt. A supplied instruction without a mode defaults to replace.
 
-Instructions remain literal and are applied at startup, with the same prompt used across invocations. Each runtime has its own prompt and does not import global or project instruction files.
+Instructions remain literal and are applied at startup, with the same prompt used across invocations. Each runtime has its own prompt and does not import global or project instruction files. Configured skill and MCP discovery notes are appended in either mode and survive compaction.
 
 ### Runtime
 
@@ -51,7 +51,7 @@ FreeHand manages its editable transcript without an additional adapter history c
 
 ### Harness Settings
 
-`harness.settings` controls native command timeouts, output size, retry behavior, and shell environment inheritance. Optional native compaction is disabled by default. Optional artifact capture saves transcripts, journals, and call traces within separate export budgets. Refer to [Harness Settings](https://github.com/NVIDIA/NeMo-Fabric/blob/main/adapters/python/freehand/README.md#harness-settings) for the settings table and schema.
+`harness.settings` controls native command timeouts, output size, retry behavior, and shell environment inheritance. The model API-key variable is excluded from shell inheritance and assignments. Optional native compaction is disabled by default. Optional artifact capture saves transcripts, journals, and call traces within separate export budgets. Refer to [Harness Settings](https://github.com/NVIDIA/NeMo-Fabric/blob/main/adapters/python/freehand/README.md#harness-settings) for the settings table and schema.
 
 ### Skills, MCP, and Tools
 

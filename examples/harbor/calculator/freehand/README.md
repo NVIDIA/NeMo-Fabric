@@ -57,8 +57,8 @@ export FREEHAND_MODEL_CONFIG="$(python3 - <<'PY'
 import json, os
 model = {"provider": "openai-chat", "model": os.environ["FREEHAND_MODEL"],
          "base_url": os.environ["FREEHAND_BASE_URL"],
-         "settings": {"auth": os.environ["FREEHAND_AUTH"]}, "max_tokens": 4096}
-if model["settings"]["auth"] == "api_key":
+         "max_tokens": 4096}
+if os.environ["FREEHAND_AUTH"] == "api_key":
     model["api_key_env"] = "MODEL_API_KEY"
 print(json.dumps(model))
 PY
