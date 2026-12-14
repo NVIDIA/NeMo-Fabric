@@ -178,6 +178,11 @@ _config = partial(
             )
             for value in (True, False, "auto", "on", "off")
         ],
+        pytest.param(
+            "nvidia.fabric.hermes",
+            {"security": {"fake_ip_ranges": ["198.18.0.0/15"]}},
+            id="hermes-fake-ip-ranges",
+        ),
         *[
             pytest.param(
                 "nvidia.fabric.openclaw",
@@ -663,6 +668,31 @@ def test_openclaw_accepts_relay(tmp_path: Path):
             {"memory": {"memory_enabled": False}},
             "harness.settings.memory",
             id="hermes-memory-deferred",
+        ),
+        pytest.param(
+            "nvidia.fabric.hermes",
+            {"security": {"fake_ip_ranges": "198.18.0.0/15"}},
+            "harness.settings.security.fake_ip_ranges",
+            id="hermes-fake-ip-ranges-type",
+        ),
+        *[
+            pytest.param(
+                "nvidia.fabric.hermes",
+                {"security": {"fake_ip_ranges": ranges}},
+                "harness.settings.security.fake_ip_ranges",
+                id=f"hermes-fake-ip-ranges-{reason}",
+            )
+            for ranges, reason in [
+                ([""], "empty-item"),
+                ([1], "non-string-item"),
+                (["198.18.0.0/15", "198.18.0.0/15"], "duplicate-items"),
+            ]
+        ],
+        pytest.param(
+            "nvidia.fabric.hermes",
+            {"security": {"allow_private_urls": True}},
+            "harness.settings.security.allow_private_urls",
+            id="hermes-allow-private-urls-undeclared",
         ),
         pytest.param(
             "nvidia.fabric.openclaw",

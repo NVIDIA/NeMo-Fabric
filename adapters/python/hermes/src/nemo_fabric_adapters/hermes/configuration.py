@@ -225,6 +225,10 @@ def build_hermes_config(
         # Hermes reads booleans as aliases for on/off, so pass values through.
         config["tools"] = {"tool_search": {"enabled": tool_search["enabled"]}}
 
+    fake_ip_ranges = settings.get("security", {}).get("fake_ip_ranges")
+    if fake_ip_ranges is not None:
+        config["security"] = {"fake_ip_ranges": fake_ip_ranges}
+
     skills = _native_skills(agent_config, skill_plan)
     if skills:
         config["skills"] = skills
