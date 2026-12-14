@@ -143,6 +143,7 @@ The descriptor validates the following `harness.settings` fields:
 | `auxiliary.title_generation.enabled` | boolean | Hermes native default; `false` with Relay | Native automatic session-title generation. An explicit value wins over the Relay default. |
 | `auxiliary.background_review.enabled` | boolean | Hermes native default | Native automatic background memory and skill review after turns. Explicit native `/refine` remains available. |
 | `tools.tool_search.enabled` | `auto`, `on`, `off`, or boolean | Hermes native default | Native tool search; `true` and `false` are aliases for `on` and `off`. `off` presents the selected tool schemas directly. |
+| `security.fake_ip_ranges` | List of network ranges | Unset | Proxy address ranges, such as `["198.18.0.0/15"]` for OpenShell. Set this only when the proxy owns the ranges and enforces destination policy. |
 
 For example:
 
