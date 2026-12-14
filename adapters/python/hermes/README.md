@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 
 See the [Hermes adapter guide](../../../docs/integrations/harness/hermes/hermes.mdx) for setup and client options.
 
-This adapter hosts Hermes Agent SDK, API, browser, and terminal clients within one NeMo Fabric runtime. The runtime also supports [native messaging channels](../../../docs/integrations/harness/hermes/hermes.mdx#connect-messaging-channels).
+This adapter hosts Hermes Agent SDK, API, browser, and terminal clients within one NeMo Fabric runtime. Builds with [Hermes native messaging support](https://github.com/NVIDIA/NeMo-Fabric/pull/814) also support [native messaging channels](../../../docs/integrations/harness/hermes/hermes.mdx#connect-messaging-channels).
 
 **Experimental terminal interface:** Before NeMo Fabric 1.0, `interfaces.terminal` (including `terminal.port`), the `tui.json` / `tui.token` attachment files, and the `nemo_fabric_adapters.hermes.terminal` helper may change without backward compatibility guarantees. Refer to the [terminal stability criteria](../../../docs/integrations/harness/hermes/hermes-tui.mdx#stability-criteria) and [terminal guide](../../../docs/integrations/harness/hermes/hermes-tui.mdx).
 
