@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Dependency Approval Review
+run-name: "Dependency approval review #${{ github.event.pull_request.number }}"
+
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions: {}
+
+jobs:
+  notify:
+    name: Notify dependency approval check
+    concurrency:
+      group: dependency-approval-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      # No checkout, PR code, secrets, or approval decision in this workflow.
+      - run: echo "Recheck dependency approval in the trusted workflow."

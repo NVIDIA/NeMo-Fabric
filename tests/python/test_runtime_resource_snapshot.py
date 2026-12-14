@@ -300,3 +300,65 @@ async def test_resource_snapshot_on_unsupported_platform_raises_unsupported(
     assert result.system_stats.before.status == "unsupported"
     assert result.system_stats.after.status == "unsupported"
     assert result.system_stats.cpu_time_seconds_estimate is None
+
+
+async def test_snapshot_captures_one_generation_under_the_registry_lock(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import json
+
+    module = MagicMock()
+    runtime = _runtime_with_native(module)
+    lock = runtime._client._runtime_records_lock
+
+    def can_acquire():
+        acquired = lock.acquire(blocking=False)
+        if acquired:
+            lock.release()
+        return acquired
+
+    original_plan = type(runtime._plan).to_mapping
+    original_handle = type(runtime.handle).to_mapping
+    expected_plan, expected_handle = (
+        original_plan(runtime._plan),
+        original_handle(runtime.handle),
+    )
+    next_plan = {**expected_plan, "base_dir": "./replacement"}
+    next_handle = {
+        **expected_handle,
+        "runtime_id": "runtime-2",
+        "runtime_binding": "binding-2",
+    }
+
+    def capture(original):
+        def mapping(value):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                assert not executor.submit(can_acquire).result(timeout=2)
+            return original(value)
+
+        return mapping
+
+    monkeypatch.setattr(type(runtime._plan), "to_mapping", capture(original_plan))
+    monkeypatch.setattr(type(runtime.handle), "to_mapping", capture(original_handle))
+
+    class ReplaceOnUnlock:
+        def __enter__(self):
+            lock.acquire()
+
+        def __exit__(self, *_):
+            lock.release()
+            if runtime.runtime_id == expected_handle["runtime_id"]:
+                monkeypatch.setattr(runtime._client, "_runtime_records_lock", lock)
+                runtime._adopt_plugin_runtime(next_plan, next_handle)
+
+    monkeypatch.setattr(runtime._client, "_runtime_records_lock", ReplaceOnUnlock())
+
+    def snapshot(plan, handle):
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            assert executor.submit(can_acquire).result(timeout=2)
+        assert json.loads(plan) == expected_plan
+        assert json.loads(handle) == expected_handle
+        return json.dumps(_SNAPSHOT)
+
+    module.runtime_resource_snapshot.side_effect = snapshot
+    assert (await runtime.resource_snapshot()).runtime_id == "runtime-1"
+    assert runtime.runtime_id == "runtime-2"

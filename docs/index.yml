@@ -71,6 +71,8 @@ navigation:
       path: ./integrations/harness/skills.mdx
     - page: Requests and Runtimes
       path: ./sdk/requests-and-runtimes.mdx
+    - page: Steer and Cancel Turns
+      path: ./sdk/control-active-turns.mdx
     - page: Environments and Shared Services
       path: ./sdk/environments-and-shared-services.mdx
     - page: Streaming
@@ -164,8 +166,14 @@ navigation:
       path: ./integrations/harness/openhands.mdx
     - page: OpenCode
       path: ./integrations/harness/opencode.mdx
-    - page: Pi
-      path: ./integrations/harness/pi.mdx
+    - section: Pi
+      collapsed: true
+      path: ./integrations/harness/pi/pi.mdx
+      contents:
+      - page: SDK
+        path: ./integrations/harness/pi/pi-sdk.mdx
+      - page: Terminal TUI
+        path: ./integrations/harness/pi/pi-tui.mdx
     - page: Qwen Code
       path: ./integrations/harness/qwen.mdx
     - page: Remote Agent
@@ -219,6 +227,10 @@ navigation:
       path: ./reference/api/python-library-reference/nemo_fabric.capabilities.md
     - page: Runtime Health
       path: ./reference/api/python-library-reference/nemo_fabric.check.md
+    - page: Cancel an Active Turn
+      path: ./reference/api/python-library-reference/nemo_fabric.cancel.md
+    - page: Steer an Active Turn
+      path: ./reference/api/python-library-reference/nemo_fabric.steer.md
     - page: Runtime
       path: ./reference/api/python-library-reference/nemo_fabric.runtime.md
     - page: Service

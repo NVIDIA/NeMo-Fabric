@@ -13,6 +13,8 @@ SPDX-License-Identifier: Apache-2.0 -->
 - [`nemo_fabric.client`](./nemo_fabric.client.md#module-nemo_fabricclient): Native Python client for resolving and running NVIDIA NeMo Fabric agents.
 - [`nemo_fabric.capabilities`](./nemo_fabric.capabilities.md#module-nemo_fabriccapabilities): Metadata-only adapter inspection for host-side admission.
 - [`nemo_fabric.check`](./nemo_fabric.check.md#module-nemo_fabriccheck): Health requests and immutable health reports.
+- [`nemo_fabric.cancel`](./nemo_fabric.cancel.md#module-nemo_fabriccancel): Typed request and report for controlling one original invocation.
+- [`nemo_fabric.steer`](./nemo_fabric.steer.md#module-nemo_fabricsteer): Typed request and report for controlling one original invocation.
 - [`nemo_fabric.runtime`](./nemo_fabric.runtime.md#module-nemo_fabricruntime): Runtime lifecycle support for the NVIDIA NeMo Fabric Python SDK.
 - [`nemo_fabric.service`](./nemo_fabric.service.md#module-nemo_fabricservice): Long-lived service lifecycle support for the NeMo Fabric Python SDK.
 - [`nemo_fabric.streaming`](./nemo_fabric.streaming.md#module-nemo_fabricstreaming): NVIDIA NeMo Relay streaming support for the NVIDIA NeMo Fabric Python SDK.
@@ -29,6 +31,10 @@ SPDX-License-Identifier: Apache-2.0 -->
 - [`capabilities.AdapterInspection`](./nemo_fabric.capabilities.md#class-adapterinspection): Metadata compatibility report; a profile is available only without issues.
 - [`check.CheckReport`](./nemo_fabric.check.md#class-checkreport): Immutable health check report.
 - [`check.CheckRequest`](./nemo_fabric.check.md#class-checkrequest): Select server, runtime, or registered service health.
+- [`cancel.CancelReport`](./nemo_fabric.cancel.md#class-cancelreport): Cancellation evidence for the selected invocation and its session.
+- [`cancel.CancelRequest`](./nemo_fabric.cancel.md#class-cancelrequest): Select the original request and bound the control operation's wait.
+- [`steer.SteerReport`](./nemo_fabric.steer.md#class-steerreport): Outcome for the selected invocation.
+- [`steer.SteerRequest`](./nemo_fabric.steer.md#class-steerrequest): Select the original request and bound the control operation's wait.
 - [`runtime.Runtime`](./nemo_fabric.runtime.md#class-runtime): One logical, stateful harness execution.
 - [`runtime.RuntimeStatus`](./nemo_fabric.runtime.md#class-runtimestatus): Lifecycle state of a runtime.
 - [`service.Service`](./nemo_fabric.service.md#class-service): One prepared or attached long-lived adapter service.

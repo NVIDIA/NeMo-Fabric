@@ -12,11 +12,17 @@ import types
 import typing
 from collections.abc import Callable
 from collections.abc import Iterator
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
 import requests
+from _utils.fail_on_skip import pytest_addoption  # noqa: F401
+from _utils.fail_on_skip import pytest_runtest_makereport  # noqa: F401
+from _utils.fail_on_skip import pytest_make_collect_report  # noqa: F401
+from _utils.fail_on_skip import pytest_sessionfinish  # noqa: F401
+from _utils.fail_on_skip import pytest_terminal_summary  # noqa: F401
 
 CUR_DIR = Path(__file__).parent.resolve()
 REPO_ROOT = CUR_DIR.parent.resolve()
@@ -32,8 +38,8 @@ def deadline_millis_fixture():
 @pytest.fixture(name="requires_harbor", scope="session")
 def requires_harbor_fixture():
     try:
-        import harbor  # noqa: F401
-    except ModuleNotFoundError:
+        version("harbor")
+    except PackageNotFoundError:
         pytest.skip("Harbor is not installed")
 
 

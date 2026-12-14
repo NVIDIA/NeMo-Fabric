@@ -11,6 +11,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 from _hermes_skills import loaded_skill
 from _hermes_skills import other_skill
 from _hermes_skills import skill_copy
@@ -318,6 +319,26 @@ def test_authored_auxiliary_controls_reach_native_config(enabled: bool):
         "background_review": {"enabled": enabled},
     }
     assert "tools" not in config
+
+
+@pytest.mark.parametrize("fake_ip_ranges", [None, [], ["198.18.0.0/15"]])
+def test_write_hermes_config_publishes_only_authored_fake_ip_ranges(
+    tmp_path: Path, fake_ip_ranges: list[str] | None
+):
+    settings = (
+        {}
+        if fake_ip_ranges is None
+        else {"security": {"fake_ip_ranges": fake_ip_ranges}}
+    )
+    config_path, _ = configuration.write_hermes_config(
+        _native_controls_config(settings), tmp_path, workspace="."
+    )
+    native_config = yaml.safe_load(config_path.read_text())
+
+    if fake_ip_ranges is None:
+        assert "security" not in native_config
+    else:
+        assert native_config["security"] == {"fake_ip_ranges": fake_ip_ranges}
 
 
 @pytest.mark.parametrize("value", [True, False, "auto", "on", "off"])
