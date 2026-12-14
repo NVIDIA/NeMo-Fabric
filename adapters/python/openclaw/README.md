@@ -560,7 +560,11 @@ Gateway's HTTP API, and it shares the `startup_timeout_seconds` deadline.
 
 Channel ingress opens when the Gateway starts, before start completes. An
 account that connects first can run turns while start still waits for another
-account, so a failed start doesn't guarantee that no channel turn ran.
+account, so a failed start doesn't guarantee that no channel turn ran. Start
+checks the NeMo Fabric instruction hook before it waits on channels, but a turn
+that arrives before that check can still run without the instruction when the
+hook is missing or blocked. Start then fails with
+`openclaw_shared_configuration_unavailable`.
 
 Telegram ships with OpenClaw. Discord, Slack, Teams, and WeChat use OpenClaw
 plugin packages (`@openclaw/discord`, `@openclaw/slack`, `@openclaw/msteams`,

@@ -2724,6 +2724,12 @@ class OpenClawRuntime:
                     port, token, timeout=startup_remaining()
                 )
                 self._relay_plugin = relay_plugin
+            # Check the instruction hook before waiting on chat channels, so a
+            # start that will fail on it does not sit through channel readiness.
+            if SHARED_CONFIG_PLUGIN in plugin_section.get("entries", {}):
+                await self._verify_shared_configuration(
+                    port, token, _agent_id(settings), startup_remaining()
+                )
             await _wait_for_channels(
                 port,
                 token,
@@ -2735,10 +2741,6 @@ class OpenClawRuntime:
                 ],
                 timeout=startup_remaining(),
             )
-            if SHARED_CONFIG_PLUGIN in plugin_section.get("entries", {}):
-                await self._verify_shared_configuration(
-                    port, token, _agent_id(settings), startup_remaining()
-                )
             if dashboard_port is not None:
                 token_path = _dashboard_token_path(context, base_dir)
                 local_interfaces.write_private_file(token_path, token)
