@@ -931,7 +931,7 @@ name = "fastmcp"
 version = "4.2.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "fastmcp-slim", extra = ["client", "server"], marker = "(python_full_version >= '3.12' and extra == 'extra-11-nemo-fabric-harbor') or (extra == 'extra-11-nemo-fabric-deepagents' and extra == 'extra-11-nemo-fabric-harbor')" },
+    { name = "fastmcp-slim", extra = ["client", "server"], marker = "(python_full_version >= '3.12' or extra == 'extra-11-nemo-fabric-deepagents') and extra == 'extra-11-nemo-fabric-harbor'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/85/1d/9f024f5eef8be87e0a57dec143fdabd087adbbc27e9b3f52b1409be86e60/fastmcp-4.2.6.tar.gz", hash = "sha256:df629f183202124342a2cad58b069b4058d8bb53696a015694e41b128bf21651", size = 41900204, upload-time = "2026-11-25T02:55:07.247Z" }
 wheels = [
@@ -945,7 +945,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mcp-types", marker = "python_full_version >= '3.12'" },
     { name = "platformdirs", marker = "python_full_version >= '3.12'" },
-    { name = "pydantic", extra = ["email"], marker = "(python_full_version >= '3.12' and extra == 'extra-11-nemo-fabric-harbor') or (extra == 'extra-11-nemo-fabric-deepagents' and extra == 'extra-11-nemo-fabric-harbor')" },
+    { name = "pydantic", extra = ["email"], marker = "(python_full_version >= '3.12' or extra == 'extra-11-nemo-fabric-deepagents') and extra == 'extra-11-nemo-fabric-harbor'" },
     { name = "pydantic-settings", marker = "python_full_version >= '3.12'" },
     { name = "python-dotenv", marker = "python_full_version >= '3.12'" },
     { name = "rich", marker = "python_full_version >= '3.12'" },
@@ -963,7 +963,7 @@ client = [
     { name = "httpx2", marker = "python_full_version >= '3.12'" },
     { name = "mcp", version = "2.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "opentelemetry-api", version = "1.45.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "py-key-value-aio", extra = ["filetree", "memory"], marker = "(python_full_version >= '3.12' and extra == 'extra-11-nemo-fabric-harbor') or (extra == 'extra-11-nemo-fabric-deepagents' and extra == 'extra-11-nemo-fabric-harbor')" },
+    { name = "py-key-value-aio", extra = ["filetree", "memory"], marker = "(python_full_version >= '3.12' or extra == 'extra-11-nemo-fabric-deepagents') and extra == 'extra-11-nemo-fabric-harbor'" },
     { name = "starlette", marker = "python_full_version >= '3.12'" },
 ]
 server = [
@@ -981,7 +981,7 @@ server = [
     { name = "openapi-pydantic", marker = "python_full_version >= '3.12'" },
     { name = "opentelemetry-api", version = "1.45.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "packaging", marker = "python_full_version >= '3.12'" },
-    { name = "py-key-value-aio", extra = ["filetree", "memory"], marker = "(python_full_version >= '3.12' and extra == 'extra-11-nemo-fabric-harbor') or (extra == 'extra-11-nemo-fabric-deepagents' and extra == 'extra-11-nemo-fabric-harbor')" },
+    { name = "py-key-value-aio", extra = ["filetree", "memory"], marker = "(python_full_version >= '3.12' or extra == 'extra-11-nemo-fabric-deepagents') and extra == 'extra-11-nemo-fabric-harbor'" },
     { name = "pyperclip", marker = "python_full_version >= '3.12'" },
     { name = "python-multipart", marker = "python_full_version >= '3.12'" },
     { name = "pyyaml", marker = "python_full_version >= '3.12'" },
@@ -1262,7 +1262,7 @@ dependencies = [
     { name = "fastapi", marker = "python_full_version >= '3.12'" },
     { name = "fastmcp", marker = "python_full_version >= '3.12'" },
     { name = "filelock", marker = "python_full_version >= '3.12'" },
-    { name = "harbor-framework-client", extra = ["tus"], marker = "(python_full_version >= '3.12' and extra == 'extra-11-nemo-fabric-harbor') or (extra == 'extra-11-nemo-fabric-deepagents' and extra == 'extra-11-nemo-fabric-harbor')" },
+    { name = "harbor-framework-client", extra = ["tus"], marker = "(python_full_version >= '3.12' or extra == 'extra-11-nemo-fabric-deepagents') and extra == 'extra-11-nemo-fabric-harbor'" },
     { name = "httpx", marker = "python_full_version >= '3.12'" },
     { name = "jinja2", marker = "python_full_version >= '3.12'" },
     { name = "jsonschema", marker = "python_full_version >= '3.12'" },
@@ -2354,7 +2354,7 @@ wheels = [
 
 [[package]]
 name = "nemo-fabric"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "." }
 dependencies = [
     { name = "nemo-fabric-runtime" },
@@ -2426,12 +2426,12 @@ provides-extras = ["claude", "codex", "streaming", "deepagents", "mini-swe-agent
 
 [[package]]
 name = "nemo-fabric-adapter-catalog"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../nemo-fabric-adapter-catalog" }
 
 [[package]]
 name = "nemo-fabric-adapter-contract"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../../../adapter-contract/python" }
 dependencies = [
     { name = "nemo-fabric-evidence" },
@@ -2446,7 +2446,7 @@ provides-extras = ["pydantic"]
 
 [[package]]
 name = "nemo-fabric-adapters-claude"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../../../adapters/python/claude" }
 dependencies = [
     { name = "nemo-fabric-adapter-contract" },
@@ -2474,7 +2474,7 @@ provides-extras = ["harness", "full"]
 
 [[package]]
 name = "nemo-fabric-adapters-codex"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../../../adapters/python/codex" }
 dependencies = [
     { name = "nemo-fabric-adapter-contract" },
@@ -2502,7 +2502,7 @@ provides-extras = ["harness", "full"]
 
 [[package]]
 name = "nemo-fabric-adapters-common"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../../../adapters/python/common" }
 dependencies = [
     { name = "nemo-fabric-adapter-contract" },
@@ -2513,7 +2513,7 @@ requires-dist = [{ name = "nemo-fabric-adapter-contract", editable = "../../../a
 
 [[package]]
 name = "nemo-fabric-adapters-deepagents"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../../../adapters/python/deepagents" }
 dependencies = [
     { name = "httpx" },
@@ -2559,7 +2559,7 @@ provides-extras = ["harness", "relay", "full"]
 
 [[package]]
 name = "nemo-fabric-adapters-freehand"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../../../adapters/python/freehand" }
 dependencies = [
     { name = "nemo-fabric-adapter-contract" },
@@ -2574,7 +2574,7 @@ requires-dist = [
 
 [[package]]
 name = "nemo-fabric-adapters-hermes"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../../../adapters/python/hermes" }
 dependencies = [
     { name = "nemo-fabric-adapter-contract" },
@@ -2594,7 +2594,7 @@ provides-extras = ["relay", "full"]
 
 [[package]]
 name = "nemo-fabric-adapters-mini-swe-agent"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../../../adapters/python/mini-swe-agent" }
 dependencies = [
     { name = "nemo-fabric-adapter-contract" },
@@ -2625,7 +2625,7 @@ provides-extras = ["harness", "relay", "full"]
 
 [[package]]
 name = "nemo-fabric-adapters-nooa"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../../../adapters/python/nooa" }
 dependencies = [
     { name = "nemo-fabric-adapter-contract" },
@@ -2662,7 +2662,7 @@ provides-extras = ["harness", "relay", "full"]
 
 [[package]]
 name = "nemo-fabric-adapters-openclaw"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../../../adapters/python/openclaw" }
 dependencies = [
     { name = "httpx", extra = ["http2"] },
@@ -2683,7 +2683,7 @@ requires-dist = [
 
 [[package]]
 name = "nemo-fabric-adapters-openhands"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../../../adapters/python/openhands" }
 dependencies = [
     { name = "nemo-fabric-adapter-contract" },
@@ -2698,7 +2698,7 @@ requires-dist = [
 
 [[package]]
 name = "nemo-fabric-adapters-remote-agent"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../../../adapters/python/remote-agent" }
 dependencies = [
     { name = "httpx", extra = ["http2"] },
@@ -2716,7 +2716,7 @@ provides-extras = ["harness", "full"]
 
 [[package]]
 name = "nemo-fabric-collector"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../nemo-fabric-collector" }
 dependencies = [
     { name = "starlette" },
@@ -2731,7 +2731,7 @@ requires-dist = [
 
 [[package]]
 name = "nemo-fabric-evidence"
-version = "0.8.0"
+version = "0.9.0"
 source = { editable = "../nemo-fabric-evidence" }
 
 [[package]]
