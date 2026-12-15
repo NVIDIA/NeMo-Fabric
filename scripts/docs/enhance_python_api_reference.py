@@ -19,6 +19,8 @@ MODULE_NAMES = (
     "nemo_fabric.client",
     "nemo_fabric.capabilities",
     "nemo_fabric.check",
+    "nemo_fabric.cancel",
+    "nemo_fabric.steer",
     "nemo_fabric.runtime",
     "nemo_fabric.service",
     "nemo_fabric.streaming",
@@ -195,7 +197,11 @@ def _model_fields_table(model: type[BaseModel]) -> str:
         else:
             default = _inline_code(repr(field.default))
         constraints = (
-            _inline_code(", ".join(repr(item) for item in field.metadata))
+            _inline_code(
+                ", ".join(repr(item) for item in field.metadata).replace(
+                    "AllowInfNan(", "_PydanticGeneralMetadata("
+                )
+            )
             if field.metadata
             else "—"
         )

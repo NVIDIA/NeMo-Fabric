@@ -37,6 +37,12 @@ Documentation = "https://docs.nvidia.com/nemo/fabric"
 [tool.setuptools]
 packages = []
 
+[tool.uv]
+# Harbor requires MCP 2; the Deep Agents adapter's MCP client requires MCP 1.
+conflicts = [
+  [{ extra = "harbor" }, { extra = "deepagents" }],
+]
+
 [tool.uv.sources]
 nemo-fabric-runtime = { path = "../nemo-fabric-runtime", editable = true }
 nemo-fabric-adapter-catalog = { path = "../nemo-fabric-adapter-catalog", editable = true }
@@ -48,6 +54,7 @@ nemo-fabric-adapters-codex = { path = "../../../adapters/python/codex", editable
 nemo-fabric-adapters-deepagents = { path = "../../../adapters/python/deepagents", editable = true }
 nemo-fabric-adapters-hermes = { path = "../../../adapters/python/hermes", editable = true }
 nemo-fabric-adapters-mini-swe-agent = { path = "../../../adapters/python/mini-swe-agent", editable = true }
+nemo-fabric-adapters-freehand = { path = "../../../adapters/python/freehand", editable = true }
 nemo-fabric-adapters-openhands = { path = "../../../adapters/python/openhands", editable = true }
 nemo-fabric-adapters-nooa = { path = "../../../adapters/python/nooa", editable = true }
 nemo-fabric-adapters-openclaw = { path = "../../../adapters/python/openclaw", editable = true }
@@ -75,6 +82,11 @@ mini-swe-agent = [
   "nemo-fabric-adapters-mini-swe-agent[harness] == 0.8.0",
 ]
 
+
+freehand = [
+  "nemo-fabric-adapters-freehand == 0.8.0",
+]
+
 openhands = [
   "nemo-fabric-adapters-openhands == 0.8.0",
 ]
@@ -93,7 +105,7 @@ openclaw = [
 
 harbor = [
   "nemo-fabric-adapter-catalog == 0.8.0",
-  "harbor>=0.24,<0.25; python_version >= '3.12'",
+  "harbor>=0.28,<0.29; python_version >= '3.12'",
   "pyyaml>=6.0",
 ]
 

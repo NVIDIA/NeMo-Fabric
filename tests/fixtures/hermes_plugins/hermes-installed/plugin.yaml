@@ -2,6 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 name: hermes-installed
 version: 1.0.0
-description: "Agent-installed test plugin with one tool and no Python dependencies"
+description: "Agent-installed test plugin with a Python dependency, a tool, and a hook"
+python_dependencies:
+  - humanize==4.13.0
 provides_tools:
   - hermes_installed
+provides_hooks:
+  - pre_llm_call

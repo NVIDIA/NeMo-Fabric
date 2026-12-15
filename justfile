@@ -14,9 +14,9 @@ linux_glibc_version := "2.17"
 # Override only to validate another supported Hermes release, such as v0.22.5.
 hermes_commit := "b200f5bc60e31588ba2cb60e288029c4a54ba5fa"
 
-python_projects := ". sdk/python/nemo-fabric sdk/python/nemo-fabric-runtime sdk/python/nemo-fabric-collector sdk/python/nemo-fabric-adapter-catalog sdk/python/nemo-fabric-evidence adapter-contract/python adapters/python/common adapters/python/claude adapters/python/codex adapters/python/deepagents adapters/python/hermes adapters/python/mini-swe-agent adapters/python/nooa adapters/python/openclaw adapters/python/openhands adapters/python/remote-agent"
+python_projects := ". sdk/python/nemo-fabric sdk/python/nemo-fabric-runtime sdk/python/nemo-fabric-collector sdk/python/nemo-fabric-adapter-catalog sdk/python/nemo-fabric-evidence adapter-contract/python adapters/python/common adapters/python/claude adapters/python/codex adapters/python/deepagents adapters/python/hermes adapters/python/mini-swe-agent adapters/python/freehand adapters/python/nooa adapters/python/openclaw adapters/python/openhands adapters/python/remote-agent"
 
-python_packages := "sdk/python/nemo-fabric sdk/python/nemo-fabric-runtime sdk/python/nemo-fabric-collector sdk/python/nemo-fabric-adapter-catalog sdk/python/nemo-fabric-evidence adapter-contract/python adapters/python/common adapters/python/claude adapters/python/codex adapters/python/deepagents adapters/python/hermes adapters/python/mini-swe-agent adapters/python/nooa adapters/python/openclaw adapters/python/openhands adapters/python/remote-agent"
+python_packages := "sdk/python/nemo-fabric sdk/python/nemo-fabric-runtime sdk/python/nemo-fabric-collector sdk/python/nemo-fabric-adapter-catalog sdk/python/nemo-fabric-evidence adapter-contract/python adapters/python/common adapters/python/claude adapters/python/codex adapters/python/deepagents adapters/python/hermes adapters/python/mini-swe-agent adapters/python/freehand adapters/python/nooa adapters/python/openclaw adapters/python/openhands adapters/python/remote-agent"
 
 # List Python package paths, one per line.
 python-package-paths:
@@ -472,7 +472,33 @@ build-hermes-frontends: install-hermes-agent
     npm run build --workspace web
 
 test-hermes: install-hermes-agent
-    .venv-hermes/bin/python -m pytest tests/adapters/test_hermes_adapter.py tests/adapters/test_hermes_config_builder.py tests/adapters/test_hermes_native_config.py tests/adapters/test_hermes_interfaces.py tests/adapters/test_hermes_native_clients.py tests/adapters/test_hermes_terminal.py tests/adapters/test_hermes_streaming.py tests/adapters/test_hermes_health.py tests/e2e/test_hermes_e2e.py tests/e2e/test_hermes_checks.py tests/adapters/test_hermes_sessions.py tests/adapters/test_hermes_session_lock.py tests/adapters/test_hermes_plugins.py tests/adapters/test_hermes_plugins_native.py tests/e2e/test_hermes_resume.py -q
+    .venv-hermes/bin/python -m pytest tests/adapters/test_hermes_adapter.py tests/adapters/test_hermes_config_builder.py tests/adapters/test_hermes_native_config.py tests/adapters/test_hermes_interfaces.py tests/adapters/test_hermes_native_clients.py tests/adapters/test_hermes_terminal.py tests/adapters/test_hermes_streaming.py tests/adapters/test_hermes_health.py tests/e2e/test_hermes_e2e.py tests/e2e/test_hermes_checks.py tests/adapters/test_hermes_sessions.py tests/adapters/test_hermes_session_lock.py tests/adapters/test_hermes_plugins.py tests/adapters/test_hermes_plugins_native.py tests/adapters/test_hermes_plugin_environment.py tests/e2e/test_hermes_resume.py -q
+
+# Qualify the OpenClaw native interfaces against an installed, pinned OpenClaw:
+# the Gateway API, the Control UI in headless Chromium, and the terminal
+# launcher. Set FABRIC_OPENCLAW_TEST_COMMAND to the OpenClaw executable, and
+# FABRIC_OPENCLAW_UPGRADE_COMMAND to a 2026.11.13 executable to also qualify the
+# retained-state upgrade from 2026.9.34. Any skipped test fails the run. Extra
+# arguments go to pytest unchanged, so quoted filters and paths with spaces
+# work, for example `--basetemp outputs/openclaw-native`.
+# --set [no_uv=true|false]
+[positional-arguments]
+test-openclaw-native *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${FABRIC_OPENCLAW_TEST_COMMAND:?set FABRIC_OPENCLAW_TEST_COMMAND to a pinned OpenClaw executable}"
+    if [[ "{{ no_uv }}" != "true" ]]; then
+        uv sync --no-default-groups --group adapter-tests --group native-interface-tests --group test
+    fi
+    tests=(
+        tests/adapters/test_openclaw_native.py
+        tests/adapters/test_openclaw.py::test_native_shared_hook_failures_reject_startup
+        tests/e2e/test_openclaw_skills.py
+    )
+    if [[ -z "${FABRIC_OPENCLAW_UPGRADE_COMMAND:-}" ]]; then
+        tests+=(--deselect tests/adapters/test_openclaw_native.py::test_native_session_survives_openclaw_upgrade)
+    fi
+    uv run --no-sync pytest "${tests[@]}" --fail-on-skip -rs "$@"
 
 # Build the TypeScript contract and adapter packages using their locked dependencies.
 build-typescript: install-typescript
@@ -507,6 +533,14 @@ lock-python:
 # Refresh the metadata-only catalog from adapter-owned descriptors.
 adapter-catalog:
     uv run --no-project python scripts/ci/generate_adapter_catalog.py
+
+# Refresh named adapter maintainers and GitHub review ownership.
+adapter-maintainers:
+    python3 scripts/ci/generate_adapter_maintainers.py
+
+# Verify that descriptors and CODEOWNERS match MAINTAINERS.
+check-adapter-maintainers:
+    python3 scripts/ci/generate_adapter_maintainers.py --check
 
 # Verify that the committed catalog matches the adapter sources and package versions.
 check-adapter-catalog:
@@ -591,9 +625,29 @@ test-python:
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ "{{ no_uv }}" != "true" ]]; then
-        uv sync --no-default-groups --group adapters --group adapter-tests --group collector --group test --extra harbor --extra relay
+        uv sync --no-default-groups --group adapters --group adapter-tests --group collector --group test --extra relay
     fi
     uv run --no-sync pytest
+    if [[ "{{ no_uv }}" != "true" ]] && uv run --no-sync python -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
+        just test-python-harbor "$(uv run --no-sync python -c 'import sys; print(sys.executable)')"
+    fi
+
+# Run Harbor bridge tests in their own environment because Harbor requires MCP 2.
+test-python-harbor python="3.12":
+    UV_PROJECT_ENVIRONMENT=.venv-harbor uv run --locked --python "{{ python }}" \
+        --no-default-groups --group adapter-tests-harbor --group collector --group test-common \
+        --extra harbor --extra relay pytest \
+        tests/integrations/test_harbor_*.py tests/python/test_harbor_*.py \
+        tests/python/test_adapter_capabilities.py tests/scripts/test_harbor_qualification.py \
+        tests/python/test_provenance_paths.py::test_external_platform_payload_forwards_host_snapshot_to_real_guest_process \
+        tests/python/test_provenance_paths.py::test_harbor_disable_control_prevents_host_collection \
+        tests/e2e/test_codex.py::test_native_usage_round_trips_to_harbor_without_relay \
+        tests/e2e/test_harbor_swebench_task.py tests/e2e/test_nooa_bench_harbor.py
+
+# Run FreeHand tests in an environment with the separately installed harness.
+test-freehand:
+    uv run --no-sync python -c 'from importlib.metadata import version; assert version("freehand-ai") == "0.1.2"'
+    uv run --no-sync pytest tests/adapters/test_freehand*.py tests/e2e/test_freehand.py -q
 
 # Run the Rust workspace test suite using the locked dependency set.
 test-rust:

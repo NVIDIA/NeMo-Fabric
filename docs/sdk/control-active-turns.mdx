@@ -1,0 +1,93 @@
+---
+title: "Steer and Cancel Turns"
+description: "Correct or cancel an active agent turn through the NVIDIA NeMo Fabric Python SDK."
+slug: /sdk/control-active-turns
+---
+
+{/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 */}
+
+NVIDIA NeMo Fabric lets an application control an agent turn while it runs. Use `Runtime.steer()` to send a correction to the current turn, or `Runtime.cancel()` to interrupt it while keeping the runtime available. Both operations target the original `RunRequest.request_id` and return a report describing the outcome.
+
+## Usage
+
+Start the invocation as a task so your application can send a correction or cancellation while it runs. The following example accepts a `FabricConfig` from your application; refer to [Configure Agents](configure-agents.mdx) for configuration examples.
+
+```python
+import asyncio
+
+from nemo_fabric import Fabric, FabricConfig, RunRequest
+
+
+async def run_with_controls(config: FabricConfig):
+    async with await Fabric().start_runtime(config) as runtime:
+        request = RunRequest(
+            request_id="venue-1",
+            input="Check venues for Monday.",
+        )
+        invocation = asyncio.create_task(runtime.invoke(request=request))
+        action = await asyncio.to_thread(
+            input, "Enter a correction, /cancel, or press Enter to wait: "
+        )
+
+        if action == "/cancel":
+            report = await runtime.cancel(
+                request_id=request.request_id, timeout_seconds=3.0
+            )
+            print(report.outcome, report.session_readiness)
+        elif action:
+            report = await runtime.steer(
+                request_id=request.request_id,
+                message=action,
+                timeout_seconds=3.0,
+            )
+            print(report.outcome, report.reason_code)
+
+        return await invocation
+```
+
+Call `await run_with_controls(config)` from your application's async entry point. Enter a correction such as “Check Tuesday instead,” or enter `/cancel`. Press Enter without a message to wait for the original result.
+
+## Behavior
+
+Keep the original request ID when retrying a control operation. Collect the `RunResult` separately by awaiting the invocation task or [looking up the saved result](results-and-errors.mdx#recover-a-buffered-invocation-result).
+
+### Steering
+
+Read `SteerReport.outcome` before assuming the correction took effect:
+
+| Outcome | Meaning |
+| --- | --- |
+| `accepted` | The correction was received for processing. If the turn ends before using it, the correction is discarded. |
+| `applied` | The correction was observed in the selected turn's context. This does not guarantee the requested result. |
+| `rejected` | The correction was not accepted. Check `reason_code` before retrying. |
+| `unsupported` | Steering is unavailable for the selected adapter or invocation mode. |
+| `unknown` | Receipt or application could not be confirmed. |
+
+A rejection with `reason_code="target_inactive"` can mean the request is still starting or its turn has ended. Retry with the same request ID while the invocation is still starting. Steering does not start a new turn or change a completed result.
+
+### Cancellation
+
+Read `CancelReport.outcome` to distinguish a completed cancellation from a request that still needs attention:
+
+| Outcome | Meaning |
+| --- | --- |
+| `cancelled` | A cancelled result has been saved for the selected invocation. |
+| `pending` | Cancellation is in progress; the result is still outstanding. |
+| `already_completed` | The invocation finished before cancellation. Collect its original result. |
+| `rejected` or `unsupported` | Cancellation was not accepted or is unavailable. Check `reason_code`. |
+| `failed` or `unknown` | Cancellation could not be completed or confirmed. Check the invocation before retrying work. |
+
+Repeated cancellation targets the same invocation. After its result is saved, a repeat reports `cancelled` for a cancelled invocation and `already_completed` for a succeeded or failed invocation.
+
+Check `session_readiness` before sending a follow-up: `ready` confirms that the session can accept one; `blocked` or `unknown` does not. Cancellation does not undo completed tool actions. If `tool_effects` is `ongoing` or `unknown`, verify external state before retrying actions that could have side effects.
+
+## Limitations
+
+- Adapter support for steering and cancellation is separate. Check the adapter's documentation in [Supported Harnesses](../about-nemo-fabric/supported-harnesses.mdx) before using either operation.
+- Active OpenAI streaming invocations report `unsupported` with `reason_code="streaming_unsupported"`.
+- A steering message must contain non-whitespace text and be at most 2,048 characters long.
+- Set `timeout_seconds` to a value greater than zero and at most 300. This bounds the wait for the control operation; it does not guarantee that the turn has stopped. A lost reply leaves the outcome uncertain.
+- Cancelling the Python task waiting for a result is not a portable way to cancel the agent's work. Use `Runtime.cancel()` to request turn cancellation, and `Runtime.stop()` when you want to release the runtime.
+
+Refer to the API references for [steering](../reference/api/python-library-reference/nemo_fabric.steer.md) and [cancellation](../reference/api/python-library-reference/nemo_fabric.cancel.md) for the complete report fields.

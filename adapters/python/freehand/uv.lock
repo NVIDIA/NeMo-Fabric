@@ -1,0 +1,53 @@
+version = 1
+revision = 5
+requires-python = ">=3.11"
+resolution-markers = [
+    "python_full_version >= '3.12' and sys_platform == 'emscripten'",
+    "python_full_version < '3.12' or sys_platform != 'emscripten'",
+]
+
+[[package]]
+name = "nemo-fabric-adapter-contract"
+version = "0.8.0"
+source = { editable = "../../../adapter-contract/python" }
+dependencies = [
+    { name = "nemo-fabric-evidence" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "nemo-fabric-evidence", editable = "../../../sdk/python/nemo-fabric-evidence" },
+    { name = "pydantic", marker = "extra == 'pydantic'", specifier = ">=2.12,<3" },
+]
+provides-extras = ["pydantic"]
+
+[[package]]
+name = "nemo-fabric-adapters-common"
+version = "0.8.0"
+source = { editable = "../common" }
+dependencies = [
+    { name = "nemo-fabric-adapter-contract" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "nemo-fabric-adapter-contract", editable = "../../../adapter-contract/python" }]
+
+[[package]]
+name = "nemo-fabric-adapters-freehand"
+version = "0.8.0"
+source = { editable = "." }
+dependencies = [
+    { name = "nemo-fabric-adapter-contract" },
+    { name = "nemo-fabric-adapters-common" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "nemo-fabric-adapter-contract", editable = "../../../adapter-contract/python" },
+    { name = "nemo-fabric-adapters-common", editable = "../common" },
+]
+
+[[package]]
+name = "nemo-fabric-evidence"
+version = "0.8.0"
+source = { editable = "../../../sdk/python/nemo-fabric-evidence" }

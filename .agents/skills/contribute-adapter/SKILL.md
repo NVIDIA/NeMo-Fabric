@@ -23,6 +23,10 @@ design, `maintain-packaging` for package or dependency changes,
 `contribute-docs` and `review-doc-style` for public text, `validate-change` for
 the validation matrix, and `prepare-pr` for review handoff.
 
+## Upstream Design Baseline
+
+Before choosing the integration shape or exposed settings, read the target's upstream configuration and usage guides for the pinned release. Record the tag or commit and verify relevant behavior against the installed source; distinguish newer default-branch documentation from the shipped version. Separate native capabilities, adapter policy choices, and unmapped settings. Do not describe a capability as unavailable upstream merely because the adapter does not expose it.
+
 ## Repository Integration
 
 Follow these repository-specific requirements after applying the public skill:
@@ -34,12 +38,14 @@ Follow these repository-specific requirements after applying the public skill:
    `adapters/typescript/<name>/` and wire them into that npm workspace.
 2. Give each Python leaf adapter a small base installation, a `harness` extra
    for package-installable target packages, and a `full` extra for
-   package-installable integrations. The Hermes adapter is the sole source-only
-   exception and omits `harness`. Add a `relay` extra only when the adapter
+   package-installable integrations. Preserve explicit separate-installation
+   boundaries: Hermes omits `harness`, and FreeHand omits both `harness` and
+   `full` and validates its qualified upstream release at startup. Add a `relay` extra only when the adapter
    imports NVIDIA NeMo Relay Python APIs.
 3. Add one canonical root extra that delegates to the matching leaf adapter
    and its `harness` extra. The Hermes root extra delegates to the bare adapter
-   because users install Hermes Agent separately from source. Keep
+   because users install Hermes Agent separately from source. FreeHand also
+   delegates to the bare adapter so NeMo Fabric packages do not install the harness. Keep
    `nemo-fabric-runtime` an exact-version, unconditional root dependency.
 4. Add the package to the root adapter-test dependency group,
    `[tool.uv.sources]`, `python_projects` in `justfile`, applicable catalogs,
@@ -58,6 +64,12 @@ Use descriptor `config_schema` for static requirements across normalized configu
 Keep descriptor claims, implementation, focused tests, public documentation,
 catalog entries, and packaged metadata synchronized. Start with the narrowest
 truthful capability set.
+
+For tier-0 harness ownership, edit the root `MAINTAINERS` registry and run
+`just adapter-maintainers` followed by `just adapter-catalog`. Commit the
+generated descriptor `maintenance` blocks, catalog, and CODEOWNERS section.
+See `CONTRIBUTING.md` for field meanings and GitHub review behavior; do not
+edit the generated ownership fields directly.
 
 For usage changes, verify invocation-local accounting through the adapter contract and consumer SDK, including warm-session deltas, unknown counters, cache semantics, and unsuccessful results. Keep generated schemas and language bindings in parity. Preserve the closed `fabric.adapter/v1alpha2` `AgentUsage` shape; carry detailed cache-write, reasoning, peak request, and per-model data in the descriptor-declared `usage.extensions["nemo_fabric.detailed_token_usage.v1"]` object until a new adapter contract revision negotiates those fields. Consumers treat any detailed field for an input or output dimension as selecting the detailed counters for that dimension, so require complete, internally consistent counters instead of relying on the top-level view as a fallback.
 
