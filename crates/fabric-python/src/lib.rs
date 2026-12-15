@@ -933,12 +933,26 @@ fn query_python_data_path_with_timeout(
 mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Mutex, MutexGuard};
     use std::time::{Duration, Instant, SystemTime};
 
     use super::query_python_data_path_with_timeout;
 
+    // Each test writes a script and then executes it. A child forked by one test
+    // inherits the other test's still-open write descriptor, and executing a file
+    // that is open for writing fails with ETXTBSY. Serialize the write-then-exec
+    // tests so no fork happens while another fixture is being written.
+    static EXECUTABLE_FIXTURE_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_executable_fixtures() -> MutexGuard<'static, ()> {
+        EXECUTABLE_FIXTURE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     #[test]
     fn python_data_path_query_uses_isolated_startup() {
+        let _fixture_guard = lock_executable_fixtures();
         let test_dir = std::env::temp_dir().join(format!(
             "fabric-python-startup-{}-{}",
             std::process::id(),
@@ -966,6 +980,7 @@ mod tests {
 
     #[test]
     fn python_data_path_query_times_out() {
+        let _fixture_guard = lock_executable_fixtures();
         let unique = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .expect("system clock should be after the Unix epoch")
