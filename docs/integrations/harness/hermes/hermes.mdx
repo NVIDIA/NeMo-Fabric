@@ -192,12 +192,6 @@ harness:
 
 The adapter writes only the fields you set into `config.yaml` before the SDK agent or any native interface starts, so all client paths read the same values. Omitting a field preserves the current behavior. The closed descriptor schema rejects unknown fields and invalid values, such as `tool_search.enabled: maybe`.
 
-- **Title generation and Relay:** An explicit `title_generation.enabled` value always wins. When it is omitted, a Relay-enabled runtime disables title generation, as before, and other runtimes use Hermes's default.
-- **Tool selection:** `harness.settings.tools` is Hermes's native tools section. It is separate from NeMo Fabric's normalized top-level `tools.enabled` and `tools.blocked` selectors, which still choose the Hermes toolsets.
-- **Scope:** The two auxiliary controls reduce automatic background model calls; they do not stop context compaction calls. They configure every conversation in the runtime the same way and do not correlate concurrent sessions, so a consumer that tracks only the latest model request must use one session at a time.
-
-#### Proxy Address Ranges
-
 OpenShell DNS can return a placeholder address from `198.18.0.0/15` for an external hostname. Hermes blocks that range by default. Set `security.fake_ip_ranges` so Hermes can accept those placeholder addresses during URL validation. OpenShell still routes the request to the real destination and enforces its destination policy.
 
 ```yaml
@@ -211,10 +205,11 @@ harness:
 
 NeMo Fabric checks that `fake_ip_ranges` is a list of unique, non-empty strings, so a typo in a range can pass planning. Hermes logs a warning and ignores ranges that it cannot parse or that overlap loopback, private, link-local, or carrier-grade NAT addresses.
 
-#### URL Validation Limits
-
 During URL validation for tools such as web search, web extract, vision, and browser, Hermes blocks known cloud metadata hostnames and checks locally resolved addresses. When local DNS fails and Hermes delegates resolution to a configured proxy, Hermes relies on the proxy to enforce destination policy. The browser check does not monitor requests made by a loaded page or redirects it follows. Terminal commands do not use this URL check. Use network controls to restrict cloud metadata access from the agent host.
 
+- **Title generation and Relay:** An explicit `title_generation.enabled` value always wins. When it is omitted, a Relay-enabled runtime disables title generation, as before, and other runtimes use Hermes's default.
+- **Tool selection:** `harness.settings.tools` is Hermes's native tools section. It is separate from NeMo Fabric's normalized top-level `tools.enabled` and `tools.blocked` selectors, which still choose the Hermes toolsets.
+- **Scope:** The two auxiliary controls reduce automatic background model calls; they do not stop context compaction calls. They configure every conversation in the runtime the same way and do not correlate concurrent sessions, so a consumer that tracks only the latest model request must use one session at a time.
 
 ### Skills
 
