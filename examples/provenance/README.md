@@ -35,12 +35,13 @@ Provider and container-engine fixture values are explicit owner reports, not mea
 
 ## Validate An Installed SDK
 
-This model-free run checks normal wheel ownership of the SDK/contract metadata. Keep `ADAPTER_PYTHON` pointed at the development interpreter that has the conformance adapter's shared host package:
+This model-free run checks normal wheel ownership of the SDK/contract metadata. Install the conformance fixture into the development interpreter that already has its shared host package, then run the installed SDK in a separate environment:
 
 ```bash
+export ADAPTER_PYTHON="$PWD/.venv/bin/python"
+uv pip install --python "$ADAPTER_PYTHON" --no-deps --editable tests/fixtures/hermes-shim-agent/adapters/hermes-shim
 uv sync --project sdk/python/nemo-fabric-runtime --frozen --no-default-groups --no-editable --reinstall
-ADAPTER_PYTHON="$PWD/.venv/bin/python" \
-  sdk/python/nemo-fabric-runtime/.venv/bin/python \
+sdk/python/nemo-fabric-runtime/.venv/bin/python \
   examples/provenance/installed_sdk.py \
   --output outputs/provenance-validation/run-results/installed-sdk.json
 ```

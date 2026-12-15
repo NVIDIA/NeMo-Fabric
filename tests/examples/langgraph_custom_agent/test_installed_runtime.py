@@ -23,11 +23,13 @@ async def test_installed_example_runs_from_workspace(
     example = Path(__file__).resolve().parents[3] / "examples/langgraph_custom_agent"
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    (workspace / "examples").mkdir()
-    (workspace / "examples/__init__.py").write_text(
-        'raise RuntimeError("unrelated examples package was imported")\n'
-    )
-    python = python_adapter_environment(workspace)
+    shadow = workspace / "nemo_fabric_example_langgraph"
+    shadow.mkdir()
+    marker = "workspace shadow was imported"
+    (shadow / "__init__.py").write_text(f"raise RuntimeError({marker!r})\n")
+    support = tmp_path / "adapter-support"
+    support.mkdir()
+    python = python_adapter_environment(support)
     command = [
         "uv",
         "pip",
@@ -39,6 +41,14 @@ async def test_installed_example_runs_from_workspace(
     if editable:
         command.append("--editable")
     subprocess.run([*command, str(example)], check=True, capture_output=True, text=True)
+    unisolated = subprocess.run(
+        [str(python), "-c", "import nemo_fabric_example_langgraph"],
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+    )
+    assert unisolated.returncode != 0
+    assert marker in unisolated.stderr
     descriptor_directory = subprocess.check_output(
         [
             str(python),

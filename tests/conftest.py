@@ -201,7 +201,6 @@ def hermes_shim_agent_dir_fixture(
     descriptor_path = adapter / "hermes-shim.fabric-adapter.json"
     descriptor = json.loads(descriptor_path.read_text())
     descriptor["runner"]["python"] = str(python_adapter_environment(adapter / "src"))
-    descriptor["runner"].pop("env")
     descriptor_path.write_text(json.dumps(descriptor))
     return root
 
