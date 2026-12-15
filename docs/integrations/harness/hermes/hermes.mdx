@@ -12,21 +12,37 @@ The NVIDIA NeMo Fabric adapter supports these Hermes Agent clients:
 - **HTTP API:** Send requests to Hermes's native API and receive native HTTP responses.
 - **Dashboard/browser TUI:** Chat with Hermes through its dashboard in a browser.
 - **Terminal TUI:** Chat with Hermes from a terminal attached to the managed TUI backend.
+- **Messaging channels:** Send messages and receive agent replies through Telegram, Slack, Discord, Microsoft Teams, or WeChat/iLink.
 
 NeMo Fabric enables SDK execution by default. Enable the native interfaces and messaging channels you need in `harness.settings`.
 
-![Four client invocation paths share three Hermes execution backends within one NeMo Fabric runtime: embedded SDK, API gateway, and a TUI service shared by browser and terminal clients.](../../../../assets/hermes-invocation-paths.png)
+The clients share three execution backends within one runtime:
+
+```mermaid
+flowchart LR
+    SDK["Application SDK"] --> Agent
+    HTTP["HTTP client"] --> Gateway
+    Messaging["Messaging channels"] --> Gateway
+    Browser["Browser"] --> TUI
+    Terminal["Terminal"] --> TUI
+    subgraph Runtime["NeMo Fabric runtime"]
+        Agent["Adapter host: SDK agent"]
+        Gateway["Hermes gateway"]
+        TUI["Shared TUI service"]
+    end
+```
 
 | Path | Execution backend | Guide |
 | --- | --- | --- |
 | SDK | Embedded `AIAgent` in the adapter host | [Hermes SDK](./hermes-sdk.mdx) |
-| Native HTTP API | Managed API gateway process using `aiohttp` | [Hermes API](./hermes-api.mdx) |
+| Native HTTP API | Managed gateway, shared with messaging channels | [Hermes API](./hermes-api.mdx) |
 | Dashboard/browser TUI | Managed FastAPI/Uvicorn TUI service with browser assets and a PTY bridge | [Hermes Dashboard and Browser TUI](./hermes-dashboard.mdx) |
 | Terminal TUI | Terminal renderer attaches over WebSocket to the same TUI service; headless `serve` when dashboard is off | [Hermes Terminal TUI](./hermes-tui.mdx) |
+| Messaging channels | Managed gateway, shared with the HTTP API when enabled | [Hermes Messaging Channels](./hermes-messaging.mdx) |
 
-- **Agent execution:** All four paths use the same Hermes agent loop, with separate live agents and conversations.
+- **Agent execution:** All client paths use the same Hermes agent loop, with separate live agents and conversations.
 - **Runtime ownership:** One NeMo Fabric runtime owns up to three backend processes: the adapter host, gateway, and TUI service.
-- **TUI clients:** Browser and terminal clients share the TUI service and use separate conversations. Neither requires the API gateway.
+- **TUI clients:** Browser and terminal clients share the TUI service and use separate conversations. Neither requires the gateway used for HTTP API and messaging.
 
 ## Install the Adapter
 
@@ -82,70 +98,15 @@ This example enables three native client paths without an embedded SDK agent. Om
 - **Startup:** Terminal-only mode starts `hermes serve`; dashboard mode starts `hermes dashboard --isolated --skip-build`. Build the required frontends before runtime startup; terminal-only mode needs no browser assets.
 - **Startup timeout:** Defaults to 60 seconds and must be greater than zero and no more than 75 seconds.
 
-## Connect Messaging Channels
+<a id="connect-messaging-channels"></a>
 
-Set `enabled: true` under `harness.settings.platforms` for each channel. NeMo Fabric starts one Hermes gateway for all selected channels and the HTTP API if enabled. You can use messaging with the SDK and HTTP API disabled.
+## Messaging Channels
 
-This example enables Telegram for one sender:
-
-```yaml
-harness:
-  adapter_id: nvidia.fabric.hermes
-  settings:
-    sdk:
-      enabled: false
-    platforms:
-      telegram:
-        enabled: true
-    telegram:
-      allow_from: ["123456789"]
-```
-
-Supply credentials through the runtime environment. Install the required Hermes client libraries in the environment that runs the gateway.
-
-| Channel | Native credential variables | Other setup |
-| --- | --- | --- |
-| Telegram | `TELEGRAM_BOT_TOKEN` | Set the sender and chat rules under `harness.settings.telegram`. |
-| Slack | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` | Enable Socket Mode and configure the bot scopes and event subscriptions in the [Hermes Slack setup guide](https://hermes-agent.nousresearch.com/docs/user-guide/messaging/slack). |
-| Discord | `DISCORD_BOT_TOKEN` | Enable Message Content Intent in the Discord Developer Portal. Set the sender and channel rules under `harness.settings.discord`. |
-| Microsoft Teams | `TEAMS_CLIENT_SECRET` | Provide `client_id` and `tenant_id` in `platforms.teams.extra` or set `TEAMS_CLIENT_ID` and `TEAMS_TENANT_ID`. Forward the bot's public HTTPS callback to `POST /api/messages` on the Teams listener. |
-| WeChat/iLink | `WEIXIN_TOKEN` | Pair the account first. Supply `account_id` in `platforms.weixin.extra` or set `WEIXIN_ACCOUNT_ID`. |
-
-Telegram, Slack, and Discord also accept native rules in the `telegram`, `slack`, and `discord` blocks under `harness.settings`. This example sets an allowlist for each of the other four channels:
-
-```yaml
-harness:
-  adapter_id: nvidia.fabric.hermes
-  settings:
-    platforms:
-      slack:
-        enabled: true
-        extra:
-          allow_from: ["U0123456789"]
-      discord:
-        enabled: true
-        extra:
-          allow_from: ["123456789"]
-      teams:
-        enabled: true
-        extra:
-          allow_from: ["11111111-1111-4111-8111-111111111111"]
-          host: "127.0.0.1"
-          port: 3978
-      weixin:
-        enabled: true
-        extra:
-          dm_policy: allowlist
-          allow_from: ["wxid_example"]
-```
-
-The messaging gateway uses the launch environment and the configuration generated by NeMo Fabric. These settings take precedence over retained profile `.env` and `gateway.json` files, which the messaging gateway skips. Restart the runtime to apply changes or rotate credentials. Hermes receives messages, runs the agent, and sends replies in native conversations. A connected channel can receive a message while other startup checks are still running. If startup fails, NeMo Fabric stops the gateway. A reply already sent remains in the chat. For Weixin, Hermes reports the channel as connected when the poller starts. An expired session can pause polling while the channel still reports connected. In live testing, send a message and check for a reply with a valid session. Then repeat with a known expired session and confirm that delivery fails even if Hermes reports the channel as connected.
-
-NeMo Fabric checks custom messaging endpoint URLs at startup. Use HTTPS or HTTP on a loopback address.
+Connect Telegram, Slack, Discord, Microsoft Teams, or WeChat to a managed Hermes gateway. Follow the [messaging guide](./hermes-messaging.mdx) for a complete Telegram walkthrough, other channel setup, behavior, and limitations.
 
 ## What NeMo Fabric Normalizes
 
-| Surface | SDK | Native API, Browser, and Terminal |
+| Surface | SDK | Native API, Browser, Terminal, and Messaging |
 | --- | --- | --- |
 | Configuration | Normalized fields mapped to the embedded agent | Same explicit behavioral mapping and generated native configuration in adapter-owned processes |
 | Lifecycle | Runtime startup and owned shutdown when enabled | Managed child startup/readiness and shutdown; terminal detach does not stop the runtime |
@@ -157,7 +118,7 @@ NeMo Fabric checks custom messaging endpoint URLs at startup. Use HTTPS or HTTP 
 
 ### Configuration Translation
 
-Use a single `FabricConfig` to define supported settings for all four Hermes paths through NeMo Fabric's common configuration schema:
+Use a single `FabricConfig` to define supported settings for all Hermes client paths through NeMo Fabric's common configuration schema:
 
 - **Model:** provider, model, endpoint, credential references, and sampling settings.
 - **System instructions:** the replacement system prompt.
@@ -364,11 +325,11 @@ The managed gateway starts the channels you enable in `harness.settings.platform
 
 ## Health and Shutdown
 
-Startup checks every enabled interface: API `/health` and TUI `/api/status`; TUI startup also verifies an authenticated RPC without creating a conversation. An enabled interface that fails startup still fails runtime startup.
+Startup waits for selected messaging channels to report connected and checks every enabled interface: API `/health` and TUI `/api/status`. TUI startup also verifies an authenticated RPC without creating a conversation. A channel or interface that fails startup fails runtime startup.
 
-When the SDK agent is enabled, runtime health and `idle`/`busy` activity describe that SDK agent. A separate API or TUI process failure does not fail SDK runtime health. Observe native endpoints and interface logs separately; a normalized interface health target is planned under [#566](https://github.com/NVIDIA/NeMo-Fabric/issues/566).
+When the SDK agent is enabled, runtime health and `idle`/`busy` activity describe that SDK agent. A separate gateway, messaging channel, or TUI failure does not fail SDK runtime health. Observe channel status, native endpoints, and interface logs separately; a normalized interface health target is planned under [#566](https://github.com/NVIDIA/NeMo-Fabric/issues/566).
 
-With `sdk.enabled: false`, runtime checks inspect the enabled native children and endpoints. Native activity remains `unknown` because native turns are not fully aggregated. There is no unified live-agent inventory.
+With `sdk.enabled: false`, `live` checks that owned native processes have not exited. The `active` and `ready` levels also check selected messaging channel status and any enabled API or TUI endpoints. Native activity remains `unknown` because native turns are not fully aggregated. There is no unified live-agent inventory.
 
 Stop attempts to remove API/TUI credentials and attachment descriptors, sends SIGTERM to owned interface process groups, and escalates to SIGKILL after five seconds. API gateway drain is three seconds. Stop also attempts to remove the configuration snapshot and closes owned SDK resources. Private-file removal is best-effort; refer to [Stop With a Terminal Attached](./hermes-tui.mdx#stop-with-a-terminal-attached) for cleanup guidance.
 

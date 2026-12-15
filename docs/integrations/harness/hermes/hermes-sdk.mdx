@@ -6,7 +6,7 @@ slug: /integrations/harness-integrations/hermes-sdk
 {/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 SPDX-License-Identifier: Apache-2.0 */}
 
-Start with [hermes.mdx](./hermes.mdx) for shared setup and an overview of all four invocation paths.
+Start with [hermes.mdx](./hermes.mdx) for shared setup and an overview of the invocation paths.
 
 NVIDIA NeMo Fabric's Hermes SDK path executes requests through an embedded Hermes `AIAgent` in the adapter host. It returns normalized results and reuses conversation history across ordered invocations.
 
@@ -64,7 +64,7 @@ The descriptor uses closed schemas, so unknown settings are rejected.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
-| `sdk.enabled` | `true` | Initialize the embedded SDK agent. Set to `false` for native-only execution; enable at least one native interface. SDK invocation then fails with `hermes_sdk_disabled`, while runtime management remains available. |
+| `sdk.enabled` | `true` | Initialize the embedded SDK agent. Set to `false` for native-only execution; enable at least one native interface or messaging channel. SDK invocation then fails with `hermes_sdk_disabled`, while runtime management remains available. |
 | `reasoning_config` | `{"effort": "none"}` | Optional `enabled` boolean and `effort`: `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. |
 | `plugins` | None | Plugins by source, `bundled.entries` and `external`; refer to [Plugins](./hermes.mdx#plugins). Configure NeMo Relay through NeMo Fabric telemetry settings. |
 | `plugins_enabled` | `[]` | Native Hermes plugin identifiers to enable. |
@@ -76,7 +76,7 @@ The descriptor uses closed schemas, so unknown settings are rejected.
 | `tools.tool_search.enabled` | Hermes native default | Native tool search: `auto`, `on`, `off`, `true`, or `false`. Separate from the normalized top-level `tools` selectors. |
 | `security.fake_ip_ranges` | Unset | Proxy address ranges, such as `["198.18.0.0/15"]` for OpenShell. Set this only when the proxy owns the ranges and enforces destination policy. |
 
-The `auxiliary`, `tools`, and `security` settings apply to all four paths; refer to [Native Harness Controls](./hermes.mdx#native-harness-controls).
+The `auxiliary`, `tools`, and `security` settings apply to all client paths; refer to [Native Harness Controls](./hermes.mdx#native-harness-controls).
 
 Use the [API](./hermes-api.mdx), [dashboard](./hermes-dashboard.mdx), or [terminal TUI](./hermes-tui.mdx) guide for native interface selection.
 
@@ -100,11 +100,11 @@ The embedded SDK agent is enabled by default and initializes during runtime star
 
 The runtime starts even when some configured MCP servers are unavailable. Hermes Agent connects each server separately at startup and keeps the tools of the servers that connected. Each result from that runtime lists the servers Hermes Agent currently reports as failed under `output.mcp.unavailable_servers`, with the server `name`, `transport` and `reason` (`failed`). The adapter also writes a warning to standard error when a server first becomes unavailable. The list reflects Hermes Agent's state after each turn: a server that has since connected, or that is still connecting, is not listed, and each new runtime connects every server again. Hermes Agent records only an error message for a failed connection, and error messages are not reported because they can contain URLs, headers or other credentials, so entries have no `error_type` and timeouts are reported as `failed`. Invalid server configuration, such as an unsupported transport or authentication mode, still fails startup, and an OAuth server that cannot be authenticated still fails the invocation.
 
-Ordered SDK invocations reuse the same agent and conversation until stop closes them. API, browser, and terminal conversations do not execute through this agent or inherit its live history. Use a saved `SessionRef` and retained storage to select the same SDK conversation in a replacement runtime.
+Ordered SDK invocations reuse the same agent and conversation until stop closes them. API, browser, terminal, and messaging conversations do not execute through this agent or inherit its live history. Use a saved `SessionRef` and retained storage to select the same SDK conversation in a replacement runtime.
 
-Set `harness.settings.sdk.enabled` to `false` only when at least one native interface is enabled. Disabling the embedded Hermes agent does not affect runtime management: your application can still start, check, and stop the native interfaces through the NeMo Fabric SDK. SDK invocation returns a failed `RunResult` with the stable error code `hermes_sdk_disabled` and `retryable: false`. This is a configuration mismatch: enable the SDK agent before invoking through the SDK. The native interfaces and their health checks remain available.
+Set `harness.settings.sdk.enabled` to `false` only when at least one native interface or messaging channel is enabled. Disabling the embedded Hermes agent does not affect runtime management: your application can still start, check, and stop native interfaces and messaging channels through the NeMo Fabric SDK. SDK invocation returns a failed `RunResult` with the stable error code `hermes_sdk_disabled` and `retryable: false`. This is a configuration mismatch: enable the SDK agent before invoking through the SDK. Native interfaces, messaging channels, and their health checks remain available.
 
-Evaluation consumers, including Harbor, must keep `sdk.enabled: true` (or omit `sdk`). A native-only configuration is for hosting interfaces; it cannot run SDK evaluation trials. Current adapter metadata and `RunPlan` do not expose this invocation restriction before startup, so metadata-based admission can accept a configuration whose trials will fail. Exposing this restriction before invocation is planned work.
+Evaluation consumers, including Harbor, must keep `sdk.enabled: true` (or omit `sdk`). A native-only configuration hosts interfaces or messaging channels; it cannot run SDK evaluation trials. Current adapter metadata and `RunPlan` do not expose this invocation restriction before startup, so metadata-based admission can accept a configuration whose trials will fail. Exposing this restriction before invocation is planned work.
 
 ## Results and Relay
 
@@ -112,9 +112,9 @@ SDK invocations return normalized NeMo Fabric `RunResult` objects. With Relay en
 
 ## Health and Limitations
 
-Whenever the SDK agent is enabled, `check()` supports `live`, `active`, and `ready` using SDK session/database ownership, the invocation interface, and fresh `get_activity_summary()` diagnostics. This includes mixed runtimes: SDK activity remains `idle` or `busy`, and a separate API or TUI process failure does not fail SDK runtime health. SDK activity does not describe native conversations.
+Whenever the SDK agent is enabled, `check()` supports `live`, `active`, and `ready` using SDK session/database ownership, the invocation interface, and fresh `get_activity_summary()` diagnostics. This includes mixed runtimes: SDK activity remains `idle` or `busy`, and a separate gateway, messaging channel, or TUI failure does not fail SDK runtime health. SDK activity does not describe native conversations.
 
-With `sdk.enabled: false`, checks observe the enabled native processes and endpoints, with activity reported as `unknown`. Check native endpoints or interface logs separately to diagnose a native interface in a mixed runtime; a normalized interface health target is planned under [#566](https://github.com/NVIDIA/NeMo-Fabric/issues/566). Checks do not run an agent turn.
+With `sdk.enabled: false`, checks observe the enabled native processes, selected messaging channel status, and any API or TUI endpoints, with activity reported as `unknown`. Check native endpoints or interface logs separately to diagnose a native interface in a mixed runtime; a normalized interface health target is planned under [#566](https://github.com/NVIDIA/NeMo-Fabric/issues/566). Checks do not run an agent turn.
 
 Refer to [SDK health checks](../../../sdk/health-checks.mdx) and the [shared limitations](./hermes.mdx#limitations-and-planned-work).
 

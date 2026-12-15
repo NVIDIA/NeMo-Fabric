@@ -134,6 +134,8 @@ navigation:
         path: ./integrations/harness/hermes/hermes-sdk.mdx
       - page: HTTP API
         path: ./integrations/harness/hermes/hermes-api.mdx
+      - page: Messaging Channels
+        path: ./integrations/harness/hermes/hermes-messaging.mdx
       - page: Dashboard
         path: ./integrations/harness/hermes/hermes-dashboard.mdx
       - page: Terminal TUI

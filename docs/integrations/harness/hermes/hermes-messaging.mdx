@@ -1,0 +1,156 @@
+---
+title: Hermes Messaging Channels
+description: Connect Telegram, Slack, Discord, Microsoft Teams, or WeChat to a Hermes runtime managed by NVIDIA NeMo Fabric.
+slug: /integrations/harness-integrations/hermes-messaging
+---
+{/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 */}
+
+Connect Hermes to a messaging channel so users can send messages and receive agent replies from their chat application. NVIDIA NeMo Fabric manages the gateway's startup and shutdown. One gateway serves all enabled channels and the HTTP API, if enabled. Messaging works with the SDK agent and HTTP API disabled.
+
+## Usage
+
+### Connect Telegram
+
+This walkthrough starts a Telegram bot for one allowed sender. Complete the [shared Hermes installation](./hermes.mdx#install-the-adapter) first.
+
+#### 1. Install the Messaging Dependencies
+
+Install the pinned Hermes checkout's `messaging` extra in the environment that runs the gateway. Replace the paths with the interpreter and checkout from your Hermes installation:
+
+```bash
+export ADAPTER_PYTHON="/path/to/hermes-environment/bin/python"
+"$ADAPTER_PYTHON" -m pip install -e "/path/to/hermes-agent[messaging]"
+```
+
+The [repository installer](./hermes.mdx#install-the-adapter) already includes this extra. For other channels, follow the linked setup guides below for any additional dependencies.
+
+#### 2. Create the Bot and Supply Credentials
+
+Use Telegram's BotFather to create a bot and obtain its token. Find your numeric Telegram user ID for the sender allowlist. The [Hermes Telegram setup guide](https://github.com/NousResearch/hermes-agent/blob/v0.22.7/website/docs/user-guide/messaging/telegram.md) explains both steps.
+
+Set the bot token and model credential in the shell that will launch the runtime:
+
+```bash
+export TELEGRAM_BOT_TOKEN="your-bot-token"
+export MODEL_API_KEY="your-model-api-key"
+```
+
+Pass credentials through NeMo Fabric's runtime environment, as shown below. The managed messaging gateway does not load credentials from an existing Hermes profile's `.env` file or use its `gateway.json` settings.
+
+#### 3. Configure and Start the Runtime
+
+Save the following as `telegram_bot.py`. Replace the model, endpoint, and sender ID. This example uses an OpenAI-compatible model endpoint and disables agent tools for a simple chat test:
+
+```python
+import asyncio
+
+from nemo_fabric import Fabric, FabricConfig
+
+
+config = FabricConfig.from_mapping(
+    {
+        "metadata": {"name": "telegram-bot"},
+        "harness": {
+            "adapter_id": "nvidia.fabric.hermes",
+            "settings": {
+                "sdk": {"enabled": False},
+                "platforms": {"telegram": {"enabled": True}},
+                "telegram": {"allow_from": ["123456789"]},
+            },
+        },
+        "models": {
+            "default": {
+                "provider": "openai",
+                "model": "your-model",
+                "base_url": "https://MODEL_HOST/v1",
+                "api_key_env": "MODEL_API_KEY",
+            }
+        },
+        "tools": {"enabled": []},
+        "runtime": {"keep_state": True, "artifacts": "./artifacts/telegram"},
+        "environment": {
+            "provider": "local",
+            "workspace": ".",
+            "env_names": ["TELEGRAM_BOT_TOKEN", "MODEL_API_KEY"],
+        },
+    }
+)
+
+
+async def main():
+    async with await Fabric().start_runtime(config):
+        print("Runtime started. Send the bot a message. Press Ctrl+C to stop.")
+        await asyncio.Event().wait()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
+```
+
+Run the script from the directory you want to use as the workspace:
+
+```bash
+"$ADAPTER_PYTHON" telegram_bot.py
+```
+
+`environment.env_names` forwards the two credentials from the launching process to the runtime. Refer to [Environment Values and Forwarding](../../../sdk/configure-agents.mdx#set-environment-values-or-forward-them-by-name) for other deployment environments.
+
+#### 4. Verify a Reply
+
+Open the bot's private chat in Telegram from the account in `allow_from`, start the chat, and send “Hello.” Confirm that the bot replies. Keep the script running to receive more messages. Press Ctrl+C when finished; the script stops the runtime and its gateway.
+
+### Connect Other Channels
+
+Enable each selected channel under `harness.settings.platforms` and forward its credentials through `environment.env_names`. The native setup guides linked below describe account registration, permissions, and dependencies for the pinned Hermes release. Supply their credentials through NeMo Fabric and let the runtime start the gateway.
+
+| Channel | Credential Variables | Additional Setup |
+| --- | --- | --- |
+| [Slack](https://github.com/NousResearch/hermes-agent/blob/v0.22.7/website/docs/user-guide/messaging/slack.md) | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` | Enable Socket Mode and configure the bot scopes and event subscriptions. |
+| [Discord](https://github.com/NousResearch/hermes-agent/blob/v0.22.7/website/docs/user-guide/messaging/discord.md) | `DISCORD_BOT_TOKEN` | Enable Message Content Intent in the Discord Developer Portal. |
+| [Microsoft Teams](https://github.com/NousResearch/hermes-agent/blob/v0.22.7/website/docs/user-guide/messaging/teams.md) | `TEAMS_CLIENT_SECRET` | Set `client_id` and `tenant_id` in `platforms.teams.extra`, or forward `TEAMS_CLIENT_ID` and `TEAMS_TENANT_ID`. Forward the bot's public HTTPS callback to `POST /api/messages` on the Teams listener. |
+| [WeChat/iLink](https://github.com/NousResearch/hermes-agent/blob/v0.22.7/website/docs/user-guide/messaging/weixin.md) | `WEIXIN_TOKEN` | Pair the account first. Set `account_id` in `platforms.weixin.extra`, or forward `WEIXIN_ACCOUNT_ID`. |
+
+The following fragment shows sender allowlists for these channels under `harness.settings`. Include only the channels you intend to run and supply credentials for each enabled channel:
+
+```yaml
+platforms:
+  slack:
+    enabled: true
+    extra:
+      allow_from: ["U0123456789"]
+  discord:
+    enabled: true
+    extra:
+      allow_from: ["123456789"]
+  teams:
+    enabled: true
+    extra:
+      allow_from: ["11111111-1111-4111-8111-111111111111"]
+      host: "127.0.0.1"
+      port: 3978
+  weixin:
+    enabled: true
+    extra:
+      dm_policy: allowlist
+      allow_from: ["wxid_example"]
+```
+
+Telegram, Slack, and Discord also accept native sender and chat rules in their corresponding `telegram`, `slack`, and `discord` blocks under `harness.settings`.
+
+## Behavior
+
+- **Conversations:** Hermes receives messages, runs the agent, and sends replies through the channel. Messaging conversations have their own history, separate from the embedded SDK conversation. Replies remain native channel messages; they do not return SDK `RunResult` objects.
+- **Configuration:** Only explicitly enabled channels start. Messaging uses the runtime's model, instructions, tools, and other supported settings. Credentials and channel settings come from the runtime environment and configuration. Restart the runtime to change settings or rotate credentials.
+- **Lifecycle:** Startup waits for selected channels to report connected and for any enabled HTTP API or TUI checks to pass. Stopping the runtime stops its owned gateway and channels.
+- **Health:** With the SDK disabled, `live` checks owned processes; `active` and `ready` also check channel status and any enabled API or TUI endpoints. With the SDK enabled, runtime checks describe the SDK agent. Refer to [Hermes Runtime Health](./hermes.mdx#health-and-shutdown).
+
+## Limitations
+
+- A channel can receive and reply to messages before all runtime startup checks finish. If another check fails, NeMo Fabric stops the gateway, but replies already sent remain in the chat.
+- Weixin's connected status does not confirm message delivery and can remain connected after a session expires. Send a test message and check for a reply; renew the session if it has expired.
+- Custom messaging endpoint URLs must use HTTPS or HTTP on a loopback address.
+- Native messaging requires a POSIX host. Messaging activity is not aggregated into normalized runtime `idle` or `busy` activity when the SDK is disabled.
