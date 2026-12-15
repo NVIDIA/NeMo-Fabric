@@ -226,6 +226,38 @@ def configure_managed_slack_tokens() -> None:
     PluginContext.register_platform = managed_register
 
 
+def protect_messaging_endpoints(
+    settings: dict[str, Any], platforms: tuple[str, ...]
+) -> None:
+    """Keep native gateway endpoint selection on the URLs Fabric validated."""
+    from gateway import config as gateway_config
+
+    authored = {
+        platform: {
+            key: value
+            for key, value in settings["platforms"][platform].get("extra", {}).items()
+            if key in configuration.MESSAGING_ENDPOINT_FIELDS
+        }
+        for platform in platforms
+    }
+    load_gateway_config = gateway_config.load_gateway_config
+
+    @wraps(load_gateway_config)
+    def managed_load() -> Any:
+        config = load_gateway_config()
+        for platform, gateway_settings in config.platforms.items():
+            if platform.value not in authored or not gateway_settings.enabled:
+                continue
+            for key in sorted(configuration.MESSAGING_ENDPOINT_FIELDS):
+                if gateway_settings.extra.get(key) != authored[platform.value].get(key):
+                    raise RuntimeError(
+                        f"Hermes managed configuration changed the {platform.value} {key} endpoint"
+                    )
+        return config
+
+    gateway_config.load_gateway_config = managed_load
+
+
 def configure_messaging_gateway() -> None:
     """Use Fabric's startup environment and config instead of retained gateway settings."""
     from agent import secret_scope
@@ -274,6 +306,7 @@ def main() -> None:
     if messaging_platforms:
         if arguments[:2] == ["gateway", "run"]:
             configure_messaging_gateway()
+            protect_messaging_endpoints(settings, messaging_platforms)
             configure_messaging_authorization(settings, messaging_platforms)
             if "slack" in messaging_platforms:
                 configure_managed_slack_tokens()

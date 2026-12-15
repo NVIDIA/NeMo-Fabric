@@ -47,6 +47,13 @@ MESSAGING_IDENTIFIERS = {
 
 MESSAGING_IDENTIFIER_REF = re.compile(r"\${\s*(?:env:\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*}")
 
+MESSAGING_ENDPOINT_FIELDS = frozenset(
+    {"base_url", "base_file_url", "cdn_base_url", "service_url"}
+)
+MCP_CONTEXT_VARIABLES = frozenset(
+    {"userHome", "workspaceFolder", "workspaceFolderBasename", "pathSeparator"}
+)
+
 MESSAGING_ENV_PREFIXES = (
     "API_SERVER_",
     "GATEWAY_",
@@ -131,7 +138,7 @@ def validate_messaging_mcp_environment(
         if provider_key and provider_key != _api_key_env(model):
             reserved.add(provider_key)
     reference = re.compile(
-        r"\$\{\s*(?:env:\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\}|\$([A-Za-z_][A-Za-z0-9_]*)"
+        r"\$\{\s*(env:\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\}|\$([A-Za-z_][A-Za-z0-9_]*)"
     )
     for server_name, server in agent_config.mcp.servers.items():
         values = (
@@ -145,7 +152,7 @@ def validate_messaging_mcp_environment(
         # names there because startup can bind them after this check.
         names = {
             braced or bare
-            for braced, bare in reference.findall(server.url)
+            for _, braced, bare in reference.findall(server.url)
             if (braced or bare) in reserved
         }
         if isinstance(authentication, McpOAuth2Config):
@@ -157,7 +164,9 @@ def validate_messaging_mcp_environment(
             if secret_env := authentication.client_secret_env:
                 names.add(secret_env)
         for value in values:
-            for braced, bare in reference.findall(value):
+            for env_prefix, braced, bare in reference.findall(value):
+                if not env_prefix and braced in MCP_CONTEXT_VARIABLES:
+                    continue
                 names.add(braced or bare)
                 if braced and not child_environment.get(braced) and braced not in reserved:
                     raise lifecycle.LifecycleError(
@@ -205,7 +214,7 @@ def validate_messaging(
                 "A configured Hermes channel is missing native environment variables",
                 metadata={"platform": platform, "missing_env": missing},
             )
-        for key in ("base_url", "base_file_url", "cdn_base_url", "service_url"):
+        for key in sorted(MESSAGING_ENDPOINT_FIELDS):
             if key not in extra:
                 continue
             try:

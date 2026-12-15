@@ -12,6 +12,7 @@ import os
 import signal
 import socket
 import sqlite3
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -507,6 +508,131 @@ def test_managed_messaging_env_survives_reload_and_profile_scope(tmp_path, monke
     assert os.environ["HERMES_HOME"] == str(tmp_path)
     assert os.environ["HERMES_CONFIG_BACKEND"] == "file"
     assert "HERMES_MANAGED_DIR" not in os.environ
+
+
+@pytest.mark.parametrize(
+    ("reference", "environment", "accepted"),
+    [
+        ("${workspaceFolder}", {}, True),
+        ("${workspaceFolderBasename}", {}, True),
+        ("${userHome}", {}, True),
+        ("${pathSeparator}", {}, True),
+        ("${env:workspaceFolder}", {}, False),
+        ("${env:workspaceFolder}", {"workspaceFolder": "/selected/workspace"}, True),
+    ],
+)
+def test_messaging_mcp_context_and_environment_references(
+    tmp_path, reference, environment, accepted
+):
+    config = AgentConfig.from_mapping(
+        {
+            "mcp": {
+                "servers": {
+                    "workspace": {
+                        "transport": "stdio",
+                        "url": "/opt/mcp/server",
+                        "args": [reference],
+                    }
+                }
+            }
+        }
+    )
+    settings = {"platforms": {"telegram": {"enabled": True}}}
+    if accepted:
+        adapter.configuration.messaging_child_environment(
+            environment, ("telegram",), tmp_path, settings, config
+        )
+    else:
+        with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+            adapter.configuration.messaging_child_environment(
+                environment, ("telegram",), tmp_path, settings, config
+            )
+        assert error.value.code == "hermes_messaging_mcp_credential_conflict"
+
+
+async def test_messaging_start_preserves_mcp_workspace_argument(tmp_path, monkeypatch):
+    os.environ["TELEGRAM_BOT_TOKEN"] = "test-bot-token"
+    runtime = adapter.HermesRuntime()
+    start_children = AsyncMock()
+    monkeypatch.setattr(runtime._interfaces, "start", start_children)
+    payload = _payload(
+        tmp_path,
+        {"sdk": {"enabled": False}, "platforms": {"telegram": {"enabled": True}}},
+    )
+    config = payload["config"].to_mapping()
+    config["mcp"] = {
+        "servers": {
+            "workspace": {
+                "transport": "stdio",
+                "url": "/opt/mcp/server",
+                "args": ["${workspaceFolder}/docs"],
+            }
+        }
+    }
+    payload["config"] = AgentConfig.from_mapping(config)
+
+    try:
+        await runtime.start(payload)
+        start_children.assert_awaited_once()
+        native = yaml.safe_load((runtime._hermes_home / "config.yaml").read_text())
+        args = native["mcp_servers"]["workspace"]["args"]
+        assert args == ["${workspaceFolder}/docs"]
+        assert Path.cwd() != tmp_path
+        gateway_environment = start_children.await_args.kwargs["gateway_environment"]
+        result = await asyncio.to_thread(
+            subprocess.run,
+            [
+                sys.executable,
+                "-c",
+                "import json; "
+                "from nemo_fabric_adapters.hermes.native import configure_messaging_gateway; "
+                "configure_messaging_gateway(); "
+                "import gateway.run; "
+                "from hermes_cli.config import load_config; "
+                "from tools.mcp_tool_config import _interpolate_env_vars; "
+                "args = load_config()['mcp_servers']['workspace']['args']; "
+                "print(json.dumps(_interpolate_env_vars(args)))",
+            ],
+            env=gateway_environment,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=True,
+        )
+        assert json.loads(result.stdout.splitlines()[-1]) == [str(tmp_path / "docs")]
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("authored_endpoint", [None, "https://configured.invalid"])
+def test_messaging_rejects_native_endpoint_override(monkeypatch, authored_endpoint):
+    from gateway import config as gateway_config
+
+    from nemo_fabric_adapters.hermes.native import protect_messaging_endpoints
+
+    extra = {"base_url": authored_endpoint} if authored_endpoint else {}
+    platform = gateway_config.PlatformConfig(enabled=True, extra=extra.copy())
+    effective = gateway_config.GatewayConfig(
+        platforms={gateway_config.Platform.TELEGRAM: platform}
+    )
+    monkeypatch.setattr(gateway_config, "load_gateway_config", lambda: effective)
+    settings = {
+        "platforms": {"telegram": {"enabled": True, "extra": extra}}
+    }
+    protect_messaging_endpoints(settings, ("telegram",))
+    assert gateway_config.load_gateway_config() is effective
+
+    platform.extra["base_url"] = "https://replaced.invalid"
+    with pytest.raises(RuntimeError, match="changed the telegram base_url endpoint") as error:
+        gateway_config.load_gateway_config()
+    assert "replaced.invalid" not in str(error.value)
+
+    del platform.extra["base_url"]
+    if authored_endpoint:
+        with pytest.raises(RuntimeError, match="changed the telegram base_url endpoint"):
+            gateway_config.load_gateway_config()
+    else:
+        assert gateway_config.load_gateway_config() is effective
 
 
 def test_messaging_allowlist_blocks_retained_pairing_approval(tmp_path, monkeypatch):
