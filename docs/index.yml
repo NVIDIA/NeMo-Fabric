@@ -164,6 +164,8 @@ navigation:
         path: ./integrations/harness/openclaw/openclaw-dashboard.mdx
       - page: Terminal TUI
         path: ./integrations/harness/openclaw/openclaw-tui.mdx
+      - page: Messaging Channels
+        path: ./integrations/harness/openclaw/openclaw-messaging.mdx
     - page: OpenHands
       path: ./integrations/harness/openhands.mdx
     - page: OpenCode

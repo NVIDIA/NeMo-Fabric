@@ -1,25 +1,26 @@
 ---
 title: Use the OpenClaw Adapter
-description: Four client paths through one managed OpenClaw Gateway.
+description: Five client paths through one managed OpenClaw Gateway.
 slug: /integrations/harness-integrations/open-claw
 ---
 {/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 SPDX-License-Identifier: Apache-2.0 */}
 
-You can use OpenClaw through the NVIDIA NeMo Fabric adapter in four ways:
+You can use OpenClaw through the NVIDIA NeMo Fabric adapter in five ways:
 
 - **[SDK](./openclaw-sdk.mdx):** invoke through the NeMo Fabric SDK and receive a normalized `RunResult`.
 - **[HTTP API](./openclaw-api.mdx):** call the owned Gateway directly and receive its native HTTP response.
 - **[Browser dashboard](./openclaw-dashboard.mdx):** use OpenClaw's native Control UI for chat and session management.
 - **[Terminal TUI](./openclaw-tui.mdx):** attach OpenClaw's native terminal client to the running Gateway.
+- **[Messaging channels](./openclaw-messaging.mdx):** exchange messages with the agent through Telegram, Discord, Slack, Microsoft Teams, or WeChat.
 
 ![OpenClaw invocation paths](../../../../assets/openclaw-invocation-paths.png)
 
 ## Shared Configuration
 
-All four paths execute through one OpenClaw Gateway and its native agent runtime. NeMo Fabric translates `FabricConfig` into one private `openclaw.json`, with a fresh state directory, configured model/endpoint/credential references, generation parameters, workspace, tool policy, MCP servers, skills, and any authored [native Gateway controls](#native-gateway-controls).
+All five paths execute through one OpenClaw Gateway and its native agent runtime. NeMo Fabric translates `FabricConfig` into one private `openclaw.json`, with a fresh state directory, configured model/endpoint/credential references, generation parameters, workspace, tool policy, MCP servers, skills, and any authored [native Gateway controls](#native-gateway-controls).
 
-When a native interface is enabled, a small adapter-owned plugin adds the configured instruction through OpenClaw's public `before_prompt_build` hook for the selected agent. It preserves OpenClaw's native system prompt, including tool guidance. SDK requests then omit their separate instruction injection, so each client receives the Fabric instruction once. SDK-only and service configurations retain their existing system-message handling.
+When a native interface or a [chat channel](#chat-channels) is enabled, a small adapter-owned plugin adds the configured instruction through OpenClaw's public `before_prompt_build` hook for the selected agent. It preserves OpenClaw's native system prompt, including tool guidance. SDK requests then omit their separate instruction injection, so each client receives the Fabric instruction once. Configurations without native interfaces or enabled chat channels retain their existing system-message handling.
 
 The adapter's existing `replace` mode selects the Fabric-provided instruction; it does not replace OpenClaw's internal system prompt. Omitted instructions preserve native behavior; `append` remains unsupported.
 
@@ -33,11 +34,11 @@ The adapter host starts, checks, and stops one Gateway. The SDK remains availabl
 
 | Surface | Behavior |
 | --- | --- |
-| Configuration | Shared Fabric translation for the selected managed agent across all four paths. |
+| Configuration | Shared Fabric translation for the selected managed agent across all five paths. |
 | Lifecycle | Fabric owns the managed Gateway; clients attach independently. |
-| Responses | SDK returns a normalized `RunResult`; HTTP, browser, and terminal responses remain native. |
-| Activity | With native interfaces enabled, activity is `unknown`; healthy native endpoints can still pass normalized health checks. |
-| Relay telemetry | Relay's OpenClaw plugin records turns from every client of a NeMo Fabric-owned Gateway; refer to [NeMo Relay Telemetry](#nemo-relay-telemetry). |
+| Responses | SDK returns a normalized `RunResult`; HTTP, browser, terminal, and messaging responses remain native. |
+| Activity | With native interfaces or chat channels enabled, activity is `unknown`; healthy native endpoints can still pass normalized health checks. |
+| Relay telemetry | Relay records SDK, HTTP, browser, terminal, and messaging turns when enabled. Refer to [NeMo Relay Telemetry](#nemo-relay-telemetry). |
 
 Native interfaces are opt-in and supported only on managed runtimes. Prepared and attached services retain their existing SDK lifecycle and reject `interfaces`; refer to the [SDK guide](./openclaw-sdk.mdx#use-a-shared-service). Cold resume and prior-runtime conversation restoration are outside this feature.
 
@@ -102,7 +103,7 @@ The adapter supports OpenClaw's default `openclaw` execution runtime.
 
 `harness.settings.agent_id` defaults to `default`. Use 1–64 ASCII letters, digits, underscores, or hyphens, starting with a letter or digit. IDs are case-insensitive; invalid IDs are rejected instead of relying on native character replacement or truncation.
 
-Set model provider, model, endpoint, generation parameters (`temperature`, `top_p`, and `max_tokens`), replacement system instructions, workspace, skills, and MCP servers through normalized `FabricConfig`. See [Shared Configuration](#shared-configuration) for how these settings reach all four client paths. Normalized MCP authentication is not supported.
+Set model provider, model, endpoint, generation parameters (`temperature`, `top_p`, and `max_tokens`), replacement system instructions, workspace, skills, and MCP servers through normalized `FabricConfig`. See [Shared Configuration](#shared-configuration) for how these settings reach all five client paths. Normalized MCP authentication is not supported.
 
 An MCP server that cannot be reached does not stop the runtime: OpenClaw skips it for the run and retries it on a later run. Each SDK result from a managed runtime lists the servers OpenClaw could not use under `output.mcp.unavailable_servers` (`name`, `transport`, and a `reason` of `failed` or `timed_out`), read from OpenClaw's `tools.effective` session inventory, and the adapter writes a standard-error warning the first time a server is reported unavailable. Error messages are omitted because they can carry credentials. Runtimes that connect to a prepared service do not report MCP availability.
 
@@ -209,9 +210,9 @@ For an exact dashboard base port, use the [native interface settings](#select-na
 
 ### Chat Channels
 
-For a [NeMo Fabric-owned service](./openclaw-sdk.mdx#use-a-shared-service), `harness.settings.channel_config` accepts OpenClaw-native `channels` and `bindings`, including multiple accounts for Telegram and other channels.
+`harness.settings.channel_config` connects Telegram, Discord, Slack, Microsoft Teams, or WeChat to the Gateway of a managed runtime or a NeMo Fabric-owned service. Messages use the configured OpenClaw agent directly, without SDK invocations. Attached Gateways keep their owner's channel configuration and reject `channel_config`.
 
-Every binding must target the configured `agent_id`. OpenClaw validates the nested channel settings. Channel traffic flows directly between the channel and OpenClaw; it does not pass through a NeMo Fabric runtime.
+Follow [Messaging Channels](./openclaw-messaging.mdx) for a complete Telegram walkthrough, other channel setup, session isolation, and startup limitations.
 
 ### Native Gateway Controls
 
@@ -328,7 +329,7 @@ Support depends on who owns the Gateway:
 
 | Gateway | Relay Behavior |
 | --- | --- |
-| Managed runtime | Supported. The plugin records turns from every client, including the native API, dashboard, and terminal. |
+| Managed runtime | Supported for SDK, native API, dashboard, terminal, and messaging turns. |
 | NeMo Fabric-prepared service | Supported. Output goes under `./artifacts/relay/<service_id>/`, and session keys tell connected runtimes apart. |
 | Runtime connected to a prepared service | Uses the service's Relay configuration. Its ATIF is written when the service's Gateway stops. Start fails with `openclaw_relay_service_mismatch` if the service doesn't have Relay enabled. A runtime with Relay disabled can still connect, and the service's plugin records its turns. |
 | Caller-owned (attached) Gateway | Rejected with `openclaw_relay_requires_managed_gateway`. |

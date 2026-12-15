@@ -130,7 +130,7 @@ Connect Telegram, Slack, Discord, Microsoft Teams, or WeChat to a managed Hermes
 | Configuration | Normalized fields mapped to the embedded agent | Same explicit behavioral mapping and generated native configuration in adapter-owned processes |
 | Lifecycle | Runtime startup and owned shutdown when enabled | Managed child startup/readiness and shutdown; terminal detach does not stop the runtime |
 | Results | Normalized `RunResult` | Native protocol/UI responses; no normalized invocation result |
-| Relay evidence | Standard ATOF/ATIF, finalized/flushed per invocation | Standard native-session evidence, finalized/flushed per completed agent turn; verify export contents |
+| Relay evidence | Supported when enabled: ATOF events and ATIF trajectories, finalized after each invocation | Supported when enabled: ATOF events and ATIF trajectories, finalized after each completed agent turn |
 | Session artifacts | SDK invocation artifact collection | Complete session-scoped transcript/generated-file collection remains planned work |
 
 ## Shared Configuration and Ownership
