@@ -47,7 +47,7 @@ def test_descriptor_freezes_the_custom_agent_contract_surface():
         "contract_version": "fabric.adapter/v1alpha2",
         "adapter_id": ADAPTER_ID,
         "adapter_kind": "python",
-        "runner": {"module": "examples.langgraph_custom_agent.adapter.runtime"},
+        "runner": {"module": "nemo_fabric_example_langgraph.adapter.runtime"},
         "settings_schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",
@@ -158,9 +158,7 @@ def test_plan_projects_continuation_history_limit(tmp_path: Path):
         base_dir=tmp_path,
     )
 
-    assert plan.config.harness.settings == {
-        "continuation": {"max_history_entries": 7}
-    }
+    assert plan.config.harness.settings == {"continuation": {"max_history_entries": 7}}
 
 
 @pytest.mark.parametrize("limit", [True, 0, 1001, "20"])

@@ -12,15 +12,15 @@ from pathlib import Path
 
 from nemo_fabric import Fabric
 
-from examples.langgraph_custom_agent.consumer.config import frontier_config
-from examples.langgraph_custom_agent.consumer.config import public_config
-from examples.langgraph_custom_agent.consumer.config import (
+from .config import frontier_config
+from .config import public_config
+from .config import (
     with_continuation_history_limit,
 )
-from examples.langgraph_custom_agent.consumer.config import with_relay
-from examples.langgraph_custom_agent.consumer.config import with_system_instruction
-from examples.langgraph_custom_agent.consumer.config import with_temperature
-from examples.langgraph_custom_agent.consumer.config import with_url_inspector_mcp
+from .config import with_relay
+from .config import with_system_instruction
+from .config import with_temperature
+from .config import with_url_inspector_mcp
 
 
 async def main() -> None:

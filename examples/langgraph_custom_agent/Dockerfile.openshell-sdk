@@ -25,7 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from nemo_fabric import Fabric
-from examples.langgraph_custom_agent.consumer.openshell import build_config
+from nemo_fabric_example_langgraph.consumer.openshell import build_config
 
 for relay in (False, True):
     for mcp in (False, True):

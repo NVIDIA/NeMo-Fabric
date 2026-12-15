@@ -15,14 +15,14 @@ classifiers = ["Private :: Do Not Upload"]
 
 [tool.setuptools]
 packages = [
-    "examples.langgraph_custom_agent",
-    "examples.langgraph_custom_agent.adapter",
-    "examples.langgraph_custom_agent.agent",
-    "examples.langgraph_custom_agent.consumer",
-    "examples.langgraph_custom_agent.mcp",
+    "nemo_fabric_example_langgraph",
+    "nemo_fabric_example_langgraph.adapter",
+    "nemo_fabric_example_langgraph.agent",
+    "nemo_fabric_example_langgraph.consumer",
+    "nemo_fabric_example_langgraph.mcp",
 ]
-package-dir = {"examples.langgraph_custom_agent" = "."}
+package-dir = {"nemo_fabric_example_langgraph" = "."}
 
 [tool.setuptools.package-data]
-"examples.langgraph_custom_agent" = ["*.yaml"]
-"examples.langgraph_custom_agent.adapter" = ["*.json"]
+"nemo_fabric_example_langgraph" = ["*.yaml"]
+"nemo_fabric_example_langgraph.adapter" = ["*.json"]

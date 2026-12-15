@@ -5,5 +5,11 @@ FROM fabric-openshell-sdk:source
 USER root
 RUN install -d -o sandbox -g sandbox /opt/fabric/agents/limits
 COPY --chown=sandbox:sandbox tests/e2e/response_limits_adapter.py tests/e2e/response-limits.fabric-adapter.json /opt/fabric/agents/limits/
+RUN /opt/fabric/bin/python -I - <<'PY'
+import shutil
+import sysconfig
+
+shutil.copy("/opt/fabric/agents/limits/response_limits_adapter.py", sysconfig.get_path("purelib"))
+PY
 USER sandbox:sandbox
 WORKDIR /sandbox/workspace

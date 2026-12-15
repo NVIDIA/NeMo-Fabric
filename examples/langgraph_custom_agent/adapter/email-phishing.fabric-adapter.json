@@ -3,7 +3,7 @@
   "adapter_id": "nvidia.fabric.example.langgraph.email-phishing",
   "adapter_kind": "python",
   "runner": {
-    "module": "examples.langgraph_custom_agent.adapter.runtime"
+    "module": "nemo_fabric_example_langgraph.adapter.runtime"
   },
   "settings_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

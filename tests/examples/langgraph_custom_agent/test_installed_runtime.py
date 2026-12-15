@@ -23,6 +23,10 @@ async def test_installed_example_runs_from_workspace(
     example = Path(__file__).resolve().parents[3] / "examples/langgraph_custom_agent"
     workspace = tmp_path / "workspace"
     workspace.mkdir()
+    (workspace / "examples").mkdir()
+    (workspace / "examples/__init__.py").write_text(
+        'raise RuntimeError("unrelated examples package was imported")\n'
+    )
     python = python_adapter_environment(workspace)
     command = [
         "uv",
@@ -40,7 +44,7 @@ async def test_installed_example_runs_from_workspace(
             str(python),
             "-I",
             "-c",
-            "from examples.langgraph_custom_agent.consumer.config import DESCRIPTOR_DIRECTORY; print(DESCRIPTOR_DIRECTORY)",
+            "from nemo_fabric_example_langgraph.consumer.config import DESCRIPTOR_DIRECTORY; print(DESCRIPTOR_DIRECTORY)",
         ],
         cwd=workspace,
         text=True,

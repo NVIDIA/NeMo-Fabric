@@ -183,7 +183,7 @@ export ADAPTER_PYTHON="$PWD/.venv/bin/python"
 Planning is credential-free:
 
 ```bash
-.venv/bin/python -m examples.langgraph_custom_agent.consumer \
+.venv/bin/python -m nemo_fabric_example_langgraph.consumer \
   --base-dir "$FABRIC_LANGGRAPH_EXAMPLE" --plan
 ```
 
@@ -191,7 +191,7 @@ Run the default model through `https://integrate.api.nvidia.com/v1`:
 
 ```bash
 export NVIDIA_API_KEY="..."
-.venv/bin/python -m examples.langgraph_custom_agent.consumer \
+.venv/bin/python -m nemo_fabric_example_langgraph.consumer \
   --base-dir "$FABRIC_LANGGRAPH_EXAMPLE"
 ```
 

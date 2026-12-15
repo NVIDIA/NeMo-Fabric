@@ -55,14 +55,7 @@ def _require_hermes_integration() -> None:
             "skipping: Hermes session state (hermes_state) is not importable; run "
             "with the Hermes venv python"
         )
-    hermes_state_origin = hermes_state_spec.origin
-    if hermes_state_origin:
-        hermes_site_packages = str(Path(hermes_state_origin).resolve().parent)
-        os.environ["PYTHONPATH"] = (
-            f"{hermes_site_packages}{os.pathsep}{os.environ['PYTHONPATH']}"
-            if os.environ.get("PYTHONPATH")
-            else hermes_site_packages
-        )
+    os.environ.setdefault("ADAPTER_PYTHON", sys.executable)
     python_bin = Path(sys.executable).resolve().parent
     os.environ["PATH"] = f"{python_bin}{os.pathsep}{os.environ.get('PATH', '')}"
 
