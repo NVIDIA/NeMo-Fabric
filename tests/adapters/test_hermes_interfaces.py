@@ -392,8 +392,18 @@ def test_messaging_rejects_mcp_headers_with_conflicting_variables(tmp_path, env_
     assert "test-mcp-secret" not in str(error.value)
 
 
-def test_messaging_allows_host_expanded_mcp_target(tmp_path, monkeypatch):
-    monkeypatch.setenv("TELEGRAM_MCP_BIN", "/opt/mcp/server")
+def test_native_interface_config_keeps_provider_without_key_alias(tmp_path):
+    config = AgentConfig.from_mapping(
+        {"models": {"default": {"provider": "deepseek", "model": "deepseek-chat"}}}
+    )
+    native = configuration.build_hermes_config(
+        config, workspace=str(tmp_path), interfaces={"api": 8642}
+    )
+    assert native["model"] == {"provider": "deepseek", "default": "deepseek-chat"}
+
+
+def test_messaging_allows_host_expanded_mcp_target(tmp_path, restore_environ):
+    restore_environ["TELEGRAM_MCP_BIN"] = "/opt/mcp/server"
     config = AgentConfig.from_mapping(
         {"mcp": {"servers": {"example": {"transport": "stdio", "url": "$TELEGRAM_MCP_BIN"}}}}
     )

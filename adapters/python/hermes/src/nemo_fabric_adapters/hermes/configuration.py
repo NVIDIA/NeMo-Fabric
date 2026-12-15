@@ -366,7 +366,7 @@ def disabled_toolsets(config: AgentConfig) -> list[str]:
 
 
 def _interface_model(
-    model_config: AgentModelConfig, key_env: str, *, messaging_enabled: bool
+    model_config: AgentModelConfig, *, messaging_enabled: bool
 ) -> dict[str, Any]:
     """Return the model section Hermes's own processes read from config.yaml.
 
@@ -388,6 +388,7 @@ def _interface_model(
     )
     base_url = model_config.base_url or messaging_default_url
     if base_url and (messaging_default_url or provider in {"openai", "custom", "anthropic"}):
+        key_env = native_model_key_env(model_config, messaging_enabled=messaging_enabled)
         model = {
             "provider": "custom",
             "default": model_config.model,
@@ -402,7 +403,7 @@ def _interface_model(
             "provider": model_config.provider,
             "default": model_config.model,
             "base_url": model_config.base_url,
-            "key_env": key_env if messaging_enabled else None,
+            "key_env": MESSAGING_MODEL_KEY_ENV if messaging_enabled else None,
         }
     )
 
@@ -472,9 +473,8 @@ def build_hermes_config(
 
     if interfaces:
         messaging_enabled = bool(messaging_platforms(settings))
-        key_env = native_model_key_env(model_config, messaging_enabled=messaging_enabled)
         config["model"] = _interface_model(
-            model_config, key_env, messaging_enabled=messaging_enabled
+            model_config, messaging_enabled=messaging_enabled
         )
         if config["model"].get("provider") == "custom" and (
             base_url := config["model"].get("base_url")
@@ -484,7 +484,9 @@ def build_hermes_config(
             config["providers"] = {
                 "custom": {
                     "base_url": base_url,
-                    "key_env": key_env,
+                    "key_env": native_model_key_env(
+                        model_config, messaging_enabled=messaging_enabled
+                    ),
                 }
             }
             if api_mode := config["model"].get("api_mode"):
