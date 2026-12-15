@@ -7,9 +7,9 @@ slug: /integrations/harness-integrations/hermes-terminal-tui
 {/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 SPDX-License-Identifier: Apache-2.0 */}
 
-Start with the [Hermes overview](./hermes.mdx) for shared setup and an overview of all four invocation paths.
+Start with the [Hermes overview](./hermes.mdx) for shared setup and an overview of the invocation paths.
 
-NVIDIA NeMo Fabric's terminal path attaches a prebuilt Hermes terminal renderer to a runtime-owned TUI service. This fourth client path shares the dashboard's execution backend; it does not create a fourth backend or invoke the embedded SDK agent.
+NVIDIA NeMo Fabric's terminal path attaches a prebuilt Hermes terminal renderer to a runtime-owned TUI service. Terminal and browser clients share the same TUI service and use native conversations separate from the embedded SDK agent.
 
 **Experimental terminal interface:** Before NeMo Fabric 1.0, the `interfaces.terminal` configuration, including `terminal.port`, the `tui.json` and `tui.token` attachment files, and the `nemo_fabric_adapters.hermes.terminal` helper may change without backward compatibility guarantees. Refer to [Stability Criteria](#stability-criteria) for the requirements for a stable interface.
 
@@ -33,7 +33,7 @@ The helper uses `HERMES_TUI_DIR/dist/entry.js` when configured; otherwise it loo
 
 ## Configuration
 
-Combine normalized model/workspace/Relay configuration with these harness settings:
+Combine the model and workspace configuration from the [SDK example](./hermes-sdk.mdx#configure-the-adapter) with these harness settings:
 
 ```python
 settings = {
@@ -42,11 +42,13 @@ settings = {
 }
 ```
 
+Apply `settings` to `config.harness.settings` and follow [Start and Stop a Runtime](./hermes.mdx#start-and-stop-a-runtime). Keep that runtime running while terminal clients are attached.
+
 Terminal-only mode starts `hermes serve --isolated`, which runs the backend without serving the browser dashboard. If dashboard is also enabled, give it the same port: the terminal attaches to that existing service instead. API, if enabled, needs a distinct port. SDK remains enabled by default unless explicitly disabled.
 
 ## Authentication
 
-After readiness, the adapter publishes owner-only attachment files under `<artifact root>/.fabric/hermes/runtimes/<runtime-id>/interfaces/`: `tui.json` describes the port/mode/workspace, and `tui.token` contains the TUI backend credential.
+After readiness, the adapter publishes owner-only attachment files in the runtime's [Hermes home](./hermes.mdx#shared-runtime-home), under `interfaces/`: `tui.json` describes the port/mode/workspace, and `tui.token` contains the TUI backend credential.
 
 The attachment helper reads these files, verifies backend authentication, and passes an authenticated WebSocket URL through the environment. The native terminal renderer presents the credential when connecting. The token is not placed in command arguments or entered manually.
 
@@ -54,7 +56,13 @@ This credential is shared with the browser dashboard when both use the same TUI 
 
 ## Attach and Detach
 
-Run the helper from an interactive terminal with the Hermes interpreter. The [runnable example](../../../../examples/interfaces/hermes/README.md#4-terminal-tui) prints the exact attachment command using that runtime's descriptor. The helper executes the prebuilt renderer against the managed backend and never falls back to spawning an unmanaged backend.
+Keep the runtime running and open another interactive terminal. Use the Hermes interpreter to run the attachment helper, replacing the path with the `tui.json` in your runtime's [Hermes home](./hermes.mdx#shared-runtime-home):
+
+```bash
+"$ADAPTER_PYTHON" -m nemo_fabric_adapters.hermes.terminal --connection "/path/to/Hermes-home/interfaces/tui.json"
+```
+
+The [runnable example](../../../../examples/interfaces/hermes/README.md#4-terminal-tui) prints the exact command for its runtime. The helper uses the prebuilt renderer and connects to the managed backend.
 
 Terminal clients start independent native conversations by default. Detaching leaves the backend/runtime running; it is not an instruction to cancel a turn. The runtime owner stops the backend; refer to [Stop With a Terminal Attached](#stop-with-a-terminal-attached) for client behavior and attachment-file cleanup. Same-conversation multi-client control and detach during active work require explicit qualification; use the runtime owner's stop action for final cleanup.
 

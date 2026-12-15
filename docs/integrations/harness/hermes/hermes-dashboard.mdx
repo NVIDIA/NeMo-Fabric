@@ -7,7 +7,7 @@ slug: /integrations/harness-integrations/hermes-dashboard
 {/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 SPDX-License-Identifier: Apache-2.0 */}
 
-Start with [hermes.mdx](./hermes.mdx) for shared setup and an overview of all four invocation paths.
+Start with the [Hermes overview](./hermes.mdx) for shared setup and an overview of the invocation paths.
 
 NVIDIA NeMo Fabric starts Hermes's dashboard as a managed FastAPI/Uvicorn service. Browser chat uses a prebuilt terminal renderer through a PTY/WebSocket bridge, attached to that service's in-process TUI backend. It does not call the native API gateway or embedded SDK agent.
 
@@ -29,7 +29,7 @@ Keep this `ADAPTER_PYTHON` value when following the [frontend setup commands](..
 
 ## Configuration
 
-Use normalized model, workspace, tools, and telemetry fields with these harness settings:
+Combine the model and workspace configuration from the [SDK example](./hermes-sdk.mdx#configure-the-adapter) with these harness settings:
 
 ```python
 settings = {
@@ -38,7 +38,7 @@ settings = {
 }
 ```
 
-Open `http://127.0.0.1:9119`. The native API is optional. To attach terminal clients too, add `"terminal": {"port": 9119}`; both client paths share one backend process and start separate conversations by default. Omit `sdk` to also start the embedded Hermes `AIAgent` alongside the dashboard process.
+Apply `settings` to `config.harness.settings` and follow [Start and Stop a Runtime](./hermes.mdx#start-and-stop-a-runtime). Keep the runtime running, then open `http://127.0.0.1:9119`. The native API is optional. To attach terminal clients too, add `"terminal": {"port": 9119}`; both client paths share one backend process and start separate conversations by default. Omit `sdk` to also start the embedded Hermes `AIAgent` alongside the dashboard process.
 
 ## Authentication
 
@@ -52,6 +52,8 @@ The adapter pins browser chat to the managed runtime profile and its existing TU
 
 ## Conversations, Relay, and Testing
 
-Browser turns use native conversations and responses. They do not become SDK invocations or normalized `RunResult` objects. Managed native agent turns finalize and flush Relay segments when execution returns, preserving native history.
+Browser turns use native conversations and responses. They do not become SDK invocations or normalized `RunResult` objects.
+
+With Relay enabled, managed native agent turns finalize and flush Relay segments when execution returns, preserving native history.
 
 See the [TUI example](../../../../examples/interfaces/hermes/README.md#3-browser-dashboard) for browser input and artifact inspection. Refer to the [shared limitations](./hermes.mdx#limitations-and-planned-work) for approvals, health/activity, and lifecycle boundaries.

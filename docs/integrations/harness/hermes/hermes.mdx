@@ -1,33 +1,36 @@
 ---
 title: Use the Hermes Agent Adapter
-description: Choose SDK, HTTP API, browser chat, or terminal TUI with explicit runtime
-  ownership.
+description: Choose how to use Hermes through the SDK, native interfaces, or messaging channels.
 slug: /integrations/harness-integrations/hermes-agent
 ---
 {/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 SPDX-License-Identifier: Apache-2.0 */}
 
-You can use Hermes Agent through the NVIDIA NeMo Fabric adapter in four ways:
+The NVIDIA NeMo Fabric adapter supports these Hermes Agent clients:
 
 - **SDK:** Invoke the embedded agent programmatically and receive normalized NeMo Fabric results.
 - **HTTP API:** Send requests to Hermes's native API and receive native HTTP responses.
 - **Dashboard/browser TUI:** Chat with Hermes through its dashboard in a browser.
 - **Terminal TUI:** Chat with Hermes from a terminal attached to the managed TUI backend.
+- **Messaging channels:** Send messages and receive agent replies through Telegram, Slack, Discord, Microsoft Teams, or WeChat/iLink.
 
-SDK execution is enabled by default; native interfaces are explicit options. All four paths use the normalized `FabricConfig`, which the adapter translates into Hermes's native configuration and agent settings.
+NeMo Fabric enables SDK execution by default. Enable the native interfaces and messaging channels you need in `harness.settings`.
 
-![Four client invocation paths share three Hermes execution backends within one NeMo Fabric runtime: embedded SDK, API gateway, and a TUI service shared by browser and terminal clients.](../../../../assets/hermes-invocation-paths.png)
+The clients share three execution backends within one runtime:
+
+![Five client paths share three Hermes execution backends: SDK clients use the embedded agent, HTTP and messaging clients share the gateway, and browser and terminal clients share the TUI backend.](../../../../assets/hermes-invocation-paths.png)
 
 | Path | Execution backend | Guide |
 | --- | --- | --- |
 | SDK | Embedded `AIAgent` in the adapter host | [Hermes SDK](./hermes-sdk.mdx) |
-| Native HTTP API | Managed API gateway process using `aiohttp` | [Hermes API](./hermes-api.mdx) |
+| Native HTTP API | Managed gateway, shared with messaging channels | [Hermes API](./hermes-api.mdx) |
 | Dashboard/browser TUI | Managed FastAPI/Uvicorn TUI service with browser assets and a PTY bridge | [Hermes Dashboard and Browser TUI](./hermes-dashboard.mdx) |
 | Terminal TUI | Terminal renderer attaches over WebSocket to the same TUI service; headless `serve` when dashboard is off | [Hermes Terminal TUI](./hermes-tui.mdx) |
+| Messaging channels | Managed gateway, shared with the HTTP API when enabled | [Hermes Messaging Channels](./hermes-messaging.mdx) |
 
-- **Agent execution:** All four paths use the same Hermes agent loop, with separate live agents and conversations.
-- **Runtime ownership:** One NeMo Fabric runtime owns up to three backend processes: the adapter host, API gateway, and TUI service.
-- **TUI clients:** Browser and terminal clients share the TUI service and use separate conversations. Neither requires the API gateway.
+- **Agent execution:** All client paths use the same Hermes agent loop, with separate live agents and conversations.
+- **Runtime ownership:** One NeMo Fabric runtime owns up to three backend processes: the adapter host, gateway, and TUI service.
+- **TUI clients:** Browser and terminal clients share the TUI service and use separate conversations. Neither requires the gateway used for HTTP API and messaging.
 
 ## Install the Adapter
 
@@ -77,15 +80,52 @@ settings = {
 }
 ```
 
-This example enables three native client paths without an embedded SDK agent. Omit `sdk` to preserve the default SDK agent. Omit an interface to turn it off; a present interface is on unless `enabled` is `false`. Current closed schemas require a port even for a disabled interface. Native interfaces require POSIX. Reject a configuration with no enabled execution path.
+This example enables three native client paths without an embedded SDK agent. Omit `sdk` to preserve the default SDK agent. Omit an interface to turn it off; a present interface is on unless `enabled` is `false`. Current closed schemas require a port even for a disabled interface. Native interfaces and messaging require POSIX. Startup rejects a configuration with no enabled execution path.
 
 - **Ports:** Dashboard and terminal must use the same port when both are enabled because they share one TUI service. The API requires a separate port.
 - **Startup:** Terminal-only mode starts `hermes serve`; dashboard mode starts `hermes dashboard --isolated --skip-build`. Build the required frontends before runtime startup; terminal-only mode needs no browser assets.
 - **Startup timeout:** Defaults to 60 seconds and must be greater than zero and no more than 75 seconds.
 
+## Start and Stop a Runtime
+
+Create `config` using the [SDK configuration example](./hermes-sdk.mdx#configure-the-adapter), then choose the `settings` from the client guide you want to use. Append the following code to apply those settings and keep the runtime available for clients:
+
+```python
+import asyncio
+
+from nemo_fabric import Fabric
+
+config.harness.settings = settings
+config.runtime.artifacts = "artifacts"
+
+
+async def main():
+    async with await Fabric().start_runtime(config) as runtime:
+        print(f"Runtime started: {runtime.runtime_id}")
+        print("Connect your client. Press Ctrl+C to stop the runtime.")
+        await asyncio.Event().wait()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
+```
+
+Run the combined script with your application interpreter and keep it running while clients connect from another terminal or browser. `ADAPTER_PYTHON` selects the Hermes interpreter when it differs from the application's interpreter. The [Hermes home](#shared-runtime-home) contains the API and terminal attachment credentials. Pressing Ctrl+C exits the context and stops the owned backends.
+
+The [messaging guide](./hermes-messaging.mdx#connect-telegram) provides a complete Telegram script, including channel credentials and a reply check.
+
+<a id="connect-messaging-channels"></a>
+
+## Messaging Channels
+
+Connect Telegram, Slack, Discord, Microsoft Teams, or WeChat to a managed Hermes gateway. Follow the [messaging guide](./hermes-messaging.mdx) for a complete Telegram walkthrough, other channel setup, behavior, and limitations.
+
 ## What NeMo Fabric Normalizes
 
-| Surface | SDK | Native API, Browser, and Terminal |
+| Surface | SDK | Native API, Browser, Terminal, and Messaging |
 | --- | --- | --- |
 | Configuration | Normalized fields mapped to the embedded agent | Same explicit behavioral mapping and generated native configuration in adapter-owned processes |
 | Lifecycle | Runtime startup and owned shutdown when enabled | Managed child startup/readiness and shutdown; terminal detach does not stop the runtime |
@@ -97,7 +137,7 @@ This example enables three native client paths without an embedded SDK agent. Om
 
 ### Configuration Translation
 
-Use a single `FabricConfig` to define supported settings for all four Hermes paths through NeMo Fabric's common configuration schema:
+Use a single `FabricConfig` to define supported settings for all Hermes client paths through NeMo Fabric's common configuration schema:
 
 - **Model:** provider, model, endpoint, credential references, and sampling settings.
 - **System instructions:** the replacement system prompt.
@@ -113,7 +153,11 @@ NeMo Fabric resolves `FabricConfig` into `AgentConfig`. The adapter translates i
 
 The adapter writes native `config.yaml` under the Hermes home. When NeMo Relay is enabled, the adapter creates a `relay-config` directory beside the file specified by `FABRIC_RELAY_CONFIG_PATH` and writes `plugins.toml` there. This location follows `FABRIC_RELAY_CONFIG_PATH` even with `runtime.keep_state` enabled. When native interfaces are enabled, it also writes an owner-only `interfaces/agent-config.json` snapshot for the managed processes.
 
-Model credentials are supplied through child process environments, not public attachment metadata. For an OpenAI-compatible custom endpoint, native configuration binds the endpoint to its declared credential environment variable, including gateway placeholder keys, so unrelated provider credentials in the host environment do not override that route. Hermes's API server, dashboard, and terminal UI send an `anthropic` model's requests to its `base_url` whatever the path, such as `https://MODEL_HOST/v1`, through Anthropic's Messages API with the key in `x-api-key`; Hermes's own `anthropic` provider would use only an Anthropic, Claude, or Azure host, or a path ending in `/anthropic` or `/anthropic/v1`. For OpenAI without an explicit base URL, the adapter removes inherited `OPENAI_BASE_URL` from managed children so it cannot redirect the configured credential.
+Model credentials are supplied through child process environments, not public attachment metadata. For an OpenAI-compatible custom endpoint, native configuration binds the endpoint to its declared credential environment variable, including gateway placeholder keys, so unrelated provider credentials in the host environment do not override that route.
+
+Hermes's API server, dashboard, and terminal UI send an `anthropic` model's requests to its `base_url` whatever the path, such as `https://MODEL_HOST/v1`, through Anthropic's Messages API with the key in `x-api-key`; Hermes's own `anthropic` provider would use only an Anthropic, Claude, or Azure host, or a path ending in `/anthropic` or `/anthropic/v1`.
+
+For OpenAI without an explicit base URL, the adapter removes inherited `OPENAI_BASE_URL` from managed children so it cannot redirect the configured credential.
 
 ### Setting Precedence
 
@@ -146,7 +190,7 @@ harness:
 | `tools.tool_search.enabled` | `auto`, `on`, `off`, `true`, or `false` | `off` presents the selected tool schemas directly instead of behind tool search. `true` and `false` are native aliases for `on` and `off`. `auto` follows the installed Hermes release. |
 | `security.fake_ip_ranges` | List of network ranges | Proxy address ranges, such as `["198.18.0.0/15"]` for OpenShell. Set this only when the proxy owns the ranges and enforces destination policy. |
 
-The adapter writes only the fields you set into `config.yaml` before the SDK agent or any native interface starts, so the SDK, API, dashboard, and terminal paths all read the same values. Omitting a field preserves the current behavior. The closed descriptor schema rejects unknown fields and invalid values, such as `tool_search.enabled: maybe`.
+The adapter writes only the fields you set into `config.yaml` before the SDK agent or any native interface starts, so all client paths read the same values. Omitting a field preserves the current behavior. The closed descriptor schema rejects unknown fields and invalid values, such as `tool_search.enabled: maybe`.
 
 OpenShell DNS can return a placeholder address from `198.18.0.0/15` for an external hostname. Hermes blocks that range by default. Set `security.fake_ip_ranges` so Hermes can accept those placeholder addresses during URL validation. OpenShell still routes the request to the real destination and enforces its destination policy.
 
@@ -171,7 +215,7 @@ During URL validation for tools such as web search, web extract, vision, and bro
 
 [Configure Skills](../skills.mdx) describes the `skills` fields, the common setups, the start checks, and the run report. Its [Harness Differences](../skills.mdx#harness-differences) table compares Hermes Agent with OpenClaw. This section covers the rest of Hermes's behavior.
 
-The adapter writes `skills.paths` or `skills.directories` to Hermes's `skills.external_dirs` in `config.yaml`, so the SDK, API, dashboard, and terminal paths load the same skills.
+The adapter writes `skills.paths` or `skills.directories` to Hermes's `skills.external_dirs` in `config.yaml`, so all client paths load the same skills.
 
 - **Names:** The adapter reads each skill with Hermes's own front-matter parser and skill catalog rules, so the name under `loaded` is the name Hermes reads. Hermes reads front matter only when a line break follows its closing `---`. A `name` written as a list loads as its string form.
 - **Skipped skills:** The report lists a skill that Hermes doesn't load under `skipped`, with one of these reasons:
@@ -274,7 +318,7 @@ Use the following outcomes to decide whether to continue or fix the plugin:
 
 #### Limitations
 
-Agent-driven installation and enablement are supported in SDK conversations. Managed API, dashboard, and terminal conversations cannot perform this install-and-resume flow.
+Agent-driven installation and enablement are supported in SDK conversations. Managed API, dashboard, terminal, and messaging conversations cannot perform this install-and-resume flow.
 
 Disabling `plugins.auto_inspect` turns off automatic inspection and continuation. Startup validation and readiness checks still apply. Hermes v0.22.5 checks activation; v0.22.7 also verifies dependencies.
 
@@ -300,15 +344,15 @@ Startup removes stale `interfaces/api.token`, `interfaces/tui.json`, `interfaces
 
 Managed native processes run through the adapter's launcher without modifying the installed Hermes source. Independently started processes do not automatically receive the adapter's configuration mapping.
 
-The managed API gateway disables ambient messaging platforms and profile multiplexing. Inherited settings such as `TELEGRAM_BOT_TOKEN` do not start chat-channel dependency installers in this runtime.
+The managed gateway starts the channels you enable in `harness.settings.platforms`. NeMo Fabric disables profile multiplexing.
 
 ## Health and Shutdown
 
-Startup checks every enabled interface: API `/health` and TUI `/api/status`; TUI startup also verifies an authenticated RPC without creating a conversation. An enabled interface that fails startup still fails runtime startup.
+Startup waits for selected messaging channels to report connected and checks every enabled interface: API `/health` and TUI `/api/status`. TUI startup also verifies an authenticated RPC without creating a conversation. A channel or interface that fails startup fails runtime startup.
 
-When the SDK agent is enabled, runtime health and `idle`/`busy` activity describe that SDK agent. A separate API or TUI process failure does not fail SDK runtime health. Observe native endpoints and interface logs separately; a normalized interface health target is planned under [#566](https://github.com/NVIDIA/NeMo-Fabric/issues/566).
+When the SDK agent is enabled, runtime health and `idle`/`busy` activity describe that SDK agent. A separate gateway, messaging channel, or TUI failure does not fail SDK runtime health. Observe channel status, native endpoints, and interface logs separately; a normalized interface health target is planned under [#566](https://github.com/NVIDIA/NeMo-Fabric/issues/566).
 
-With `sdk.enabled: false`, runtime checks inspect the enabled native children and endpoints. Native activity remains `unknown` because native turns are not fully aggregated. There is no unified live-agent inventory.
+With `sdk.enabled: false`, `live` checks that owned native processes have not exited. The `active` and `ready` levels also check selected messaging channel status and any enabled API or TUI endpoints. Native activity remains `unknown` because native turns are not fully aggregated. There is no unified live-agent inventory.
 
 Stop attempts to remove API/TUI credentials and attachment descriptors, sends SIGTERM to owned interface process groups, and escalates to SIGKILL after five seconds. API gateway drain is three seconds. Stop also attempts to remove the configuration snapshot and closes owned SDK resources. Private-file removal is best-effort; refer to [Stop With a Terminal Attached](./hermes-tui.mdx#stop-with-a-terminal-attached) for cleanup guidance.
 
@@ -320,7 +364,7 @@ Stop attempts to remove API/TUI credentials and attachment descriptors, sends SI
 - Dashboard pages have no separate NeMo Fabric sign-in on loopback. Terminal credentials do not add a browser sign-in gate. Clients share filesystem/tools; separate conversations do not provide user isolation.
 - TUI approvals and detaching during an active turn need their own qualification; the adapter currently inherits `HERMES_YOLO_MODE` (defaulting to enabled). Detaching is not an explicit stop/cancel operation. Stopping the runtime interrupts active turns but leaves attached terminal clients open; see [Stop With a Terminal Attached](./hermes-tui.mdx#stop-with-a-terminal-attached).
 - Relay export errors are logged without replacing the execution outcome. Verify completed artifacts. Standard formatting does not establish complete telemetry coverage for every native control or background operation.
-- Runtime-wide native activity discovery, same-conversation multi-client policy, cold resume, and SDK/native conversation handoff remain planned work.
+- Runtime-wide native activity discovery, same-conversation multi-client policy, native conversation cold resume, and SDK/native conversation handoff remain planned work.
 
 ## Try the Interfaces
 
