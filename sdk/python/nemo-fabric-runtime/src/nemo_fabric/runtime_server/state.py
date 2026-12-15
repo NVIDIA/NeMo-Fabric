@@ -54,6 +54,21 @@ START_REJECTIONS = frozenset(
 )
 
 
+def _start_cleaned_up(error: FabricRuntimeError) -> bool:
+    """Return whether a failed start left nothing running.
+
+    Fabric reports a start whose cleanup it could not confirm as
+    ``cleanup_unconfirmed`` with a cleanup handle; any other coded start
+    failure stopped the adapter host and its native children.
+    """
+    return (
+        isinstance(error.code, str)
+        and error.code != "cleanup_unconfirmed"
+        and error.cleanup_runtime is None
+        and getattr(error, "_fabric_cleanup_runtime_handle", None) is None
+    )
+
+
 def _expired_invoke(deadline: int) -> ProtocolError:
     return ProtocolError(
         "invocation_deadline_elapsed",
@@ -280,6 +295,23 @@ class RuntimeServer:
                             self.start_uncertain = False
                             changed, effects = False, "none"
                             raise ProtocolError(error.code, "start") from error
+                        if _start_cleaned_up(error):
+                            # Fabric confirmed that the adapter host and its
+                            # children exited, so the sandbox can retry. The
+                            # harness may already have served native turns or
+                            # changed retained state, so effects stay unknown
+                            # and the sandbox stays marked as used. The
+                            # cause code tells the caller cleanup finished.
+                            self.start_uncertain = False
+                            raise ProtocolError(
+                                "start_failed",
+                                "start",
+                                cause=error.code,
+                                details={
+                                    "cause_code": error.code,
+                                    "retryable": error.retryable,
+                                },
+                            ) from error
                         raise
 
                     if runtime.runtime_id in self.runtimes:

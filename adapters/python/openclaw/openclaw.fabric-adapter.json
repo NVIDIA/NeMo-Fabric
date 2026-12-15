@@ -41,6 +41,51 @@
           }
         },
         "additionalProperties": false
+      },
+      "channelSecretRef": {
+        "type": "object",
+        "properties": {
+          "source": {"const": "env"},
+          "provider": {"const": "default"},
+          "id": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,127}$"}
+        },
+        "required": ["source", "provider", "id"],
+        "additionalProperties": false,
+        "description": "Name of the environment variable that holds a channel credential. NeMo Fabric passes its value to the Gateway unchanged; the configuration never holds the secret."
+      },
+      "telegramAccount": {
+        "type": "object",
+        "properties": {
+          "enabled": {"type": "boolean"},
+          "botToken": {"$ref": "#/$defs/channelSecretRef"},
+          "webhookSecret": {"$ref": "#/$defs/channelSecretRef"},
+          "tokenFile": false
+        },
+        "additionalProperties": true
+      },
+      "discordAccount": {
+        "type": "object",
+        "properties": {
+          "enabled": {"type": "boolean"},
+          "token": {"$ref": "#/$defs/channelSecretRef"},
+          "activities": {
+            "type": "object",
+            "properties": {"clientSecret": false}
+          }
+        },
+        "additionalProperties": true
+      },
+      "slackAccount": {
+        "type": "object",
+        "properties": {
+          "enabled": {"type": "boolean"},
+          "mode": {"enum": ["socket", "http", "relay"]},
+          "botToken": {"$ref": "#/$defs/channelSecretRef"},
+          "appToken": {"$ref": "#/$defs/channelSecretRef"},
+          "userToken": {"$ref": "#/$defs/channelSecretRef"},
+          "signingSecret": {"$ref": "#/$defs/channelSecretRef"}
+        },
+        "additionalProperties": true
       }
     },
     "type": "object",
@@ -63,7 +108,54 @@
           "channels": {
             "type": "object",
             "minProperties": 1,
-            "additionalProperties": {"type": "object"}
+            "properties": {
+              "defaults": {"type": "object"},
+              "telegram": {
+                "$ref": "#/$defs/telegramAccount",
+                "properties": {
+                  "defaultAccount": {"type": "string", "minLength": 1},
+                  "accounts": {
+                    "type": "object",
+                    "additionalProperties": {"$ref": "#/$defs/telegramAccount"}
+                  }
+                }
+              },
+              "discord": {
+                "$ref": "#/$defs/discordAccount",
+                "properties": {
+                  "defaultAccount": {"type": "string", "minLength": 1},
+                  "accounts": {
+                    "type": "object",
+                    "additionalProperties": {"$ref": "#/$defs/discordAccount"}
+                  }
+                }
+              },
+              "msteams": {
+                "type": "object",
+                "properties": {
+                  "enabled": {"type": "boolean"},
+                  "appPassword": {"$ref": "#/$defs/channelSecretRef"}
+                },
+                "additionalProperties": true
+              },
+              "openclaw-weixin": {
+                "type": "object",
+                "properties": {"enabled": {"type": "boolean"}},
+                "additionalProperties": true
+              },
+              "slack": {
+                "$ref": "#/$defs/slackAccount",
+                "properties": {
+                  "defaultAccount": {"type": "string", "minLength": 1},
+                  "accounts": {
+                    "type": "object",
+                    "additionalProperties": {"$ref": "#/$defs/slackAccount"}
+                  }
+                }
+              }
+            },
+            "additionalProperties": false,
+            "description": "OpenClaw 2026.9.34 channel settings with native field names, such as dmPolicy, allowFrom, groupPolicy, groupAllowFrom, groups, guilds, channels, accounts, and reply and history settings. Supported channels are telegram, discord, slack, msteams, and openclaw-weixin (WeChat). Credentials must be environment references; the pinned OpenClaw and the loaded channel plugins validate the remaining fields when the Gateway starts."
           },
           "bindings": {
             "type": "array",
@@ -81,7 +173,7 @@
         },
         "required": ["channels", "bindings"],
         "additionalProperties": false,
-        "description": "OpenClaw-native channels and bindings for NeMo Fabric-owned services. Every binding must target the configured agent. Managed runtimes reject channel configuration."
+        "description": "OpenClaw-native channels and bindings for the Gateway of a managed runtime or a prepared service. Every binding and native agentId must target the configured agent. Every enabled account needs a credential reference on the account or the channel root; the native environment fallback serves only the account named default. Start waits until every enabled account of the selected channels connects."
       },
       "port_range": {
         "type": "object",

@@ -9,6 +9,7 @@ This adapter supports two lifecycle shapes:
 
 - Managed runtime: Each NeMo Fabric runtime owns an isolated local OpenClaw
   Gateway. Use this shape for evaluation, benchmark runs using the Harbor framework, and other bounded jobs.
+  The Gateway can also host the runtime's chat channels.
 - Service: One prepared or attached Gateway serves multiple independent NeMo
   Fabric runtimes. OpenClaw chat channels run beside the NeMo Fabric runtime API and keep
   their own OpenClaw sessions.
@@ -154,7 +155,7 @@ The following settings are specific to the OpenClaw adapter:
 | --- | --- | --- |
 | `openclaw_command` | `openclaw` | Executable name or path. |
 | `agent_id` | `default` | Selected agent for SDK and managed native clients. |
-| `channel_config` | None | OpenClaw-native `channels` and `bindings` for a prepared service. Every binding must target `agent_id`. Managed runtimes reject this setting. |
+| `channel_config` | None | OpenClaw-native `channels` and `bindings` for the Gateway of a managed runtime or a prepared service; refer to [Configure Chat Channels](#configure-chat-channels). Every binding must target `agent_id`. |
 | `port_range` | Random available range | Inclusive consumer-allocated range with `start` and `end` fields; it must span at least 111 ports. |
 | `interfaces.dashboard` | None | Serve the Control UI on a managed runtime, with an exact `port`, optional `enabled`, and `public_origins`; refer to the [dashboard guide](../../../docs/integrations/harness/openclaw/openclaw-dashboard.mdx). |
 | `interfaces.terminal` | None | Attach the native terminal to the existing Gateway, without a separate port. Refer to the [terminal guide](../../../docs/integrations/harness/openclaw/openclaw-tui.mdx). |
@@ -178,7 +179,7 @@ Create and manage saved scheduled jobs with `openclaw automations`.
 
 OpenClaw's [derived-port mapping](https://docs.openclaw.ai/gateway/multiple-gateways#port-mapping-derived) uses `base_port + 2` for browser control and allocates browser CDP ports from `base_port + 11` through `base_port + 110`. Set `port_range` when the consumer reserves a port range before configuring NeMo Fabric; the adapter selects a base whose complete derived footprint fits inside that range. The adapter verifies only that `base_port` and `base_port + 2` are available before startup. OpenClaw allocates the CDP ports on demand instead of reserving the complete range, so the adapter cannot guarantee that those ports will still be available when OpenClaw needs them. Keep the configured range reserved for the lifetime of the runtime when using OpenClaw browser features.
 
-With native interfaces enabled, one Gateway owns all four client paths. A small adapter-owned plugin adds the configured instruction for the selected agent through the public `before_prompt_build` hook while preserving OpenClaw's native prompt and tool guidance. SDK requests omit duplicate instruction injection in that mode; SDK-only and service behavior are preserved. The existing `replace` mode selects the Fabric instruction without replacing OpenClaw's internal prompt. Model, workspace, tools, MCP, and skill configuration are shared; native responses remain native.
+With native interfaces enabled, one Gateway owns all four client paths. A small adapter-owned plugin adds the configured instruction for the selected agent through the public `before_prompt_build` hook while preserving OpenClaw's native prompt and tool guidance. The plugin also loads when an enabled [chat channel](#configure-chat-channels) is configured, so channel turns receive the instruction. SDK requests omit duplicate instruction injection in that mode; SDK-only and service behavior are preserved. The existing `replace` mode selects the NeMo Fabric instruction without replacing OpenClaw's internal prompt. Model, workspace, tools, MCP, and skill configuration are shared; native responses remain native.
 
 Startup verifies the loaded hook through an authenticated, model-free probe before publishing connection files. Missing, blocked, or mismatched hooks fail with `openclaw_shared_configuration_unavailable`. On OpenClaw 2026.11.13, the plugin requires both `allowConversationAccess` and `allowPromptModification`.
 
@@ -186,7 +187,7 @@ After readiness, private `interfaces/gateway.json` discovery references `dashboa
 
 Refer to the [four-path architecture](../../../docs/integrations/harness/openclaw/openclaw.mdx) and [repeatable examples](../../../examples/interfaces/openclaw/README.md). Native OpenTelemetry is not supported. For NeMo Relay telemetry, refer to [NeMo Relay Telemetry](#nemo-relay-telemetry).
 
-With native browser or terminal access enabled, runtime activity is `unknown`; healthy endpoints can still pass normalized checks. SDK invocation state alone cannot account for native work.
+With native browser or terminal access or an enabled chat channel, runtime activity is `unknown`; healthy endpoints can still pass normalized checks. SDK invocation state alone cannot account for native work.
 
 ### Plugins
 
@@ -477,61 +478,242 @@ timeouts and `agent_id` remain valid client-side settings. Releasing an
 attachment closes only NeMo Fabric-owned clients and private connection material; it
 does not stop the Gateway.
 
-## Configure Chat Channels on a Prepared Service
+## Configure Chat Channels
 
-Add OpenClaw-native `channels` and `bindings` before calling
-`prepare_service()`. NeMo Fabric limits every binding to the one agent selected by
-`agent_id`; the pinned OpenClaw version validates the nested channel settings.
-Use `SecretRef` values instead of putting credentials directly in
-`FabricConfig`.
+`harness.settings.channel_config` adds OpenClaw-native `channels` and
+`bindings` to the Gateway that NeMo Fabric starts. A managed runtime hosts the
+channels on its own Gateway and stops them with the runtime. A prepared service
+hosts them for the life of the service, independent of the runtimes that
+connect to it, and stops them when the service is released. Settings apply only
+when the Gateway starts: to change channels, credentials, or access rules,
+restart the managed runtime or prepare the service again. An attached,
+caller-owned Gateway rejects `channel_config`, but channels that the Gateway's
+owner configured keep working.
 
-For example, two Telegram bot accounts can route to the same configured agent:
+NeMo Fabric passes the settings through with OpenClaw field names. It does not
+add a cross-harness messaging schema. The settings include `dmPolicy`,
+`allowFrom`, `groupPolicy`, `groupAllowFrom`, Telegram `groups` and `topics`,
+Discord `guilds` with `users`, `roles`, and `channels`, Slack per-channel rules,
+mention, reply, thread, and history settings, and `accounts`. The pinned
+OpenClaw version validates the complete channel shape when the Gateway starts.
+For field details, refer to the OpenClaw
+[Telegram access](https://docs.openclaw.ai/channels/telegram/access-control),
+[Discord access](https://docs.openclaw.ai/channels/discord/access-control),
+and [Slack configuration](https://docs.openclaw.ai/channels/slack) guides.
+
+Before start, NeMo Fabric checks the following:
+
+- `channels` configures `telegram`, `discord`, `slack`, `msteams` (Microsoft
+  Teams), or `openclaw-weixin` (WeChat), with optional shared `defaults`.
+  Other channels are rejected. Use the canonical `openclaw-weixin` id, not its
+  `weixin` or `wechat` aliases.
+- Every credential field, such as `botToken`, `appToken`, `signingSecret`,
+  `token`, or `appPassword`, is an environment reference
+  `{"source": "env", "provider": "default", "id": "<NAME>"}`. Raw values,
+  file or command references, `tokenFile`, and Discord
+  `activities.clientSecret`, which OpenClaw accepts only as text, are
+  rejected, so the configuration holds variable names, never secrets.
+- Every enabled account has a credential source. An account reads each
+  credential from its own settings, then from the channel root. OpenClaw's
+  environment fallback (`TELEGRAM_BOT_TOKEN`, `DISCORD_BOT_TOKEN`,
+  `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_USER_TOKEN`, and the
+  `MSTEAMS_APP_ID`, `MSTEAMS_APP_PASSWORD`, and `MSTEAMS_TENANT_ID` variables)
+  serves only the account whose id is `default`, even when `defaultAccount`
+  names another account. A Slack account with `"postAs": "user"` needs
+  `userToken` in place of `botToken`. An enabled channel needs at least one
+  enabled account. For Telegram, Discord, and Slack, credentials on the channel
+  root also start an implicit `default` account beside the named accounts,
+  as OpenClaw does. For a Slack account in `"mode": "relay"`, that includes
+  `relay.url`, `relay.authToken`, and `relay.gatewayId`, which an account can
+  inherit from the root `relay`. Two enabled Telegram accounts can't use the
+  same bot token: a named Telegram account without its own `botToken` uses the
+  root token, which the implicit `default` account already owns. OpenClaw 2026.11.13 adds Teams `accounts`, which
+  2026.9.34 rejects. A named Teams account needs its own `appId` and, unless
+  it uses `"authType": "federated"`, its own `appPassword`; it doesn't inherit
+  `legacyWebhook`. Every Teams account, federated or not, needs `tenantId`,
+  which a named account can inherit from the channel root. A root `appId` or `appPassword` starts an implicit
+  `default` account. A named account can't reference a native fallback
+  variable such as `TELEGRAM_BOT_TOKEN`, which OpenClaw would also give to the
+  `default` account. More generally, a native fallback variable can be
+  referenced only by the root or `default` account of its own channel, and no
+  credential can reference the `OPENCLAW_*` or `DO_NOT_TRACK` variables that
+  NeMo Fabric sets for the Gateway.
+- Account ids follow OpenClaw's normalization: OpenClaw trims and lowercases
+  them. An id that already has only letters, digits, `_`, and `-`, starts with
+  a letter or digit, and has at most 64 characters stays as it is, so
+  `alerts-` keeps its trailing `-`. Any other id has each run of other
+  characters replaced with one `-`, leading and trailing `-` dropped, and only
+  its first 64 characters kept. So `alerts.east` and `alerts..east` both become
+  `alerts-east`.
+  Two account ids that normalize to the same id, or an id OpenClaw can't use,
+  are rejected.
+- Every binding, and every native `agentId` inside `channels` such as a
+  Telegram topic route, targets `agent_id`. `defaultAccount` and each
+  binding's `accountId` name an account OpenClaw creates: a configured account
+  or the implicit `default` account. A binding can also use `"accountId": "*"`
+  for every account, and WeChat bindings aren't checked, because WeChat
+  account ids come from QR login.
+- At start, every variable that an enabled channel or account reads is set in
+  the runtime environment. That includes the native fallback variable for the
+  `default` account without a reference. Disabled channels and accounts
+  (`"enabled": false`) need no variables. A fallback variable that the
+  configuration does not use is removed from the Gateway's environment, so an
+  inherited `TELEGRAM_BOT_TOKEN` cannot start an extra bot account. For the
+  same reason, the model's `api_key_env` cannot name such an unused fallback
+  variable; start fails with `openclaw_invalid_configuration`.
+
+NeMo Fabric passes variable values to the Gateway unchanged. A placeholder
+that a sandbox resolves at its network boundary, such as an OpenShell
+credential placeholder, therefore reaches OpenClaw as supplied.
+
+After the Gateway starts, start waits until every enabled account of the
+selected channels connects, as reported by the Gateway's native
+`channels.status`. The check works whether or not NeMo Fabric clients use the
+Gateway's HTTP API, and it shares the `startup_timeout_seconds` deadline.
+
+| Code | Cause |
+| --- | --- |
+| `openclaw_channel_unavailable` | An account is blocked, unconfigured, not logged in, or cannot receive messages, such as after a rejected token. `metadata.accounts` lists each account with its native state and error, with supplied credential values redacted. |
+| `openclaw_channel_start_timeout` | An account was still starting or disconnected at the deadline, or the Gateway didn't report a configured account or any account of a channel. Retryable. |
+| `openclaw_channel_status_unavailable` | The Gateway rejected the status request or never answered it. Retryable. |
+
+Channel ingress opens when the Gateway starts, before start completes. An
+account that connects first can run turns while start still waits for another
+account, so a failed start doesn't guarantee that no channel turn ran. Start
+checks the NeMo Fabric instruction hook before it waits on channels, but a turn
+that arrives before that check can still run without the instruction when the
+hook is missing or blocked. Start then fails with
+`openclaw_shared_configuration_unavailable`.
+
+Telegram ships with OpenClaw. Discord, Slack, Teams, and WeChat use OpenClaw
+plugin packages (`@openclaw/discord`, `@openclaw/slack`, `@openclaw/msteams`,
+and `@tencent-weixin/openclaw-weixin`) when the installed OpenClaw build does
+not bundle them. Prepare the package in the image or a mounted folder, then
+load it through [`plugins.external`](#plugins). NeMo Fabric does not install
+packages.
+
+Channels that receive HTTP callbacks, such as Slack in `http` mode or Telegram
+with `webhookUrl`, are served on the managed Gateway's loopback port, which
+start selects within `port_range`. Prefer modes without inbound callbacks, such
+as Slack socket mode and Telegram polling, unless the deployment routes the
+public callback URL to that port.
+
+Teams receives Bot Framework callbacks over HTTP. The managed Gateway binds to
+loopback on a selected port, so the Teams example sets the native
+`legacyWebhook` listener to the fixed loopback endpoint `127.0.0.1:3978`. The
+deployment supplies the public HTTPS route to that listener, for example
+through an ingress or a tunnel, and must forward Microsoft's `Authorization`
+header unchanged. NeMo Fabric keeps that listener on loopback: a
+`legacyWebhook` without `host` gets `127.0.0.1`, and on OpenClaw 2026.9.34,
+which otherwise listens on port 3978 on all interfaces when `legacyWebhook` is
+unset, the adapter sets `127.0.0.1:3978`. To listen more broadly, set `host`
+explicitly; `legacyWebhook: false` turns the listener off. OpenClaw 2026.11.13
+opens no separate listener unless `legacyWebhook` is set. NeMo Fabric picks the
+Gateway port but not this listener port: give each Teams-enabled runtime that
+shares a host or network namespace its own `legacyWebhook.port` and ingress
+route.
+
+WeChat accounts come from QR login, which Tencent's plugin stores in the
+OpenClaw state directory, not from environment variables. Run the runtime with
+`runtime.keep_state=true`, and log in once against its retained home, the
+`state_dir` that NeMo Fabric supplies:
+
+```bash
+OPENCLAW_STATE_DIR=<retained-home> \
+OPENCLAW_CONFIG_PATH=<config-that-loads-the-plugin> \
+  openclaw channels login --channel openclaw-weixin
+```
+
+Without `OPENCLAW_STATE_DIR`, the plugin saves the account under
+`~/.openclaw`, where the runtime doesn't look. The configuration only needs to
+load Tencent's plugin. The command runs locally and doesn't need a running
+Gateway. Start the runtime after the login. Start fails with
+`openclaw_channel_unavailable` or `openclaw_channel_start_timeout` until a
+logged-in account connects. Plugin
+version 2.4.8 does not enforce `dmPolicy` or OpenClaw pairing; refer to the
+OpenClaw [WeChat](https://docs.openclaw.ai/channels/wechat) guide for its
+access-control limits.
+
+Channel conversations are OpenClaw sessions, separate from the sessions that
+NeMo Fabric invocations use, so they never share history with SDK calls. By
+default, OpenClaw's `session.dmScope` is `main`: direct messages from every
+sender and channel share the agent's main session. For a bot that several
+people message, set a per-sender scope on the binding, for example
+`"session": {"dmScope": "per-channel-peer"}`, as the examples do. Account
+allowlists decide who can message the bot; they don't keep one sender's history
+out of another sender's turns.
+
+Channel turns don't pass through NeMo Fabric. They produce no `RunResult` and
+no NeMo Fabric usage or cost reporting, and runtime activity reads `unknown`
+while a channel is enabled. NeMo Relay's OpenClaw plugin runs inside the
+Gateway, but recording of channel turns in its trajectory hasn't been
+verified.
+
+Each example below is complete `harness.settings` content. The pinned OpenClaw
+version accepts the Telegram, Discord, Slack, and Teams examples; the WeChat
+example also needs Tencent's plugin loaded:
+
+| Channel | Example | Variables |
+| --- | --- | --- |
+| Telegram | [`examples/channels/telegram.json`](examples/channels/telegram.json) | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALERTS_BOT_TOKEN` |
+| Discord | [`examples/channels/discord.json`](examples/channels/discord.json) | `DISCORD_BOT_TOKEN`, `DISCORD_SUPPORT_BOT_TOKEN` |
+| Slack | [`examples/channels/slack.json`](examples/channels/slack.json) | `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_OPS_BOT_TOKEN`, `SLACK_OPS_SIGNING_SECRET` |
+| Microsoft Teams | [`examples/channels/msteams.json`](examples/channels/msteams.json) | `MSTEAMS_APP_PASSWORD` |
+| WeChat | [`examples/channels/wechat.json`](examples/channels/wechat.json) | None; uses retained QR login state |
+
+To use an example, export its variables in the environment that starts NeMo
+Fabric, then load the example into the harness settings. The path below is
+relative to the repository root:
+
+```bash
+export TELEGRAM_BOT_TOKEN="<default-bot-token>"
+export TELEGRAM_ALERTS_BOT_TOKEN="<alerts-bot-token>"
+```
 
 ```python
-config.harness.settings["channel_config"] = {
-    "channels": {
-        "telegram": {
-            "defaultAccount": "support",
-            "accounts": {
-                "support": {
-                    "botToken": {
-                        "source": "env",
-                        "provider": "default",
-                        "id": "TELEGRAM_SUPPORT_BOT_TOKEN",
-                    },
-                    "dmPolicy": "allowlist",
-                    "allowFrom": ["tg:123456789"],
-                },
-                "alerts": {
-                    "botToken": {
-                        "source": "env",
-                        "provider": "default",
-                        "id": "TELEGRAM_ALERTS_BOT_TOKEN",
-                    },
-                    "dmPolicy": "allowlist",
-                    "allowFrom": ["tg:123456789"],
-                },
-            },
+import json
+from pathlib import Path
+
+settings = json.loads(Path("adapters/python/openclaw/examples/channels/telegram.json").read_text())
+config.harness.settings.update(settings)
+```
+
+For example, the Telegram example routes two bot accounts to the configured
+agent. It restricts direct messages and one forum group to listed senders:
+
+```json
+{
+  "channels": {
+    "telegram": {
+      "botToken": {"source": "env", "provider": "default", "id": "TELEGRAM_BOT_TOKEN"},
+      "dmPolicy": "allowlist",
+      "allowFrom": ["tg:123456789"],
+      "groupPolicy": "allowlist",
+      "groupAllowFrom": ["tg:123456789"],
+      "groups": {"-1001234567890": {"requireMention": true}},
+      "accounts": {
+        "alerts": {
+          "botToken": {"source": "env", "provider": "default", "id": "TELEGRAM_ALERTS_BOT_TOKEN"},
+          "dmPolicy": "allowlist",
+          "allowFrom": ["tg:987654321"]
         }
-    },
-    "bindings": [
-        {
-            "agentId": "default",
-            "match": {"channel": "telegram", "accountId": "*"},
-        }
-    ],
+      }
+    }
+  },
+  "bindings": [
+    {"agentId": "default", "match": {"channel": "telegram", "accountId": "*"},
+     "session": {"dmScope": "per-channel-peer"}}
+  ]
 }
 ```
 
-The `channels` and `bindings` values use OpenClaw field names without a NeMo
-Fabric-specific Telegram schema. OpenClaw starts the channels with the Gateway.
-Channel messages create OpenClaw-owned sessions and continue without a NeMo
-Fabric runtime. NeMo Fabric runtimes connected to the same service use separate
-sessions through Chat Completions.
-
-A prepared service snapshots this configuration when it starts. Use an
-attached, caller-owned Gateway when channel configuration must be managed or
-updated independently of the NeMo Fabric service lifecycle.
+Channel messages create OpenClaw-owned sessions. They continue without a NeMo
+Fabric invocation for as long as the Gateway runs. NeMo Fabric runtimes on the
+same Gateway use separate sessions through Chat Completions. OpenClaw reads
+the configuration when the Gateway starts. To change channels, stop and start
+the managed runtime or the prepared service. With `runtime.keep_state=true`,
+OpenClaw keeps pairing approvals and other channel state in the retained home
+across restarts.
 
 ## Cleanup
 

@@ -108,6 +108,16 @@ MESSAGES = {
 }
 
 
+def start_failure_details(value: Any) -> dict[str, Any]:
+    """Keep the adapter's bounded code and retryability for a cleaned-up start."""
+    if not isinstance(value, dict):
+        return {}
+    cause, retryable = value.get("cause_code"), value.get("retryable")
+    if not (isinstance(cause, str) and CAUSE.fullmatch(cause)):
+        return {}
+    return {"cause_code": cause, "retryable": retryable is True}
+
+
 def timeout_details(value: Any) -> dict[str, Any]:
     """Keep bounded deadline identity, excluding arbitrary guest diagnostics."""
     if not isinstance(value, dict):
@@ -152,6 +162,8 @@ class ProtocolError(ValueError):
         self.details = (
             timeout_details(details)
             if code in ("timeout", "invocation_deadline_elapsed") and stage == "invoke"
+            else start_failure_details(details)
+            if code == "start_failed" and stage == "start"
             else {}
         )
         message = MESSAGES[code]
@@ -417,6 +429,8 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
             timeout_details(error.get("details"))
             if error["code"] in ("timeout", "invocation_deadline_elapsed")
             and error["stage"] == "invoke"
+            else start_failure_details(error.get("details"))
+            if error["code"] == "start_failed" and error["stage"] == "start"
             else {}
         )
         if details:

@@ -1,0 +1,56 @@
+{
+  "agent_id": "default",
+  "plugins": {
+    "external": {
+      "paths": ["/opt/openclaw/plugins/discord"],
+      "entries": {"discord": {"enabled": true}}
+    }
+  },
+  "channel_config": {
+    "channels": {
+      "discord": {
+        "token": {"source": "env", "provider": "default", "id": "DISCORD_BOT_TOKEN"},
+        "applicationId": "123456789012345678",
+        "dmPolicy": "allowlist",
+        "allowFrom": ["111111111111111111"],
+        "groupPolicy": "allowlist",
+        "guilds": {
+          "222222222222222222": {
+            "requireMention": true,
+            "users": ["111111111111111111"],
+            "roles": ["333333333333333333"],
+            "channels": {
+              "444444444444444444": {
+                "enabled": true,
+                "requireMention": false,
+                "autoThread": true
+              }
+            }
+          }
+        },
+        "replyToMode": "first",
+        "historyLimit": 20,
+        "thread": {"inheritParent": true},
+        "accounts": {
+          "support": {
+            "token": {"source": "env", "provider": "default", "id": "DISCORD_SUPPORT_BOT_TOKEN"},
+            "applicationId": "555555555555555555",
+            "dmPolicy": "pairing"
+          }
+        }
+      }
+    },
+    "bindings": [
+      {"agentId": "default", "match": {"channel": "discord", "accountId": "*"},
+       "session": {"dmScope": "per-channel-peer"}},
+      {
+        "agentId": "default",
+        "match": {
+          "channel": "discord",
+          "accountId": "support",
+          "peer": {"kind": "channel", "id": "444444444444444444"}
+        }
+      }
+    ]
+  }
+}

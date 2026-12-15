@@ -1,0 +1,37 @@
+{
+  "agent_id": "default",
+  "channel_config": {
+    "channels": {
+      "telegram": {
+        "botToken": {"source": "env", "provider": "default", "id": "TELEGRAM_BOT_TOKEN"},
+        "dmPolicy": "allowlist",
+        "allowFrom": ["tg:123456789"],
+        "groupPolicy": "allowlist",
+        "groupAllowFrom": ["tg:123456789"],
+        "groups": {
+          "-1001234567890": {
+            "requireMention": true,
+            "topics": {
+              "*": {"requireMention": true},
+              "42": {"requireMention": false, "agentId": "default"}
+            }
+          }
+        },
+        "replyToMode": "first",
+        "historyLimit": 20,
+        "dmHistoryLimit": 50,
+        "accounts": {
+          "alerts": {
+            "botToken": {"source": "env", "provider": "default", "id": "TELEGRAM_ALERTS_BOT_TOKEN"},
+            "dmPolicy": "allowlist",
+            "allowFrom": ["tg:987654321"]
+          }
+        }
+      }
+    },
+    "bindings": [
+      {"agentId": "default", "match": {"channel": "telegram", "accountId": "*"},
+       "session": {"dmScope": "per-channel-peer"}}
+    ]
+  }
+}

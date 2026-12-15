@@ -80,6 +80,8 @@ MCP_SERVER_DIAGNOSTIC_PREFIX = "mcp-server-diagnostic:"
 NATIVE_SETTING_SECTIONS = ("agents", "tools", "plugins")
 # The adapter's own plugin, which shares the system instruction with native clients.
 SHARED_CONFIG_PLUGIN = openclaw_plugins.SHARED_CONFIG_PLUGIN
+# The packaged instruction plugin; start loads a runtime-owned copy of it.
+SHARED_CONFIG_PLUGIN_SOURCE = Path(__file__).with_name("native_config").resolve()
 
 
 logger = logging.getLogger(__name__)
@@ -195,6 +197,18 @@ def _native_interfaces_enabled(settings: dict[str, Any]) -> bool:
     )
 
 
+def _native_chat_enabled(settings: dict[str, Any]) -> bool:
+    """Return whether turns can reach the agent without a NeMo Fabric call.
+
+    The dashboard, the terminal, and chat channels all send native turns,
+    which need the shared system instruction and make activity unknown.
+    """
+    channel_config = settings.get("channel_config")
+    return _native_interfaces_enabled(settings) or bool(
+        _enabled_channels(channel_config if isinstance(channel_config, dict) else None)
+    )
+
+
 def _dashboard_port(settings: dict[str, Any]) -> int | None:
     """Return the Control UI's port when the settings enable it.
 
@@ -240,57 +254,528 @@ def _agent_id(settings: dict[str, Any]) -> str:
     return value
 
 
+CHANNEL_CONFIG_FIELD = "harness.settings.channel_config"
+# Messaging channels NeMo Fabric configures on OpenClaw 2026.9.34, plus the
+# native ``channels.defaults`` block they share. ``openclaw-weixin`` is the
+# channel id of Tencent's WeChat plugin.
+SUPPORTED_CHANNELS = ("telegram", "discord", "slack", "msteams", "openclaw-weixin")
+CHANNEL_DEFAULTS_KEY = "defaults"
+# Native channel fields that hold credentials in OpenClaw 2026.9.34, at any
+# depth of a supported channel. NeMo Fabric accepts only environment references.
+CHANNEL_SECRET_FIELDS = frozenset(
+    {
+        "apiKey",
+        "appPassword",
+        "appToken",
+        "authToken",
+        "botToken",
+        "signingSecret",
+        "token",
+        "userToken",
+        "webhookSecret",
+    }
+)
+# Native credential fields that cannot hold an environment reference: a file
+# path outside NeMo Fabric's control, or a secret OpenClaw takes only as text.
+CHANNEL_SECRET_FILE_FIELDS = frozenset({"clientSecret", "tokenFile"})
+# Native environment fallback, used only for a channel's default account.
+CHANNEL_DEFAULT_ACCOUNT_ENV = {
+    "telegram": {"botToken": "TELEGRAM_BOT_TOKEN"},
+    "discord": {"token": "DISCORD_BOT_TOKEN"},
+    "slack": {
+        "botToken": "SLACK_BOT_TOKEN",
+        "appToken": "SLACK_APP_TOKEN",
+        "userToken": "SLACK_USER_TOKEN",
+    },
+    "msteams": {
+        "appId": "MSTEAMS_APP_ID",
+        "appPassword": "MSTEAMS_APP_PASSWORD",
+        "tenantId": "MSTEAMS_TENANT_ID",
+    },
+    # WeChat accounts come from QR login state in the native state directory.
+    "openclaw-weixin": {},
+}
+DEFAULT_CHANNEL_ACCOUNT = "default"
+CHANNEL_FALLBACK_ENV_NAMES = frozenset(
+    env for fields in CHANNEL_DEFAULT_ACCOUNT_ENV.values() for env in fields.values()
+)
+# Environment variables the adapter sets for the Gateway it starts.
+ADAPTER_ENV_PREFIX = "OPENCLAW_"
+ADAPTER_ENV_NAMES = frozenset({"DO_NOT_TRACK"})
+LOOPBACK_HOST = "127.0.0.1"
+# Teams credentials that a named account doesn't inherit from the channel
+# root (OpenClaw 2026.11.13 adds Teams accounts; 2026.9.34 rejects them).
+TEAMS_ACCOUNT_IDENTITY_FIELDS = frozenset({"appId", "appPassword"})
+ENV_NAME_PATTERN = re.compile(r"[A-Z][A-Z0-9_]{0,127}")
+
+
+def _channel_error(
+    message: str, field: str, **metadata: Any
+) -> lifecycle.LifecycleError:
+    return lifecycle.LifecycleError(
+        "openclaw_invalid_configuration",
+        message,
+        metadata={"field": field, **metadata},
+    )
+
+
 def _channel_config(
     settings: dict[str, Any], *, agent_id: str
 ) -> dict[str, Any] | None:
+    """Validate native channels and bindings for this runtime's Gateway.
+
+    The value keeps OpenClaw's own field names and is copied into the
+    generated ``openclaw.json``; the pinned OpenClaw validates the rest of
+    its shape when the Gateway starts.
+    """
     value = settings.get("channel_config")
     if value is None:
         return None
     if not isinstance(value, dict):
-        raise lifecycle.LifecycleError(
-            "openclaw_invalid_configuration",
-            "OpenClaw channel_config must be an object",
-            metadata={"field": "harness.settings.channel_config"},
+        raise _channel_error(
+            "OpenClaw channel_config must be an object", CHANNEL_CONFIG_FIELD
         )
     unsupported = sorted(set(value) - {"channels", "bindings"})
     if unsupported:
-        raise lifecycle.LifecycleError(
-            "openclaw_invalid_configuration",
+        raise _channel_error(
             "OpenClaw channel_config contains unsupported top-level fields",
-            metadata={
-                "field": "harness.settings.channel_config",
-                "fields": unsupported,
-            },
+            CHANNEL_CONFIG_FIELD,
+            fields=unsupported,
         )
     channels = value.get("channels")
+    channels_field = f"{CHANNEL_CONFIG_FIELD}.channels"
     if not isinstance(channels, dict) or not channels:
-        raise lifecycle.LifecycleError(
-            "openclaw_invalid_configuration",
+        raise _channel_error(
             "OpenClaw channel_config.channels must be a non-empty object",
-            metadata={"field": "harness.settings.channel_config.channels"},
+            channels_field,
+        )
+    for name, channel in channels.items():
+        field = f"{channels_field}.{name}"
+        if name != CHANNEL_DEFAULTS_KEY and name not in SUPPORTED_CHANNELS:
+            raise _channel_error(
+                f"OpenClaw channel {name!r} is not supported; use "
+                + ", ".join(SUPPORTED_CHANNELS),
+                field,
+                supported_channels=list(SUPPORTED_CHANNELS),
+            )
+        if not isinstance(channel, dict):
+            raise _channel_error("OpenClaw channel settings must be an object", field)
+        _validate_channel_secrets(channel, field=field)
+        _validate_channel_agents(channel, field=field, agent_id=agent_id)
+        if name != CHANNEL_DEFAULTS_KEY:
+            _validate_channel_accounts(name, channel, field=field)
+    _validate_channel_env_refs(channels, field=channels_field)
+    if not set(channels) - {CHANNEL_DEFAULTS_KEY}:
+        raise _channel_error(
+            "OpenClaw channel_config.channels must configure at least one channel",
+            channels_field,
         )
     _validate_channel_api_roots(
-        channels.get("telegram"),
-        field="harness.settings.channel_config.channels.telegram",
+        channels.get("telegram"), field=f"{channels_field}.telegram"
     )
     bindings = value.get("bindings")
     if not isinstance(bindings, list) or not bindings:
-        raise lifecycle.LifecycleError(
-            "openclaw_invalid_configuration",
+        raise _channel_error(
             "OpenClaw channel_config.bindings must be a non-empty array",
-            metadata={"field": "harness.settings.channel_config.bindings"},
+            f"{CHANNEL_CONFIG_FIELD}.bindings",
         )
     for index, binding in enumerate(bindings):
-        if not isinstance(binding, dict) or binding.get("agentId") != agent_id:
-            raise lifecycle.LifecycleError(
-                "openclaw_invalid_configuration",
-                "Every OpenClaw channel binding must target the configured agent",
-                metadata={
-                    "field": f"harness.settings.channel_config.bindings[{index}].agentId",
-                    "agent_id": agent_id,
-                },
-            )
+        _validate_channel_binding(binding, channels, index=index, agent_id=agent_id)
     return copy.deepcopy(value)
+
+
+def _validate_channel_secrets(value: Any, *, field: str) -> None:
+    """Require environment references for every native credential field."""
+    if isinstance(value, list):
+        for index, child in enumerate(value):
+            _validate_channel_secrets(child, field=f"{field}[{index}]")
+        return
+    if not isinstance(value, dict):
+        return
+    for name, child in value.items():
+        child_field = f"{field}.{name}"
+        if name == "accounts" and isinstance(child, dict):
+            # Account ids are names, not credential fields.
+            for account_id, account in child.items():
+                _validate_channel_secrets(account, field=f"{child_field}.{account_id}")
+            continue
+        if name in CHANNEL_SECRET_FILE_FIELDS:
+            raise _channel_error(
+                "OpenClaw channel credential field cannot hold an environment reference",
+                child_field,
+            )
+        if name in CHANNEL_SECRET_FIELDS:
+            if not _is_env_secret_ref(child):
+                raise _channel_error(
+                    "OpenClaw channel credentials must be environment references "
+                    '{"source": "env", "provider": "default", "id": "<NAME>"}',
+                    child_field,
+                )
+            continue
+        _validate_channel_secrets(child, field=child_field)
+
+
+def _validate_channel_env_refs(channels: dict[str, Any], *, field: str) -> None:
+    """Reject references that would not reach the channel unchanged.
+
+    The adapter sets its own ``OPENCLAW_*`` variables at start, so a channel
+    reference to one would receive the adapter's value. A native fallback
+    variable is used only by the root or ``default`` account of its own
+    channel: any other reference keeps it in the shared Gateway environment,
+    where OpenClaw would also give it to that channel's default account.
+    """
+    for name, channel in channels.items():
+        if not isinstance(channel, dict):
+            continue
+        own = set(CHANNEL_DEFAULT_ACCOUNT_ENV.get(name, {}).values())
+        accounts = channel.get("accounts")
+        accounts = accounts if isinstance(accounts, dict) else {}
+        scopes = [
+            (
+                f"{field}.{name}",
+                {key: value for key, value in channel.items() if key != "accounts"},
+                own,
+            )
+        ]
+        scopes.extend(
+            (
+                f"{field}.{name}.accounts.{account_id}",
+                account,
+                own if _account_key(account_id) == DEFAULT_CHANNEL_ACCOUNT else set(),
+            )
+            for account_id, account in accounts.items()
+        )
+        for scope_field, value, allowed in scopes:
+            names = _secret_ref_env_names(value)
+            reserved = sorted(
+                env
+                for env in names
+                if env.startswith(ADAPTER_ENV_PREFIX) or env in ADAPTER_ENV_NAMES
+            )
+            if reserved:
+                raise _channel_error(
+                    "OpenClaw channel credentials cannot reference variables "
+                    "that NeMo Fabric sets for the Gateway",
+                    scope_field,
+                    env=reserved,
+                )
+            reused = sorted((names & CHANNEL_FALLBACK_ENV_NAMES) - allowed)
+            if reused:
+                raise _channel_error(
+                    "OpenClaw channel credentials can reference a native "
+                    "fallback variable only from the root or default account "
+                    "of its own channel; use another variable name",
+                    scope_field,
+                    env=reused,
+                )
+
+
+def _is_env_secret_ref(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and set(value) == {"source", "provider", "id"}
+        and value["source"] == "env"
+        and value["provider"] == "default"
+        and isinstance(value["id"], str)
+        and ENV_NAME_PATTERN.fullmatch(value["id"]) is not None
+    )
+
+
+def _validate_channel_agents(value: Any, *, field: str, agent_id: str) -> None:
+    """Reject native per-chat routes, such as topic agentId, to other agents."""
+    if isinstance(value, list):
+        for index, child in enumerate(value):
+            _validate_channel_agents(
+                child, field=f"{field}[{index}]", agent_id=agent_id
+            )
+        return
+    if not isinstance(value, dict):
+        return
+    for name, child in value.items():
+        child_field = f"{field}.{name}"
+        if name == "agentId" and child != agent_id:
+            raise _channel_error(
+                "OpenClaw channel routes must target the configured agent",
+                child_field,
+                agent_id=agent_id,
+            )
+        _validate_channel_agents(child, field=child_field, agent_id=agent_id)
+
+
+def _channel_enabled(value: dict[str, Any]) -> bool:
+    return value.get("enabled", True) is not False
+
+
+def _channel_accounts(channel: dict[str, Any], *, field: str) -> dict[str, Any]:
+    accounts = channel.get("accounts", {})
+    if not isinstance(accounts, dict):
+        raise _channel_error(
+            "OpenClaw channel accounts must be an object", f"{field}.accounts"
+        )
+    seen: dict[str, str] = {}
+    for account_id, account in accounts.items():
+        if not isinstance(account, dict):
+            raise _channel_error(
+                "OpenClaw channel account settings must be an object",
+                f"{field}.accounts.{account_id}",
+            )
+        key = _account_key(account_id)
+        if not key:
+            raise _channel_error(
+                "OpenClaw cannot use this channel account id",
+                f"{field}.accounts.{account_id}",
+            )
+        if key in seen:
+            raise _channel_error(
+                f"OpenClaw channel account ids {seen[key]} and {account_id} "
+                f"both normalize to {key}",
+                f"{field}.accounts.{account_id}",
+            )
+        seen[key] = account_id
+    return accounts
+
+
+def _required_credentials(
+    name: str, channel: dict[str, Any], account: dict[str, Any]
+) -> tuple[str, ...]:
+    """Return the credential fields one account needs on OpenClaw 2026.9.34."""
+    if name == "telegram":
+        return ("botToken",)
+    if name == "discord":
+        return ("token",)
+    if name == "msteams":
+        if account.get("authType", channel.get("authType")) == "federated":
+            return ("appId", "tenantId")
+        return ("appId", "appPassword", "tenantId")
+    if name == "openclaw-weixin":
+        return ()
+    # A Slack account posts as the bot or, with postAs "user", as the user.
+    identity = (
+        "userToken"
+        if account.get("postAs", channel.get("postAs")) == "user"
+        else "botToken"
+    )
+    mode = account.get("mode", channel.get("mode", "socket"))
+    if mode == "http":
+        return (identity, "signingSecret")
+    if mode == "relay":
+        # OpenClaw merges relay settings from the root into each account.
+        return (identity, "relay.url", "relay.authToken", "relay.gatewayId")
+    return (identity, "appToken")
+
+
+def _has_setting(scope: Any, path: str) -> bool:
+    """Return whether a dotted setting path, such as ``relay.url``, is set."""
+    for key in path.split("."):
+        if not isinstance(scope, dict) or key not in scope:
+            return False
+        scope = scope[key]
+    return True
+
+
+# OpenClaw's account id rules, the same on 2026.9.34 and 2026.11.13.
+ACCOUNT_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}", re.IGNORECASE)
+ACCOUNT_ID_INVALID_CHARACTERS = re.compile(r"[^a-z0-9_-]+")
+BLOCKED_ACCOUNT_IDS = frozenset({"__proto__", "prototype", "constructor"})
+
+
+def _account_key(account_id: Any) -> str:
+    """Normalize an account id as OpenClaw does, such as ``alerts.east`` to
+    ``alerts-east``; return an empty string for an id OpenClaw cannot use."""
+    if not isinstance(account_id, str) or not account_id.strip():
+        return ""
+    trimmed = account_id.strip()
+    key = trimmed.lower()
+    if not ACCOUNT_ID_PATTERN.fullmatch(trimmed):
+        key = ACCOUNT_ID_INVALID_CHARACTERS.sub("-", key).strip("-")[:64]
+    return "" if key in BLOCKED_ACCOUNT_IDS else key
+
+
+def _known_account_ids(
+    name: str, channel: dict[str, Any], accounts: dict[str, Any]
+) -> set[str]:
+    """Return the normalized ids of every account OpenClaw resolves for a
+    channel: the configured accounts and the implicit ``default`` account."""
+    if not accounts:
+        return {DEFAULT_CHANNEL_ACCOUNT}
+    known = {_account_key(account_id) for account_id in accounts}
+    if _root_defines_default_account(name, channel):
+        known.add(DEFAULT_CHANNEL_ACCOUNT)
+    return known
+
+
+def _enabled_accounts(
+    name: str, channel: dict[str, Any], accounts: dict[str, Any]
+) -> list[tuple[str, dict[str, Any]]]:
+    """Return the enabled accounts; without accounts, the root is ``default``.
+
+    OpenClaw also runs an implicit ``default`` account beside named accounts
+    when the channel root holds its credentials.
+    """
+    if not accounts:
+        return [(DEFAULT_CHANNEL_ACCOUNT, {})]
+    enabled = [
+        (account_id, account)
+        for account_id, account in accounts.items()
+        if isinstance(account, dict) and _channel_enabled(account)
+    ]
+    if DEFAULT_CHANNEL_ACCOUNT not in {
+        _account_key(account_id) for account_id in accounts
+    } and _root_defines_default_account(name, channel):
+        enabled.append((DEFAULT_CHANNEL_ACCOUNT, {}))
+    return enabled
+
+
+def _root_defines_default_account(name: str, channel: dict[str, Any]) -> bool:
+    if name == "msteams":
+        return bool(TEAMS_ACCOUNT_IDENTITY_FIELDS & set(channel))
+    if name == "openclaw-weixin":
+        return False
+    return all(
+        _has_setting(channel, credential)
+        for credential in _required_credentials(name, channel, {})
+    )
+
+
+def _inherits_credential(name: str, account_id: str, credential: str) -> bool:
+    """Return whether an account reads a credential from the channel root."""
+    return not (
+        name == "msteams"
+        and _account_key(account_id) != DEFAULT_CHANNEL_ACCOUNT
+        and credential in TEAMS_ACCOUNT_IDENTITY_FIELDS
+    )
+
+
+def _validate_channel_accounts(
+    name: str, channel: dict[str, Any], *, field: str
+) -> None:
+    """Require a credential source for every enabled account.
+
+    An account reads each credential from its own settings, then from the
+    channel root. OpenClaw's environment fallback serves only the account
+    whose id is ``default``, so every other account needs a reference.
+    """
+    accounts = _channel_accounts(channel, field=field)
+    if (
+        "defaultAccount" in channel
+        and name != "openclaw-weixin"
+        and _account_key(channel["defaultAccount"])
+        not in _known_account_ids(name, channel, accounts)
+    ):
+        raise _channel_error(
+            "OpenClaw channel defaultAccount must name a configured account",
+            f"{field}.defaultAccount",
+        )
+    if not _channel_enabled(channel):
+        return
+    enabled = _enabled_accounts(name, channel, accounts)
+    if not enabled:
+        raise _channel_error(
+            "OpenClaw channel has no enabled account; disable the channel instead",
+            f"{field}.accounts",
+        )
+    for account_id, account in enabled:
+        fallback = (
+            CHANNEL_DEFAULT_ACCOUNT_ENV[name]
+            if _account_key(account_id) == DEFAULT_CHANNEL_ACCOUNT
+            else {}
+        )
+        for credential in _required_credentials(name, channel, account):
+            if (
+                _has_setting(account, credential)
+                or credential in fallback
+                or (
+                    _has_setting(channel, credential)
+                    and _inherits_credential(name, account_id, credential)
+                )
+            ):
+                continue
+            raise _channel_error(
+                f"OpenClaw channel account requires an environment reference for "
+                f"{credential}; the native environment fallback serves only the "
+                "account named default"
+                if credential in CHANNEL_SECRET_FIELDS
+                else f"OpenClaw channel account requires {credential}",
+                f"{field}.accounts.{account_id}.{credential}"
+                if accounts
+                else f"{field}.{credential}",
+            )
+    if name == "telegram":
+        _validate_telegram_token_owners(channel, enabled, field=field)
+
+
+def _validate_telegram_token_owners(
+    channel: dict[str, Any],
+    enabled: list[tuple[str, dict[str, Any]]],
+    *,
+    field: str,
+) -> None:
+    """Reject enabled Telegram accounts that would share one bot token.
+
+    OpenClaw starts one account per bot token and fails the others. A named
+    account without its own token uses the root token, which the implicit
+    default account already uses.
+    """
+    owners: dict[str, str] = {}
+    # The default account owns the root token, so name the account that reuses it.
+    ordered = sorted(
+        enabled, key=lambda item: _account_key(item[0]) != DEFAULT_CHANNEL_ACCOUNT
+    )
+    for account_id, account in ordered:
+        if "botToken" in account:
+            source = account["botToken"]
+        elif "botToken" in channel:
+            source = channel["botToken"]
+        elif _account_key(account_id) == DEFAULT_CHANNEL_ACCOUNT:
+            source = CHANNEL_DEFAULT_ACCOUNT_ENV["telegram"]["botToken"]
+        else:
+            continue
+        token = json.dumps(source, sort_keys=True)
+        if token in owners:
+            raise _channel_error(
+                f"OpenClaw Telegram accounts {owners[token]} and {account_id} use "
+                "the same bot token; OpenClaw starts one account per token",
+                f"{field}.accounts.{account_id}.botToken",
+            )
+        owners[token] = account_id
+
+
+def _validate_channel_binding(
+    binding: Any, channels: dict[str, Any], *, index: int, agent_id: str
+) -> None:
+    field = f"{CHANNEL_CONFIG_FIELD}.bindings[{index}]"
+    if not isinstance(binding, dict) or binding.get("agentId") != agent_id:
+        raise _channel_error(
+            "Every OpenClaw channel binding must target the configured agent",
+            f"{field}.agentId",
+            agent_id=agent_id,
+        )
+    match = binding.get("match")
+    if not isinstance(match, dict):
+        raise _channel_error(
+            "OpenClaw channel binding match must be an object", f"{field}.match"
+        )
+    channel_name = match.get("channel")
+    channel = channels.get(channel_name) if isinstance(channel_name, str) else None
+    if channel_name == CHANNEL_DEFAULTS_KEY or not isinstance(channel, dict):
+        raise _channel_error(
+            "OpenClaw channel binding must match a configured channel",
+            f"{field}.match.channel",
+        )
+    account_id = match.get("accountId")
+    if account_id is None or account_id == "*":
+        return
+    if channel_name == "openclaw-weixin":
+        return  # WeChat account ids come from QR login, not the configuration.
+    accounts = channel.get("accounts")
+    accounts = accounts if isinstance(accounts, dict) else {}
+    if _account_key(account_id) not in _known_account_ids(
+        channel_name, channel, accounts
+    ):
+        raise _channel_error(
+            "OpenClaw channel binding must match a configured account",
+            f"{field}.match.accountId",
+        )
 
 
 def _validate_channel_api_roots(value: Any, *, field: str) -> None:
@@ -336,7 +821,7 @@ def _validate_channel_api_roots(value: Any, *, field: str) -> None:
             _validate_channel_api_roots(child, field=child_field)
 
 
-def _channel_secret_env_names(value: Any) -> set[str]:
+def _secret_ref_env_names(value: Any) -> set[str]:
     names: set[str] = set()
     if isinstance(value, dict):
         if value.get("source") == "env":
@@ -344,11 +829,176 @@ def _channel_secret_env_names(value: Any) -> set[str]:
             if isinstance(identifier, str) and identifier:
                 names.add(identifier)
         for child in value.values():
-            names.update(_channel_secret_env_names(child))
+            names.update(_secret_ref_env_names(child))
     elif isinstance(value, list):
         for child in value:
-            names.update(_channel_secret_env_names(child))
+            names.update(_secret_ref_env_names(child))
     return names
+
+
+def _channel_secret_env_names(channel_config: Any) -> set[str]:
+    """Return the variables the Gateway's enabled channels read at start.
+
+    These are the referenced variables of enabled channels and accounts, plus
+    the native fallback variables that the account named ``default`` reads
+    when neither it nor the channel root references a credential.
+    Disabled channels and accounts need none.
+    """
+    channels = (
+        channel_config.get("channels") if isinstance(channel_config, dict) else None
+    )
+    if not isinstance(channels, dict):
+        return set()
+    names: set[str] = set()
+    for name, channel in channels.items():
+        if not isinstance(channel, dict) or name not in SUPPORTED_CHANNELS:
+            continue
+        if not _channel_enabled(channel):
+            continue
+        accounts = channel.get("accounts")
+        accounts = accounts if isinstance(accounts, dict) else {}
+        root = {key: value for key, value in channel.items() if key != "accounts"}
+        names.update(_secret_ref_env_names(root))
+        for account_id, account in _enabled_accounts(name, channel, accounts):
+            names.update(_secret_ref_env_names(account))
+            if _account_key(account_id) != DEFAULT_CHANNEL_ACCOUNT:
+                continue
+            for credential in _required_credentials(name, channel, account):
+                if _has_setting(account, credential) or _has_setting(
+                    channel, credential
+                ):
+                    continue
+                fallback = CHANNEL_DEFAULT_ACCOUNT_ENV[name].get(credential)
+                if fallback is not None:
+                    names.add(fallback)
+    return names
+
+
+# How often startup reads the Gateway's channel status.
+CHANNEL_STATUS_INTERVAL_SECONDS = 0.5
+# Longest native channel error that startup reports.
+CHANNEL_ERROR_DETAIL_LIMIT = 500
+
+
+def _enabled_channels(
+    channel_config: dict[str, Any] | None,
+) -> dict[str, set[str]]:
+    """Map each enabled channel to the account ids startup must see connect.
+
+    WeChat account ids come from QR login state, not from the configuration,
+    so startup waits for the accounts its status reports.
+    """
+    channels = (channel_config or {}).get("channels")
+    if not isinstance(channels, dict):
+        return {}
+    expected: dict[str, set[str]] = {}
+    for name, channel in channels.items():
+        if (
+            name not in SUPPORTED_CHANNELS
+            or not isinstance(channel, dict)
+            or not _channel_enabled(channel)
+        ):
+            continue
+        if name == "openclaw-weixin":
+            expected[name] = set()
+            continue
+        accounts = channel.get("accounts")
+        accounts = accounts if isinstance(accounts, dict) else {}
+        expected[name] = {
+            _account_key(account_id)
+            for account_id, _ in _enabled_accounts(name, channel, accounts)
+        }
+    return expected
+
+
+def _channel_account_state(snapshot: dict[str, Any]) -> str:
+    """Classify one native account snapshot as ready, pending, or failed.
+
+    This follows OpenClaw's own channel health policy: a blocked account, a
+    terminal disconnect, or unavailable ingress cannot recover without a
+    restart, and an account still starting or not yet connected can.
+    """
+    if snapshot.get("configured") is False or snapshot.get("linked") is False:
+        return "failed"
+    if snapshot.get("ingressUnavailable") is True:
+        return "failed"
+    if snapshot.get("lifecycle") == "blocked":
+        return "failed"
+    if not snapshot.get("running") and snapshot.get("terminalDisconnect"):
+        return "failed"
+    if (
+        not snapshot.get("running")
+        or snapshot.get("lifecycle") in {"starting", "recovering", "stopped"}
+        or snapshot.get("connected") is False
+    ):
+        return "pending"
+    return "ready"
+
+
+def _redact(text: str, secrets_: list[str]) -> str:
+    for value in secrets_:
+        text = text.replace(value, "[redacted]")
+    return text[:CHANNEL_ERROR_DETAIL_LIMIT]
+
+
+def _channel_readiness(
+    status: dict[str, Any], channels: dict[str, set[str]], secrets_: list[str]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return the failed and the pending accounts of the selected channels.
+
+    An expected account that the status omits stays pending: the Gateway
+    leaves out an account whose status it could not read.
+    """
+    snapshots = status.get("channelAccounts")
+    snapshots = snapshots if isinstance(snapshots, dict) else {}
+    failed: list[dict[str, Any]] = []
+    pending: list[dict[str, Any]] = []
+    for channel, expected in channels.items():
+        accounts = [
+            account
+            for account in snapshots.get(channel) or []
+            if isinstance(account, dict) and account.get("enabled") is not False
+        ]
+        if not accounts:
+            pending.append({"channel": channel, "account_id": None})
+            continue
+        reported = {_account_key(account.get("accountId")) for account in accounts}
+        pending.extend(
+            {"channel": channel, "account_id": account_id}
+            for account_id in sorted(expected - reported)
+        )
+        for account in accounts:
+            entry = {"channel": channel, "account_id": account.get("accountId")}
+            state = _channel_account_state(account)
+            if state == "failed":
+                entry["state"] = account.get("healthState") or account.get(
+                    "lifecycle", "unconfigured"
+                )
+                if isinstance(account.get("lastError"), str):
+                    entry["detail"] = _redact(account["lastError"], secrets_)
+                failed.append(entry)
+            elif state == "pending":
+                pending.append(entry)
+    return failed, pending
+
+
+def _unused_channel_fallbacks(
+    channel_config: dict[str, Any] | None, needed: set[str]
+) -> set[str]:
+    """Return native fallback variables that configured channels do not use.
+
+    OpenClaw adds an implicit default account when its fallback variable is
+    set, so an inherited variable could start a bot the configuration never
+    selected.
+    """
+    channels = (channel_config or {}).get("channels", {})
+    return {
+        variable
+        for name in channels
+        if name in CHANNEL_DEFAULT_ACCOUNT_ENV
+        for variable in CHANNEL_DEFAULT_ACCOUNT_ENV[name].values()
+        if variable not in needed
+    }
 
 
 def _resolve_skill_paths(config: contract.AgentConfig, base_dir: Path) -> list[str]:
@@ -887,7 +1537,6 @@ def _openclaw_config(
     base_dir: Path,
     port: int,
     token_env: str,
-    service_mode: bool = False,
     dashboard: bool = False,
     skill_plan: openclaw_skills.SkillPlan | None = None,
     openclaw_version: str = "2026.9.34",
@@ -970,13 +1619,9 @@ def _openclaw_config(
     result["agents"]["entries"] = {agent_id: {}}
     if config.instructions is not None and config.instructions.system is not None:
         result["agents"]["defaults"]["contextInjection"] = "never"
-        if _native_interfaces_enabled(
-            config.harness.settings if config.harness else {}
-        ):
+        if _native_chat_enabled(config.harness.settings if config.harness else {}):
             result["plugins"] = {
-                "load": {
-                    "paths": [str(Path(__file__).with_name("native_config").resolve())]
-                },
+                "load": {"paths": [str(SHARED_CONFIG_PLUGIN_SOURCE)]},
                 "entries": {
                     SHARED_CONFIG_PLUGIN: {
                         "enabled": True,
@@ -1050,19 +1695,132 @@ def _openclaw_config(
         config.harness.settings if config.harness else {}, agent_id=agent_id
     )
     if channel_config is not None:
-        if not service_mode:
-            raise lifecycle.LifecycleError(
-                "openclaw_channels_require_service",
-                "OpenClaw chat channels require prepare_service() or an externally configured attached service",
-                metadata={"field": "harness.settings.channel_config"},
-            )
+        # Managed runtimes and prepared services both host the channels on
+        # the Gateway they start from this configuration.
         result.update(channel_config)
+        _bind_teams_listener_to_loopback(result["channels"], openclaw_version)
     if openclaw_version == "2026.11.13":
         for entry in result.get("plugins", {}).get("entries", {}).values():
             hooks = entry.get("hooks", {})
             if "allowPromptInjection" in hooks:
                 hooks["allowPromptModification"] = hooks.pop("allowPromptInjection")
     return result
+
+
+def _copy_shared_config_plugin(plugins: dict[str, Any], state_dir: Path) -> None:
+    """Load the instruction plugin from regular files that the runtime owns.
+
+    OpenClaw rejects hard-linked plugin files, and installers such as uv
+    hard-link a wheel's files from their cache, so the packaged files cannot
+    be loaded in place.
+    """
+    paths = plugins.get("load", {}).get("paths", [])
+    if str(SHARED_CONFIG_PLUGIN_SOURCE) not in paths:
+        return
+    target = openclaw_plugins.state_folder(state_dir) / SHARED_CONFIG_PLUGIN
+    if target.is_symlink() or (target.exists() and not target.is_dir()):
+        raise lifecycle.LifecycleError(
+            "session_incompatible",
+            "Retained OpenClaw instruction plugin folder is invalid",
+            metadata={"path": str(target)},
+        )
+    target.mkdir(mode=0o700, exist_ok=True)
+    for source in SHARED_CONFIG_PLUGIN_SOURCE.iterdir():
+        if not source.is_file():
+            continue
+        copied = target / source.name
+        # Replace rather than rewrite, so no earlier link survives.
+        copied.unlink(missing_ok=True)
+        copied.write_bytes(source.read_bytes())
+        copied.chmod(0o600)
+    plugins["load"]["paths"] = [
+        str(target) if path == str(SHARED_CONFIG_PLUGIN_SOURCE) else path
+        for path in paths
+    ]
+
+
+def _bind_teams_listener_to_loopback(
+    channels: dict[str, Any], openclaw_version: str
+) -> None:
+    """Keep Teams' separate callback listener on loopback unless set otherwise.
+
+    OpenClaw 2026.9.34 opens that listener on port 3978 of every interface
+    when ``legacyWebhook`` is unset; 2026.11.13 opens none by default. A
+    listener without ``host`` binds every interface on both releases.
+    """
+    teams = channels.get("msteams")
+    if not isinstance(teams, dict) or not _channel_enabled(teams):
+        return
+    if openclaw_version == "2026.9.34" and "legacyWebhook" not in teams:
+        teams["legacyWebhook"] = {"port": 3978, "host": LOOPBACK_HOST}
+    accounts = teams.get("accounts")
+    targets = [teams, *(accounts.values() if isinstance(accounts, dict) else ())]
+    for target in targets:
+        listener = target.get("legacyWebhook") if isinstance(target, dict) else None
+        if isinstance(listener, dict) and "host" not in listener:
+            listener["host"] = LOOPBACK_HOST
+
+
+async def _wait_for_channels(
+    port: int,
+    token: str,
+    channels: dict[str, set[str]],
+    *,
+    secrets_: list[str],
+    timeout: float,
+) -> None:
+    """Wait until every enabled account of the selected channels connects.
+
+    Reads the Gateway's native channel status, so it works whether or not a
+    NeMo Fabric client uses the Gateway's HTTP API.
+    """
+    if not channels:
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    pending: list[dict[str, Any]] = [
+        {"channel": channel, "account_id": None} for channel in channels
+    ]
+    answered = False
+    failure: lifecycle.LifecycleError | None = None
+    while (remaining := deadline - loop.time()) > 0:
+        # A failed read leaves its client unusable, so each read gets its own.
+        client = gateway.SessionClient(f"http://127.0.0.1:{port}", token)
+        try:
+            status = await client.call("channels.status", {}, timeout=remaining)
+        except lifecycle.LifecycleError as error:
+            # Retry a transient failure while the startup deadline remains.
+            failure = error
+            status = None
+        finally:
+            await client.close()
+        if status is not None:
+            answered, failure = True, None
+            failed, pending = _channel_readiness(status, channels, secrets_)
+            if failed:
+                raise lifecycle.LifecycleError(
+                    "openclaw_channel_unavailable",
+                    "One or more OpenClaw channel accounts cannot connect",
+                    metadata={"accounts": failed},
+                )
+            if not pending:
+                return
+        await asyncio.sleep(
+            min(CHANNEL_STATUS_INTERVAL_SECONDS, max(deadline - loop.time(), 0))
+        )
+    if not answered:
+        # Without any reply, the status itself is missing.
+        raise lifecycle.LifecycleError(
+            "openclaw_channel_status_unavailable",
+            "OpenClaw channel status could not be read",
+            retryable=True,
+        ) from failure
+    raise lifecycle.LifecycleError(
+        "openclaw_channel_start_timeout",
+        "OpenClaw channel accounts did not connect before the startup timeout",
+        retryable=True,
+        metadata={"accounts": pending},
+    )
 
 
 async def _invoke_gateway(
@@ -1585,7 +2343,7 @@ class OpenClawRuntime:
                 if reason == "agent_exited"
                 else "unknown"
                 if config is not None
-                and _native_interfaces_enabled(
+                and _native_chat_enabled(
                     config.harness.settings if config.harness else {}
                 )
                 else (
@@ -1801,11 +2559,28 @@ class OpenClawRuntime:
                 "openclaw_missing_api_key",
                 f"OpenClaw API key environment variable {model.api_key_env} is not set",
             )
+        # Values pass to the Gateway unchanged, so placeholders such as
+        # OpenShell's resolve at its egress boundary rather than here.
+        channel_config = _channel_config(settings, agent_id=_agent_id(settings))
         missing_channel_secrets = sorted(
             name
-            for name in _channel_secret_env_names(settings.get("channel_config"))
+            for name in _channel_secret_env_names(channel_config)
             if not child_env.get(name)
         )
+        unused_fallbacks = _unused_channel_fallbacks(
+            channel_config, _channel_secret_env_names(channel_config)
+        )
+        if model.api_key_env in unused_fallbacks:
+            # OpenClaw would read the model key as a channel credential and
+            # start a default account the configuration never selected.
+            raise lifecycle.LifecycleError(
+                "openclaw_invalid_configuration",
+                "The model API key variable is also an OpenClaw channel "
+                "credential variable; use another variable name",
+                metadata={"field": "models.api_key_env", "env": model.api_key_env},
+            )
+        for name in unused_fallbacks:
+            child_env.pop(name, None)
         if missing_channel_secrets:
             raise lifecycle.LifecycleError(
                 "openclaw_missing_channel_secret",
@@ -1918,12 +2693,12 @@ class OpenClawRuntime:
             base_dir=base_dir,
             port=port,
             token_env=token_env,
-            service_mode=service is not None and service.get("operation") == "prepare",
             dashboard=dashboard_port is not None,
             skill_plan=skill_plan,
             openclaw_version=version,
             relay_plugin=relay_plugin,
         )
+        _copy_shared_config_plugin(generated.get("plugins", {}), state_dir)
         plugin_section = generated.get("plugins", {})
         if context.state_dir:
             # The agent's plugin commands write through the include.
@@ -2070,10 +2845,23 @@ class OpenClawRuntime:
                     port, token, timeout=startup_remaining()
                 )
                 self._relay_plugin = relay_plugin
+            # Check the instruction hook before waiting on chat channels, so a
+            # start that will fail on it does not sit through channel readiness.
             if SHARED_CONFIG_PLUGIN in plugin_section.get("entries", {}):
                 await self._verify_shared_configuration(
                     port, token, _agent_id(settings), startup_remaining()
                 )
+            await _wait_for_channels(
+                port,
+                token,
+                _enabled_channels(channel_config),
+                secrets_=[
+                    child_env[name]
+                    for name in _channel_secret_env_names(channel_config)
+                    if child_env.get(name)
+                ],
+                timeout=startup_remaining(),
+            )
             if dashboard_port is not None:
                 token_path = _dashboard_token_path(context, base_dir)
                 local_interfaces.write_private_file(token_path, token)
@@ -2640,7 +3428,7 @@ class OpenClawRuntime:
         instruction = (
             self._config.instructions.system if self._config.instructions else None
         )
-        if instruction is not None and not _native_interfaces_enabled(
+        if instruction is not None and not _native_chat_enabled(
             self._config.harness.settings if self._config.harness else {}
         ):
             messages.append({"role": "system", "content": instruction.content})

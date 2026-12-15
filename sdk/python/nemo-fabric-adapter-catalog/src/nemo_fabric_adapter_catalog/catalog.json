@@ -4270,6 +4270,46 @@
         },
         "settings_schema": {
           "$defs": {
+            "channelSecretRef": {
+              "additionalProperties": false,
+              "description": "Name of the environment variable that holds a channel credential. NeMo Fabric passes its value to the Gateway unchanged; the configuration never holds the secret.",
+              "properties": {
+                "id": {
+                  "pattern": "^[A-Z][A-Z0-9_]{0,127}$",
+                  "type": "string"
+                },
+                "provider": {
+                  "const": "default"
+                },
+                "source": {
+                  "const": "env"
+                }
+              },
+              "required": [
+                "source",
+                "provider",
+                "id"
+              ],
+              "type": "object"
+            },
+            "discordAccount": {
+              "additionalProperties": true,
+              "properties": {
+                "activities": {
+                  "properties": {
+                    "clientSecret": false
+                  },
+                  "type": "object"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "token": {
+                  "$ref": "#/$defs/channelSecretRef"
+                }
+              },
+              "type": "object"
+            },
             "pluginEntry": {
               "additionalProperties": false,
               "properties": {
@@ -4292,6 +4332,50 @@
                     }
                   },
                   "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            "slackAccount": {
+              "additionalProperties": true,
+              "properties": {
+                "appToken": {
+                  "$ref": "#/$defs/channelSecretRef"
+                },
+                "botToken": {
+                  "$ref": "#/$defs/channelSecretRef"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "mode": {
+                  "enum": [
+                    "socket",
+                    "http",
+                    "relay"
+                  ]
+                },
+                "signingSecret": {
+                  "$ref": "#/$defs/channelSecretRef"
+                },
+                "userToken": {
+                  "$ref": "#/$defs/channelSecretRef"
+                }
+              },
+              "type": "object"
+            },
+            "telegramAccount": {
+              "additionalProperties": true,
+              "properties": {
+                "botToken": {
+                  "$ref": "#/$defs/channelSecretRef"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "tokenFile": false,
+                "webhookSecret": {
+                  "$ref": "#/$defs/channelSecretRef"
                 }
               },
               "type": "object"
@@ -4360,7 +4444,7 @@
             },
             "channel_config": {
               "additionalProperties": false,
-              "description": "OpenClaw-native channels and bindings for NeMo Fabric-owned services. Every binding must target the configured agent. Managed runtimes reject channel configuration.",
+              "description": "OpenClaw-native channels and bindings for the Gateway of a managed runtime or a prepared service. Every binding and native agentId must target the configured agent. Every enabled account needs a credential reference on the account or the channel root; the native environment fallback serves only the account named default. Start waits until every enabled account of the selected channels connects.",
               "properties": {
                 "bindings": {
                   "items": {
@@ -4384,10 +4468,80 @@
                   "type": "array"
                 },
                 "channels": {
-                  "additionalProperties": {
-                    "type": "object"
-                  },
+                  "additionalProperties": false,
+                  "description": "OpenClaw 2026.9.34 channel settings with native field names, such as dmPolicy, allowFrom, groupPolicy, groupAllowFrom, groups, guilds, channels, accounts, and reply and history settings. Supported channels are telegram, discord, slack, msteams, and openclaw-weixin (WeChat). Credentials must be environment references; the pinned OpenClaw and the loaded channel plugins validate the remaining fields when the Gateway starts.",
                   "minProperties": 1,
+                  "properties": {
+                    "defaults": {
+                      "type": "object"
+                    },
+                    "discord": {
+                      "$ref": "#/$defs/discordAccount",
+                      "properties": {
+                        "accounts": {
+                          "additionalProperties": {
+                            "$ref": "#/$defs/discordAccount"
+                          },
+                          "type": "object"
+                        },
+                        "defaultAccount": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "msteams": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "appPassword": {
+                          "$ref": "#/$defs/channelSecretRef"
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "openclaw-weixin": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "slack": {
+                      "$ref": "#/$defs/slackAccount",
+                      "properties": {
+                        "accounts": {
+                          "additionalProperties": {
+                            "$ref": "#/$defs/slackAccount"
+                          },
+                          "type": "object"
+                        },
+                        "defaultAccount": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "telegram": {
+                      "$ref": "#/$defs/telegramAccount",
+                      "properties": {
+                        "accounts": {
+                          "additionalProperties": {
+                            "$ref": "#/$defs/telegramAccount"
+                          },
+                          "type": "object"
+                        },
+                        "defaultAccount": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
                   "type": "object"
                 }
               },
@@ -4686,7 +4840,7 @@
         "name": "nemo-fabric-adapters-openclaw",
         "version": "0.8.0"
       },
-      "sha256": "152bd3ba6e84eace04a4eb932f2245c6056da630e0e01e9e94786b7b742ecfdf",
+      "sha256": "bf8ef62ec23a3bf805633bec6886e8506336ebaca1e85f21aa678e67a17316ca",
       "source": "adapters/python/openclaw/openclaw.fabric-adapter.json"
     },
     "nvidia.fabric.opencode": {
