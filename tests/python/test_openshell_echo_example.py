@@ -36,7 +36,6 @@ def sdk_example_environment(tmp_path, monkeypatch, python_adapter_environment):
             "uv",
             "pip",
             "install",
-            "--offline",
             "--python",
             str(python),
             "--no-deps",

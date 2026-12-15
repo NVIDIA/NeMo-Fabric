@@ -16,11 +16,7 @@ README, adapter descriptor when applicable, and a license link to the
 repository license. The `common` package provides shared first-party lifecycle
 and Relay utilities; it is not an adapter descriptor.
 
-Python runners use the selected interpreter in isolated mode (`-I`). Install
-adapter modules and their dependencies into that environment; editable installs
-remain supported. The configured working directory is preserved, while
-`PYTHONPATH` and user site-packages do not participate in module loading.
-Interpreter discovery queries also use isolated mode.
+Install Python adapter modules and dependencies into the selected interpreter's environment; editable installs are supported. Runners use isolated mode (`-I`), so working-directory imports, `PYTHONPATH`, and user site-packages are unavailable.
 
 ## Build and Test
 

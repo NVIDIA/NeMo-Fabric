@@ -28,7 +28,6 @@ async def test_installed_example_runs_from_workspace(
         "uv",
         "pip",
         "install",
-        "--offline",
         "--python",
         str(python),
         "--no-deps",

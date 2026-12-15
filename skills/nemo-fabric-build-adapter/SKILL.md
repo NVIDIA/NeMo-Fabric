@@ -91,10 +91,7 @@ Validate descriptor schemas without importing adapter code. Keep all schema
 references local to the descriptor document; do not rely on HTTP or file
 references.
 
-Python runner modules must be installed in the selected interpreter's environment
-(editable installs are supported). Runners and interpreter discovery use Python
-isolated mode (`-I`), so do not depend on working-directory imports, `PYTHONPATH`,
-or user site-packages for adapter startup.
+Install Python runner modules in the selected interpreter's environment (editable installs are supported); do not rely on working-directory imports, `PYTHONPATH`, or user site-packages.
 
 ## Package Discovery Metadata
 
