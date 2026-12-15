@@ -16,12 +16,84 @@ SPDX-License-Identifier: Apache-2.0
   <img src="assets/fabric-hero.svg" alt="Applications, evaluation systems, and rollout platforms send FabricConfig through the Python SDK to the Rust core, which normalizes configuration, runs harness adapters, and returns RunResult; optional NeMo Relay captures telemetry." width="1000">
 </p>
 
-NeMo Fabric gives applications, evaluation systems, and rollout platforms a consistent interface for running agent harnesses and custom agents.
+**Build once. Configure and run across agent harnesses.**
+
+NVIDIA NeMo Fabric is an open-source framework that provides a unified interface for configuring, validating, and running agents across different agent harnesses.
+
+Developers can integrate once and switch between harnesses such as Claude Code, Codex, OpenHands, and OpenClaw without rewriting their application, evaluation, or training workflows.
 
 - **Compose runs:** Configure models, tools, skills, plugins, MCP servers, subagents, and runtime settings consistently.
 - **Validate before execution:** Detect unsupported configurations before starting a runtime.
 - **Switch harnesses:** Reuse the consumer integration while adapters handle harness-specific behavior.
 - **Compare outcomes:** Collect normalized results, errors, artifacts, lifecycle events, and telemetry references.
+
+## Quickstart
+
+Run the same code review with two harnesses. Keep the model, prompt, and result handling identical.
+
+### 1. Install NeMo Fabric and LangChain Deep Agents
+
+Use Python 3.11–3.14 on Linux, macOS, or WSL2. Get an [NVIDIA API key](https://build.nvidia.com/) and follow the [setup and authentication guide](docs/getting-started/quickstart.mdx) for details.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install 'nemo-fabric[deepagents]'
+export NVIDIA_API_KEY='<your-key>'
+```
+
+### 2. Run a code review with Deep Agents
+
+Save this as `review.py`. The script takes the harness adapter ID as its only argument.
+
+```python
+import asyncio
+import sys
+from nemo_fabric import (
+    EnvironmentConfig, Fabric, FabricConfig, HarnessConfig,
+    MetadataConfig, ModelConfig, ToolsConfig,
+)
+
+async def review(adapter_id):
+    config = FabricConfig(
+        metadata=MetadataConfig(name="code-review"),
+        harness=HarnessConfig(adapter_id=adapter_id),
+        models={"default": ModelConfig(
+            provider="nvidia", model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+            api_key_env="NVIDIA_API_KEY", base_url="https://integrate.api.nvidia.com/v1",
+        )},
+        environment=EnvironmentConfig(provider="local", workspace="."),
+        tools=ToolsConfig(enabled=[]),
+    )
+    prompt = "Find the bug without using tools:\ndef average(values):\n    return sum(values) / len(values)"
+    result = await Fabric().run(config, input=prompt)
+    print(result.adapter_id, result.output.response if result.status == "succeeded" else result.error)
+
+asyncio.run(review(sys.argv[1]))
+```
+
+```bash
+python review.py nvidia.fabric.langchain.deepagents
+```
+
+### 3. Switch to Hermes Agent without changing the code
+
+Follow [Install the Second Harness](docs/getting-started/switch-harnesses.mdx#install-the-second-harness) to prepare the separate Python 3.14 environment and set `HERMES_ADAPTER_PYTHON`. Keep the original `.venv` active and run the **same script** with the Hermes interpreter and adapter ID.
+
+```bash
+ADAPTER_PYTHON="$HERMES_ADAPTER_PYTHON" python review.py nvidia.fabric.hermes
+```
+
+Compare the two reviews. Both should flag division by zero for an empty list. The wording may differ.
+
+## Documentation
+
+- **[Overview](docs/about-nemo-fabric/overview.mdx):** Understand the execution model and key concepts.
+- **[Quickstart](docs/getting-started/quickstart.mdx):** Run your first agent.
+- **[Consumer integrations](docs/integrations/consumer/overview.mdx):** Use NeMo Fabric from applications, evaluation systems, and rollout platforms.
+- **[Supported harnesses](adapters/README.md):** Configure and run agent harnesses already integrated with NeMo Fabric.
+- **[Harness integrations](docs/adapter-contract/README.md):** Make your harness or custom agent available through NeMo Fabric.
+- **[Contribution guide](CONTRIBUTING.md):** Build, test, and contribute to NeMo Fabric.
 
 ## Supported Agent Harnesses
 
@@ -77,15 +149,6 @@ Integrate with NeMo Fabric as a consumer or an agent harness:
 - **Harness integration:** Build an adapter to make your harness, custom agent, or remote service available through NeMo Fabric’s common execution interface. Start with the [adapter contract](docs/adapter-contract/README.md) and [adapter examples](docs/adapter-contract/examples.md).
 
 [Integration skills](skills/README.md) provide coding-agent guidance for both paths.
-
-## Documentation
-
-- **[Overview](docs/about-nemo-fabric/overview.mdx):** Understand the execution model and key concepts.
-- **[Quickstart](docs/getting-started/quickstart.mdx):** Run your first agent.
-- **[Consumer integrations](docs/integrations/consumer/overview.mdx):** Use NeMo Fabric from applications, evaluation systems, and rollout platforms.
-- **[Supported harnesses](adapters/README.md):** Configure and run agent harnesses already integrated with NeMo Fabric.
-- **[Harness integrations](docs/adapter-contract/README.md):** Make your harness or custom agent available through NeMo Fabric.
-- **[Contribution guide](CONTRIBUTING.md):** Build, test, and contribute to NeMo Fabric.
 
 ## Roadmap
 
