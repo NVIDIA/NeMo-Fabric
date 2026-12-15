@@ -7,10 +7,7 @@
   },
   "runner": {
     "module": "nemo_fabric_test_adapters.hermes_shim.adapter",
-    "cwd": ".",
-    "env": {
-      "PYTHONPATH": "adapters/hermes-shim/src"
-    }
+    "cwd": "."
   },
   "settings_schema": {
     "type": "object",

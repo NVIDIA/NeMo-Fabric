@@ -25,10 +25,10 @@ from nemo_fabric import Fabric
 from nemo_fabric import FabricConfig
 from nemo_fabric import RunRequest
 
-from examples.langgraph_custom_agent.consumer.config import public_config
-from examples.langgraph_custom_agent.consumer.config import with_relay
-from examples.langgraph_custom_agent.consumer.config import with_url_inspector_mcp
-from examples.langgraph_custom_agent.consumer.config import PUBLIC_DEFAULT_MODEL
+from .config import public_config
+from .config import with_relay
+from .config import with_url_inspector_mcp
+from .config import PUBLIC_DEFAULT_MODEL
 
 ADAPTER_ROOT = Path(__file__).resolve().parents[1] / "adapter"
 TASK_ROOT = "/opt/fabric/examples/langgraph_custom_agent"

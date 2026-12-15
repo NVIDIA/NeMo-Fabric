@@ -13,7 +13,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import sys
 
 import pytest
 from nemo_fabric import (
@@ -37,14 +36,14 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.mark.parametrize("location", ["host", "openshell"])
-async def test_response_limit_matrix(tmp_path, location):
+async def test_response_limit_matrix(tmp_path, location, python_adapter_environment):
     descriptor_path = ROOT / "tests/e2e/response-limits.fabric-adapter.json"
     descriptor = json.loads(descriptor_path.read_text())
     if location == "host":
         descriptor["runner"] = {
             "module": "response_limits_adapter",
-            "python": sys.executable,
-            "cwd": str(ROOT / "tests/e2e"),
+            "python": str(python_adapter_environment(ROOT / "tests/e2e")),
+            "cwd": str(tmp_path),
         }
         descriptor_path = tmp_path / "limits.fabric-adapter.json"
         descriptor_path.write_text(json.dumps(descriptor))

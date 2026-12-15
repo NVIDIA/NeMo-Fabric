@@ -24,11 +24,11 @@ async def run_copy(client: Fabric, fixture_agent: Path, root: Path, name: str) -
     return await client.run(hermes_shim_config(), base_dir=agent, input=f"hello from {name}")
 
 
-async def test_sdk_concurrency(hermes_shim_agent_dir_src: Path, tmp_path: Path):
+async def test_sdk_concurrency(hermes_shim_agent_dir: Path, tmp_path: Path):
     client = Fabric()
     first, second = await asyncio.gather(
-        run_copy(client, hermes_shim_agent_dir_src, tmp_path, "agent-one"),
-        run_copy(client, hermes_shim_agent_dir_src, tmp_path, "agent-two"),
+        run_copy(client, hermes_shim_agent_dir, tmp_path, "agent-one"),
+        run_copy(client, hermes_shim_agent_dir, tmp_path, "agent-two"),
     )
 
     assert first["status"] == "succeeded"

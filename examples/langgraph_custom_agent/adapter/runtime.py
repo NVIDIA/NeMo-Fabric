@@ -17,16 +17,16 @@ from nemo_fabric_adapter_contract.models import RuntimeContext
 from nemo_fabric_adapters.common import lifecycle
 from nemo_fabric_adapters.common import utils as common_utils
 
-from examples.langgraph_custom_agent.adapter.configuration import (
+from .configuration import (
     DEFAULT_MAX_HISTORY_ENTRIES,
 )
-from examples.langgraph_custom_agent.adapter.configuration import (
+from .configuration import (
     resolve_agent_dependencies,
 )
-from examples.langgraph_custom_agent.adapter.mcp import resolve_url_inspector
-from examples.langgraph_custom_agent.adapter.telemetry import observe_invocation
-from examples.langgraph_custom_agent.agent.graph import Assessment
-from examples.langgraph_custom_agent.agent.graph import build_email_phishing_graph
+from .mcp import resolve_url_inspector
+from .telemetry import observe_invocation
+from ..agent.graph import Assessment
+from ..agent.graph import build_email_phishing_graph
 
 
 def main() -> None:

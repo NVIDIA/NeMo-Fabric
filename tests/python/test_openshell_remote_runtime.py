@@ -36,16 +36,15 @@ FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/openshell_echo"
 
 
 @pytest.fixture(name="remote_config")
-def remote_config_fixture(tmp_path, monkeypatch):
+def remote_config_fixture(tmp_path, monkeypatch, python_adapter_environment):
     task = tmp_path / "task"
     task.mkdir()
     shutil.copy(FIXTURE / "agent.py", task / "echo_adapter.py")
     descriptor = json.loads((FIXTURE / "echo.fabric-adapter.json").read_text())
     descriptor["runner"] = {
         "module": "echo_adapter",
-        "python": sys.executable,
+        "python": str(python_adapter_environment(task)),
         "cwd": str(task),
-        "env": {"PYTHONPATH": str(task)},
     }
     (task / "echo.fabric-adapter.json").write_text(json.dumps(descriptor))
     (task / "workspace").mkdir()

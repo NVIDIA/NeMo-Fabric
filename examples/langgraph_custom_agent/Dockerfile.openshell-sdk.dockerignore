@@ -14,3 +14,5 @@
 **/dist
 examples/langgraph_custom_agent/artifacts
 examples/langgraph_custom_agent/results
+examples/langgraph_custom_agent/*.egg-info
+examples/langgraph_custom_agent/build

@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nemo-fabric-example-langgraph"
+version = "0.0.0"
+description = "Source example for the NeMo Fabric LangGraph adapter"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+classifiers = ["Private :: Do Not Upload"]
+
+[tool.setuptools]
+packages = [
+    "nemo_fabric_example_langgraph",
+    "nemo_fabric_example_langgraph.adapter",
+    "nemo_fabric_example_langgraph.agent",
+    "nemo_fabric_example_langgraph.consumer",
+    "nemo_fabric_example_langgraph.mcp",
+]
+package-dir = {"nemo_fabric_example_langgraph" = "."}
+
+[tool.setuptools.package-data]
+"nemo_fabric_example_langgraph" = ["*.yaml"]
+"nemo_fabric_example_langgraph.adapter" = ["*.json"]

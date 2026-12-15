@@ -91,6 +91,8 @@ Validate descriptor schemas without importing adapter code. Keep all schema
 references local to the descriptor document; do not rely on HTTP or file
 references.
 
+Install Python runner modules in the selected interpreter's environment (editable installs are supported); do not rely on working-directory imports, `PYTHONPATH`, or user site-packages.
+
 ## Package Discovery Metadata
 
 Install the descriptor in the standard shared-data location. For setuptools:

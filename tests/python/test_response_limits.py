@@ -35,7 +35,7 @@ def test_transport_formula_matches_the_shared_rust_fixture():
 
 
 @pytest.fixture
-def local_response_limit_config(tmp_path):
+def local_response_limit_config(tmp_path, python_adapter_environment):
     from nemo_fabric import FabricConfig
 
     root = Path(__file__).parents[2]
@@ -44,9 +44,8 @@ def local_response_limit_config(tmp_path):
     )
     descriptor["runner"] = {
         "module": "response_limits_adapter",
-        "python": sys.executable,
+        "python": str(python_adapter_environment(root / "tests/e2e")),
         "cwd": str(root / "tests/e2e"),
-        "env": {"PYTHONPATH": str(root / "tests/e2e")},
     }
     descriptor_path = tmp_path / "limits.fabric-adapter.json"
     descriptor_path.write_text(json.dumps(descriptor))

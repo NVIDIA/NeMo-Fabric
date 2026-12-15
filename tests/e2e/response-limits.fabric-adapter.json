@@ -5,8 +5,7 @@
   "runner": {
     "module": "response_limits_adapter",
     "python": "/opt/fabric/bin/python",
-    "cwd": "/sandbox/workspace",
-    "env": {"PYTHONPATH": "/opt/fabric/agents/limits"}
+    "cwd": "/sandbox/workspace"
   },
   "requirements": {},
   "config": {"accepts": []},

@@ -16,6 +16,8 @@ README, adapter descriptor when applicable, and a license link to the
 repository license. The `common` package provides shared first-party lifecycle
 and Relay utilities; it is not an adapter descriptor.
 
+Install Python adapter modules and dependencies into the selected interpreter's environment; editable installs are supported. Runners use isolated mode (`-I`), so working-directory imports, `PYTHONPATH`, and user site-packages are unavailable.
+
 ## Build and Test
 
 Run the following commands from the repository root:
