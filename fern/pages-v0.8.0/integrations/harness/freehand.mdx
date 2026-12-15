@@ -1,0 +1,80 @@
+---
+title: "FreeHand"
+description: "Run FreeHand through the NeMo Fabric lifecycle."
+slug: /integrations/harness/freehand
+---
+{/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 */}
+
+Use the `nvidia.fabric.freehand` adapter to run FreeHand through NVIDIA NeMo Fabric. Each runtime keeps one isolated conversation across invocations until you stop it.
+
+> The FreeHand adapter is **experimental**.
+
+## Installation
+
+Install the runtime and adapter, then install FreeHand separately in the adapter environment:
+
+```bash
+pip install 'nemo-fabric[freehand]'
+pip install 'freehand-ai==0.1.2'
+```
+
+NeMo Fabric packages do not install or upgrade FreeHand. Startup checks the installed harness version before creating a session; FreeHand 0.1.2 is the supported release. For a separate adapter environment, install `nemo-fabric-adapters-freehand` and FreeHand there, then point `ADAPTER_PYTHON` to that interpreter. Refer to [Install a Harness Adapter](../../getting-started/install-adapters.mdx) for environment setup.
+
+## Configuration
+
+Select `harness.adapter_id="nvidia.fabric.freehand"`. The [adapter guide](https://github.com/NVIDIA/NeMo-Fabric/blob/v0.8.0/adapters/python/freehand/README.md#supported-configuration) describes the supported fields and links to their schemas.
+
+### Models and Authentication
+
+Configure exactly one model. Its `provider` selects `openai-responses`, `openai-chat`, or `anthropic`; `model` supplies the served model ID. `openai-chat` requires `base_url`.
+
+For API-key access, set `api_key_env` to an environment-variable name containing the credential in the adapter process. For an unauthenticated OpenAI-compatible endpoint, provide `base_url` and omit `api_key_env`; no dummy key is needed. An explicit `models.<name>.settings.auth` value takes precedence over this inference. Anthropic requires API-key access. Saved FreeHand credentials and interactive sign-in are not used.
+
+Credentialed remote endpoints require HTTPS. Canonical loopback HTTP is supported for local endpoints and proxies. The adapter guards credential-bearing model redirects and advertises a guarded entry point for FreeHand's native MCP CLI.
+
+### Model Controls
+
+`models.<name>.max_tokens` sets a positive output-token limit for each model request, including requests after tool execution. Omission preserves native defaults. This is separate from the invocation's turn and time limits.
+
+Chat Completions also supports `temperature` (0–2) and `top_p` (0–1). Native model settings include reasoning effort, Responses processing tier, context-window metadata, native API streaming, and Chat request extras. Native API streaming does not change the buffered NeMo Fabric result. Refer to [Models](https://github.com/NVIDIA/NeMo-Fabric/blob/v0.8.0/adapters/python/freehand/README.md#models) for provider-specific settings.
+
+### System Instructions
+
+`instructions.system` supports `replace` and `append`. Append preserves FreeHand's bundled guidance; replace uses the supplied text. Omission preserves the bundled prompt. A supplied instruction without a mode defaults to replace.
+
+Instructions remain literal and are applied at startup, with the same prompt used across invocations. Each runtime has its own prompt and does not import global or project instruction files. Configured skill and MCP discovery notes are appended in either mode and survive compaction.
+
+### Runtime
+
+`runtime.max_turns` limits loop iterations per invocation; omission retains FreeHand's 1,000-iteration default. `runtime.timeout_seconds` sets the total invocation deadline. Deadline expiry aborts native work and requires a new runtime.
+
+FreeHand manages its editable transcript without an additional adapter history cap. Native model context limits still apply. Stop removes temporary session state while preserving collected artifacts and the workspace.
+
+### Harness Settings
+
+`harness.settings` controls native command timeouts, output size, retry behavior, and shell environment inheritance. The model API-key variable is excluded from shell inheritance and assignments. Optional native compaction is disabled by default. Optional artifact capture saves transcripts, journals, and call traces within separate export budgets. Refer to [Harness Settings](https://github.com/NVIDIA/NeMo-Fabric/blob/v0.8.0/adapters/python/freehand/README.md#harness-settings) for the settings table and schema.
+
+### Skills, MCP, and Tools
+
+`skills.paths` selects explicit skill files or directories. FreeHand receives their metadata and reads relevant files through bash.
+
+MCP supports stdio and streamable HTTP through FreeHand's native commands, rather than registering each MCP tool with the model API. Server configuration supplies the initial connections; native commands can modify the runtime-private configuration. Use the global bash policy to enable or disable command access.
+
+## Limitations
+
+- FreeHand requires Linux or macOS with POSIX bash. Local commands run with the adapter user's permissions; select an isolated environment when needed.
+- Results are buffered, and each runtime permits one active invocation.
+- Sampling overrides for Responses and Anthropic are not supported.
+- Per-MCP-server tool filters and managed MCP authentication are rejected because the command-based route does not enforce those contracts.
+- Cancellation/steering, cold resume, native interfaces, Relay, and NeMo Fabric event streaming are not supported.
+
+## Examples
+
+- [Two-turn SDK lifecycle](https://github.com/NVIDIA/NeMo-Fabric/blob/v0.8.0/adapters/python/freehand/README.md#start-invoke-and-stop): Start a runtime, retain a codename across invocations, and stop it.
+- [Code review](https://github.com/NVIDIA/NeMo-Fabric/blob/v0.8.0/examples/code_review_agent/README.md#freehand-variant): Run locally with review instructions, an explicit skill, and native bash.
+- [Code review in OpenShell](https://github.com/NVIDIA/NeMo-Fabric/blob/v0.8.0/examples/code_review_agent/README.md#run-freehand-in-openshell): Run in a managed sandbox with either environment ownership mode and collected native artifacts.
+- [Harbor calculator](https://github.com/NVIDIA/NeMo-Fabric/tree/v0.8.0/examples/harbor/calculator/freehand): Run the calculator task with its verifier.
+- [Harbor SWE-Bench](https://github.com/NVIDIA/NeMo-Fabric/blob/v0.8.0/examples/harbor/swebench/README.md#freehand): Run the Django task with its verifier.
+
+The Harbor profiles select `nemo_fabric.integrations.harbor:FabricAgent`, the bridge packaged with this NeMo Fabric checkout. Follow their installation instructions to use the same NeMo Fabric wheels on the host and task. These profiles use Harbor's task environment, not OpenShell. Inspect integration status, native artifacts, and task reward independently.

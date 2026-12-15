@@ -7,11 +7,11 @@ slug: /integrations/harness-integrations/hermes-terminal-tui
 {/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 SPDX-License-Identifier: Apache-2.0 */}
 
-Start with [hermes.mdx](./hermes.mdx) for shared setup and an overview of all four invocation paths.
+Start with the [Hermes overview](./hermes.mdx) for shared setup and an overview of the invocation paths.
 
-NVIDIA NeMo Fabric's terminal path attaches a prebuilt Hermes terminal renderer to a runtime-owned TUI service. This fourth client path shares the dashboard's execution backend; it does not create a fourth backend or invoke the embedded SDK agent.
+NVIDIA NeMo Fabric's terminal path attaches a prebuilt Hermes terminal renderer to a runtime-owned TUI service. Terminal and browser clients share the same TUI service and use native conversations separate from the embedded SDK agent.
 
-**Experimental terminal interface:** The `interfaces.terminal` configuration, including `terminal.port`, the `tui.json` and `tui.token` attachment files, and the `nemo_fabric_adapters.hermes.terminal` helper may change as NeMo Fabric adopts the [launcher contract in #579](https://github.com/NVIDIA/NeMo-Fabric/issues/579). Compatibility across releases is not guaranteed for these surfaces.
+**Experimental terminal interface:** Before NeMo Fabric 1.0, the `interfaces.terminal` configuration, including `terminal.port`, the `tui.json` and `tui.token` attachment files, and the `nemo_fabric_adapters.hermes.terminal` helper may change without backward compatibility guarantees. Refer to [Stability Criteria](#stability-criteria) for the requirements for a stable interface.
 
 ## Installation
 
@@ -33,7 +33,7 @@ The helper uses `HERMES_TUI_DIR/dist/entry.js` when configured; otherwise it loo
 
 ## Configuration
 
-Combine normalized model/workspace/Relay configuration with these harness settings:
+Combine the model and workspace configuration from the [SDK example](./hermes-sdk.mdx#configure-the-adapter) with these harness settings:
 
 ```python
 settings = {
@@ -42,11 +42,13 @@ settings = {
 }
 ```
 
+Apply `settings` to `config.harness.settings` and follow [Start and Stop a Runtime](./hermes.mdx#start-and-stop-a-runtime). Keep that runtime running while terminal clients are attached.
+
 Terminal-only mode starts `hermes serve --isolated`, which runs the backend without serving the browser dashboard. If dashboard is also enabled, give it the same port: the terminal attaches to that existing service instead. API, if enabled, needs a distinct port. SDK remains enabled by default unless explicitly disabled.
 
 ## Authentication
 
-After readiness, the adapter publishes owner-only attachment files under `<artifact root>/.fabric/hermes/runtimes/<runtime-id>/interfaces/`: `tui.json` describes the port/mode/workspace, and `tui.token` contains the TUI backend credential.
+After readiness, the adapter publishes owner-only attachment files in the runtime's [Hermes home](./hermes.mdx#shared-runtime-home), under `interfaces/`: `tui.json` describes the port/mode/workspace, and `tui.token` contains the TUI backend credential.
 
 The attachment helper reads these files, verifies backend authentication, and passes an authenticated WebSocket URL through the environment. The native terminal renderer presents the credential when connecting. The token is not placed in command arguments or entered manually.
 
@@ -54,12 +56,46 @@ This credential is shared with the browser dashboard when both use the same TUI 
 
 ## Attach and Detach
 
-Run the helper from an interactive terminal with the Hermes interpreter. The [runnable example](https://github.com/NVIDIA/NeMo-Fabric/blob/v0.8.0/examples/interfaces/hermes/README.md#4-terminal-tui) prints the exact attachment command using that runtime's descriptor. The helper executes the prebuilt renderer against the managed backend and never falls back to spawning an unmanaged backend.
+Keep the runtime running and open another interactive terminal. Use the Hermes interpreter to run the attachment helper, replacing the path with the `tui.json` in your runtime's [Hermes home](./hermes.mdx#shared-runtime-home):
 
-Terminal clients start independent native conversations by default. Detaching leaves the backend/runtime running; it is not an instruction to cancel a turn. The runtime owner stops its backend and removes attachment files. Same-conversation multi-client control and detach during active work require explicit qualification; use the runtime owner's stop action for final cleanup.
+```bash
+"$ADAPTER_PYTHON" -m nemo_fabric_adapters.hermes.terminal --connection "/path/to/Hermes-home/interfaces/tui.json"
+```
+
+The [runnable example](https://github.com/NVIDIA/NeMo-Fabric/blob/v0.8.0/examples/interfaces/hermes/README.md#4-terminal-tui) prints the exact command for its runtime. The helper uses the prebuilt renderer and connects to the managed backend.
+
+Terminal clients start independent native conversations by default. Detaching leaves the backend/runtime running; it is not an instruction to cancel a turn. The runtime owner stops the backend; refer to [Stop With a Terminal Attached](#stop-with-a-terminal-attached) for client behavior and attachment-file cleanup. Same-conversation multi-client control and detach during active work require explicit qualification; use the runtime owner's stop action for final cleanup.
+
+## Stop With a Terminal Attached
+
+Stopping the runtime does not close attached terminal clients, because each client is the user's own process. Before stop returns, it does the following:
+
+- Stops the TUI backend, interrupting any active turn. A turn still waiting for the model can end without a reply.
+- Tries to remove `tui.json` and `tui.token`.
+
+An attached terminal stays open, reports that its connection to Hermes was lost, and keeps trying to reconnect. Each runtime issues a new credential, so the client cannot reach a later runtime, even one on the same port. Close the client, then attach again using the new runtime's `tui.json`.
+
+With `runtime.keep_state`, Hermes retains whatever conversation history it saved before shutdown. For example, a turn interrupted while waiting for the model can leave its prompt in history without an assistant reply. Stopping does not undo tool work or output already produced.
+
+Removing the attachment files is best-effort:
+
+- If a file cannot be removed, for example because the `interfaces` folder is not writable, stop logs the error and still returns.
+- After a successful stop, calling `Runtime.stop()` again is a no-op and does not retry file removal.
+- With `runtime.keep_state`, a later runtime that finds a leftover file it cannot remove fails to start with `hermes_interface_cleanup_failed`.
+
+Check the adapter's log output for removal errors, and make the `interfaces` folder writable again before you restart.
 
 ## Results, Relay, and Testing
 
 Terminal output is native; it is not a normalized NeMo Fabric `RunResult`. With Relay enabled, managed agent turns finalize/flush native segments without deleting conversation history. Verify populated ATIF tool steps after each completed turn without detaching or stopping the runtime.
 
 Use the [TUI example](https://github.com/NVIDIA/NeMo-Fabric/blob/v0.8.0/examples/interfaces/hermes/README.md#4-terminal-tui) for manual input, repeated turns, and artifact inspection. Read the [shared limitations](./hermes.mdx#limitations-and-planned-work), including approval policy, shared filesystem access, native activity visibility, and cleanup limits. The initial attachment helper supports local loopback clients; remote discovery and credential transport are outside this iteration.
+
+## Stability Criteria
+
+The terminal interface is experimental, with no backward compatibility guarantees before NeMo Fabric 1.0. A stable interface must meet all of the following criteria:
+
+- **Contract:** Document the supported `interfaces.terminal` settings, `tui.json` descriptor format, `tui.token` handling, and helper options, including `--connection`. Define the compatibility policy when the interface becomes stable.
+- **Transports:** Local loopback attachment is qualified against each pinned Hermes version. Attachment through an OpenShell port forward, currently unqualified, passes the same tests or is excluded from the stable contract.
+- **Tests:** CI runs Hermes's own terminal renderer and browser chat (`/api/pty`) against a managed runtime for each pinned Hermes version. The tests cover a completed turn, refused credentials, and stopping the runtime while a terminal is attached mid-turn, followed by a clean attachment to the next runtime.
+- **Behavior:** Qualify shutdown against [Stop With a Terminal Attached](#stop-with-a-terminal-attached). Document explicit policies for interactive approvals and detaching during an active turn, qualify supported behavior with tests, and list unsupported cases in the [shared limitations](./hermes.mdx#limitations-and-planned-work).

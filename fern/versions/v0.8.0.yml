@@ -71,6 +71,8 @@ navigation:
       path: ../pages-v0.8.0/integrations/harness/skills.mdx
     - page: Requests and Runtimes
       path: ../pages-v0.8.0/sdk/requests-and-runtimes.mdx
+    - page: Steer and Cancel Turns
+      path: ../pages-v0.8.0/sdk/control-active-turns.mdx
     - page: Environments and Shared Services
       path: ../pages-v0.8.0/sdk/environments-and-shared-services.mdx
     - page: Streaming
@@ -132,6 +134,8 @@ navigation:
         path: ../pages-v0.8.0/integrations/harness/hermes/hermes-sdk.mdx
       - page: HTTP API
         path: ../pages-v0.8.0/integrations/harness/hermes/hermes-api.mdx
+      - page: Messaging Channels
+        path: ../pages-v0.8.0/integrations/harness/hermes/hermes-messaging.mdx
       - page: Dashboard
         path: ../pages-v0.8.0/integrations/harness/hermes/hermes-dashboard.mdx
       - page: Terminal TUI
@@ -144,6 +148,8 @@ navigation:
       path: ../pages-v0.8.0/integrations/harness/kiro.mdx
     - page: AWS Strands
       path: ../pages-v0.8.0/integrations/harness/strands.mdx
+    - page: FreeHand
+      path: ../pages-v0.8.0/integrations/harness/freehand.mdx
     - page: mini-SWE-agent
       path: ../pages-v0.8.0/integrations/harness/mini-swe-agent.mdx
     - page: NOOA
@@ -160,12 +166,20 @@ navigation:
         path: ../pages-v0.8.0/integrations/harness/openclaw/openclaw-dashboard.mdx
       - page: Terminal TUI
         path: ../pages-v0.8.0/integrations/harness/openclaw/openclaw-tui.mdx
+      - page: Messaging Channels
+        path: ../pages-v0.8.0/integrations/harness/openclaw/openclaw-messaging.mdx
     - page: OpenHands
       path: ../pages-v0.8.0/integrations/harness/openhands.mdx
     - page: OpenCode
       path: ../pages-v0.8.0/integrations/harness/opencode.mdx
-    - page: Pi
-      path: ../pages-v0.8.0/integrations/harness/pi.mdx
+    - section: Pi
+      collapsed: true
+      path: ../pages-v0.8.0/integrations/harness/pi/pi.mdx
+      contents:
+      - page: SDK
+        path: ../pages-v0.8.0/integrations/harness/pi/pi-sdk.mdx
+      - page: Terminal TUI
+        path: ../pages-v0.8.0/integrations/harness/pi/pi-tui.mdx
     - page: Qwen Code
       path: ../pages-v0.8.0/integrations/harness/qwen.mdx
     - page: Remote Agent
@@ -219,6 +233,10 @@ navigation:
       path: ../pages-v0.8.0/reference/api/python-library-reference/nemo_fabric.capabilities.md
     - page: Runtime Health
       path: ../pages-v0.8.0/reference/api/python-library-reference/nemo_fabric.check.md
+    - page: Cancel an Active Turn
+      path: ../pages-v0.8.0/reference/api/python-library-reference/nemo_fabric.cancel.md
+    - page: Steer an Active Turn
+      path: ../pages-v0.8.0/reference/api/python-library-reference/nemo_fabric.steer.md
     - page: Runtime
       path: ../pages-v0.8.0/reference/api/python-library-reference/nemo_fabric.runtime.md
     - page: Service
