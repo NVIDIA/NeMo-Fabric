@@ -473,8 +473,7 @@ egress to its DNS hostname, and provide its credential through
 `OPENAI_API_KEY`. OpenShell 0.1.2 rejects IP-literal endpoints for
 policy-controlled TCP; for a private service, use a hostname that resolves to
 the service from the sandbox and scope the profile's `allowed_ips` to its
-address (for example, `10.0.0.10/32`). A local inference URL that uses an IP
-literal cannot be used directly through this OpenShell policy path.
+address (for example, `10.0.0.10/32`).
 
 The [custom LangGraph example](../langgraph_custom_agent/README.md#run-the-custom-agent-in-openshell) uses the same SDK and launcher with an application-owned agent and dedicated adapter.
 
@@ -485,3 +484,79 @@ The example's `config.runtime.response_limits` accepts the normalized
 for every harness, on the host or inside OpenShell. Increase the per-file and
 aggregate artifact byte budgets together when returning large screenshots.
 Check `result.status` and `result.error` before consuming output or artifact paths.
+
+## FreeHand Variant
+
+Install the adapter and the separately managed harness in the host environment, export `NVIDIA_API_KEY`, and run from the repository root:
+
+```bash
+uv pip install --python .venv/bin/python 'nemo-fabric[freehand]' 'freehand-ai==0.1.2'
+ADAPTER_PYTHON="$PWD/.venv/bin/python" \
+  .venv/bin/python -m examples.code_review_agent --variant freehand
+```
+
+For a separate adapter environment, install the adapter and FreeHand there and point `ADAPTER_PYTHON` to its interpreter instead. The consumer still runs with `.venv/bin/python`.
+
+This variant appends review instructions, loads the explicit code-review skill, allows native bash, and sets temperature, top-p, output-token and retry limits. Use `--model`, `--base-url`, and `--api-key-env` for an authenticated self-hosted endpoint, or `--model-auth none` for an unauthenticated service without a dummy key. MCP can be composed through the Python configuration; native interfaces, Relay, and NeMo Fabric event streaming are not supported. Refer to the [FreeHand adapter guide](../../adapters/python/freehand/README.md) for lifecycle limits.
+
+### Run FreeHand in OpenShell
+
+This example runs two review turns in one FreeHand conversation inside an OpenShell sandbox. The launcher supports both caller-owned and NeMo Fabric-owned environments and collects native execution artifacts on the host.
+
+#### Prerequisites
+
+Complete the [OpenShell launcher setup](../openshell/README.md). Run the following commands from the repository root. If your installed NeMo Fabric host environment is not `.tmp/host-stack-tests`, set `UV_PROJECT_ENVIRONMENT` to its path.
+
+Choose a model endpoint reachable from the sandbox and use the exact model ID that it serves.
+
+#### Run Without an API Key
+
+Set the model connection and launch the example:
+
+```bash
+export OPENSHELL_CODE_REVIEW_MODEL="your-served-model"
+export OPENSHELL_CODE_REVIEW_BASE_URL="http://your-model-host:8000/v1"
+export OPENSHELL_CODE_REVIEW_AUTH=none
+bash examples/openshell/run-demo.sh \
+  examples/code_review_agent/demo-openshell-freehand-sdk.sh
+```
+
+No dummy API key is required. The launcher generates a network policy for this endpoint; it accepts a hostname or an explicit IP address. The policy lists the harness Python interpreters. OpenShell also matches process ancestors, so commands launched by the harness can still use that destination. Such calls are outside FreeHand's model-call tracing and usage accounting.
+
+To customize the run:
+
+- Set `OPENSHELL_EXAMPLE_MODE=caller_owned` or `fabric_owned` to select one ownership mode; the default runs both.
+- Set `OPENSHELL_CODE_REVIEW_POLICY` to a policy file when the task needs additional network destinations or different filesystem access. This policy controls the environment, not individual MCP tools.
+
+#### Use an API Key
+
+Use an HTTPS model endpoint and the [provider profile setup](#run-hermes-in-openshell). Before launching the same command, set:
+
+- `OPENSHELL_CODE_REVIEW_AUTH=api_key`.
+- `OPENSHELL_CODE_REVIEW_MODEL` and `OPENSHELL_CODE_REVIEW_BASE_URL` for the provider.
+- `NVIDIA_API_KEY` for the default NVIDIA profile, or `OPENSHELL_MODEL_PROVIDER_PROFILE` and `OPENAI_API_KEY` for a custom profile.
+
+The default profile targets NVIDIA's HTTPS endpoint on port 443. OpenShell supplies a shadow credential to the sandbox; the real credential stays with the provider mechanism. A custom profile must also secure the external connection carrying the credential. The unauthenticated HTTP example above is not suitable for sending a credential to a remote service.
+
+#### Results and Cleanup
+
+The launcher writes reports under `.tmp/code-review-freehand/` and collects declared native artifacts. Inspect both reviews in each report: the second turn should recall the first turn's review tag.
+
+Each invocation has a 900-second deadline. Command timeouts and retry behavior use FreeHand's native defaults. Relay and NeMo Fabric event streaming are not supported.
+
+For NeMo Fabric-owned environments, release deletes the sandbox. For caller-owned environments, release detaches; the launcher then deletes the sandbox it created.
+
+#### Optional Native Qualification
+
+After building the FreeHand example image, select an endpoint that accepts unauthenticated Chat Completions requests. This fixture always uses `auth="none"`, including when the code-review example used API-key access.
+
+Set `UV_PROJECT_ENVIRONMENT` to the installed NeMo Fabric host environment, then install the test dependencies and run:
+
+```bash
+export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-$PWD/.tmp/host-stack-tests}"
+uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" --group test
+OPENSHELL_CODE_REVIEW_AUTH=none OPENSHELL_EXAMPLE_MODE=fabric_owned \
+  bash examples/openshell/run-demo.sh tests/e2e/openshell-freehand-workload.sh
+```
+
+Keep the model connection variables set. The fixture checks MCP transports, environment policy enforcement, warm context, separate runtimes, busy-stop behavior, and invocation deadlines. It uses only nonsecret MCP header markers and saves native evidence and a qualification report.
