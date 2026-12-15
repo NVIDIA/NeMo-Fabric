@@ -429,6 +429,8 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
             timeout_details(error.get("details"))
             if error["code"] in ("timeout", "invocation_deadline_elapsed")
             and error["stage"] == "invoke"
+            else start_failure_details(error.get("details"))
+            if error["code"] == "start_failed" and error["stage"] == "start"
             else {}
         )
         if details:

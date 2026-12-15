@@ -389,6 +389,40 @@ async def test_client_keeps_the_error_cause_from_the_server(
     assert "PRIVATE" not in str(response)
 
 
+async def test_cleaned_up_start_failure_crosses_the_bridge_and_can_be_retried(
+    host, host_request, mock_fabric, runtime_factory, socket_path
+):
+    mock_fabric.start_runtime.side_effect = FabricRuntimeError(
+        "PRIVATE channel detail",
+        stage="start",
+        code="openclaw_channel_start_timeout",
+        retryable=True,
+        details={"accounts": [{"channel": "slack", "account_id": "PRIVATE"}]},
+    )
+
+    async def peer(reader, writer):
+        request = protocol.decode_object(await reader.readline())
+        writer.write(protocol.encode_response(await host.handle(request)))
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_unix_server(peer, path=socket_path)
+    async with server:
+        failed = await transport.client(host_request("start"), socket_path=socket_path)
+        assert failed["error"]["code"] == "start_failed"
+        assert failed["error"]["effects"] == "unknown"
+        assert failed["error"]["details"] == {
+            "cause_code": "openclaw_channel_start_timeout",
+            "retryable": True,
+        }
+        assert "PRIVATE" not in str(failed)
+        mock_fabric.start_runtime.side_effect = None
+        mock_fabric.start_runtime.return_value = runtime_factory("runtime-retried")
+        retried = await transport.client(host_request("start"), socket_path=socket_path)
+    assert retried["status"] == "succeeded"
+    assert mock_fabric.start_runtime.await_count == 2
+
+
 @pytest.mark.parametrize(
     ("message", "expected"),
     [
