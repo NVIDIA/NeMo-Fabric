@@ -274,7 +274,8 @@ async def test_failed_operation_omits_a_cause_that_is_not_an_identifier(
 async def test_cleaned_up_start_failure_keeps_its_code_and_allows_a_retry(
     host, host_request, mock_fabric, runtime_factory, retryable
 ):
-    # Fabric stopped the adapter host and its children, so nothing is running.
+    # Fabric stopped the adapter host and its children, so nothing is running,
+    # but the harness may already have served a turn or changed retained state.
     mock_fabric.start_runtime.side_effect = FabricRuntimeError(
         "PRIVATE channel detail",
         stage="start",
@@ -283,13 +284,13 @@ async def test_cleaned_up_start_failure_keeps_its_code_and_allows_a_retry(
     )
     rejected = await host.handle(host_request("start"))
     assert rejected["error"]["code"] == "start_failed"
-    assert rejected["error"]["effects"] == "none"
+    assert rejected["error"]["effects"] == "unknown"
     assert rejected["error"]["details"] == {
         "cause_code": "openclaw_channel_start_timeout",
         "retryable": retryable,
     }
-    assert rejected["changed"] is False
-    assert not host.has_used_runtime
+    assert rejected["changed"] is None
+    assert host.has_used_runtime
     assert not host.start_uncertain
     assert "PRIVATE" not in str(rejected)
     mock_fabric.start_runtime.side_effect = None

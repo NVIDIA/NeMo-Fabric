@@ -296,11 +296,13 @@ class RuntimeServer:
                             changed, effects = False, "none"
                             raise ProtocolError(error.code, "start") from error
                         if _start_cleaned_up(error):
-                            # The adapter rejected the start, or Fabric
-                            # confirmed its cleanup, so the sandbox can retry.
-                            self.has_used_runtime = previously_used
+                            # Fabric confirmed that the adapter host and its
+                            # children exited, so the sandbox can retry. The
+                            # harness may already have served native turns or
+                            # changed retained state, so effects stay unknown
+                            # and the sandbox stays marked as used. The
+                            # cause code tells the caller cleanup finished.
                             self.start_uncertain = False
-                            changed, effects = False, "none"
                             raise ProtocolError(
                                 "start_failed",
                                 "start",

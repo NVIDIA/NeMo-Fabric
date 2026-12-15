@@ -692,6 +692,13 @@ where
     serde_json::to_string_pretty(value).map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
+/// Convert JSON-serializable metadata into a Python value.
+fn json_value<'py, T: serde::Serialize>(py: Python<'py>, value: &T) -> PyResult<Bound<'py, PyAny>> {
+    let encoded =
+        serde_json::to_string(value).map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    py.import("json")?.call_method1("loads", (encoded,))
+}
+
 fn to_py_error(error: nemo_fabric_core::FabricError) -> PyErr {
     let session_code = match &error {
         FabricError::Session { code, .. } => Some((code.as_str(), false)),
@@ -710,23 +717,42 @@ fn to_py_error(error: nemo_fabric_core::FabricError) -> PyErr {
         return Python::attach(|py| {
             let exception = PyRuntimeError::new_err(error.to_string());
             let _ = exception.value(py).setattr("code", code);
-            let _ = exception.value(py).setattr("retryable", retryable);
+            // An adapter's session error keeps the adapter's retryability
+            // and metadata.
+            if let FabricError::AdapterLifecycleOperation {
+                retryable: adapter_retryable,
+                metadata,
+                ..
+            } = &error
+            {
+                let _ = exception
+                    .value(py)
+                    .setattr("retryable", retryable || *adapter_retryable);
+                if !metadata.is_empty()
+                    && let Ok(details) = json_value(py, metadata)
+                {
+                    let _ = exception.value(py).setattr("details", details);
+                }
+            } else {
+                let _ = exception.value(py).setattr("retryable", retryable);
+            }
             exception
         });
     }
     match &error {
-        FabricError::AdapterLifecycleOperation { code, metadata, .. }
-            if code == "host_timeout" || code == "timeout" =>
-        {
+        FabricError::AdapterLifecycleOperation {
+            code,
+            retryable,
+            metadata,
+            ..
+        } if code == "host_timeout" || code == "timeout" => {
             let timeout = PyTimeoutError::new_err(error.to_string());
             Python::attach(|py| {
                 let attachment = (|| -> PyResult<()> {
-                    let details = py.import("json")?.call_method1(
-                        "loads",
-                        (serde_json::to_string(metadata)
-                            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?,),
-                    )?;
-                    timeout.value(py).setattr("details", details)
+                    timeout.value(py).setattr("retryable", *retryable)?;
+                    timeout
+                        .value(py)
+                        .setattr("details", json_value(py, metadata)?)
                 })();
                 // Metadata enrichment must not change the timeout classification.
                 match attachment {
@@ -754,10 +780,7 @@ fn to_py_error(error: nemo_fabric_core::FabricError) -> PyErr {
                 value.setattr("code", code)?;
                 value.setattr("retryable", *retryable)?;
                 if !metadata.is_empty() {
-                    let encoded = serde_json::to_string(metadata)
-                        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
-                    let details = py.import("json")?.call_method1("loads", (encoded,))?;
-                    value.setattr("details", details)?;
+                    value.setattr("details", json_value(py, metadata)?)?;
                 }
                 Ok(())
             }) {

@@ -13,7 +13,7 @@
 use super::*;
 use crate::config::{DiscoveryConfig, EnvironmentConfig, ResolutionStrategy};
 use crate::environment::{collect_artifacts, command_runtime, command_runtime_with_limits};
-use crate::task_command::{TaskCommand, TaskCommandResponse};
+use crate::task_command::{TaskCommand, TaskCommandResponse, TaskDiagnostic};
 
 pub(super) struct OpenShellRuntimeAdapter;
 
@@ -270,6 +270,27 @@ fn set_start_state(key: &str, state: State) {
         },
     );
 }
+/// Return whether a start rejection names an adapter cause, which the
+/// runtime server reports only after Fabric confirmed the start's cleanup.
+fn cleaned_up_start_failure(error: &TaskDiagnostic) -> bool {
+    error.code == "start_failed"
+        && error
+            .details
+            .get("cause_code")
+            .and_then(Value::as_str)
+            .is_some_and(valid_cause_code)
+}
+/// Release the start reservation after a start whose cleanup Fabric
+/// confirmed, and report the adapter's cause.
+fn release_cleaned_up_start(key: &str, error: TaskDiagnostic) -> FabricError {
+    BINDINGS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(key.to_string())
+        .or_default()
+        .remove(START_KEY);
+    rejection(error, AdapterLifecycleOperation::Start, "unconfirmed")
+}
 fn command_value(
     response: TaskCommandResponse,
     operation: AdapterLifecycleOperation,
@@ -277,28 +298,32 @@ fn command_value(
 ) -> Result<Value> {
     match response {
         TaskCommandResponse::Returned { value } => Ok(value),
-        TaskCommandResponse::Rejected { error } => {
-            // A failed start names the adapter's own code and retryability.
-            let cause = (error.code == "start_failed")
-                .then(|| error.details.get("cause_code").and_then(Value::as_str))
-                .flatten()
-                .filter(|code| valid_cause_code(code))
-                .map(str::to_string);
-            let retryable = cause.is_some()
-                && error.details.get("retryable").and_then(Value::as_bool) == Some(true);
-            Err(FabricError::AdapterLifecycleOperation {
-                operation: operation.as_str(),
-                runtime_id: runtime_id.to_string(),
-                code: cause.unwrap_or(error.code),
-                retryable,
-                message: format!(
-                    "task command rejected during {} ({} effects)",
-                    error.stage, error.effects
-                ),
-                diagnostics: String::new(),
-                metadata: error.details,
-            })
-        }
+        TaskCommandResponse::Rejected { error } => Err(rejection(error, operation, runtime_id)),
+    }
+}
+fn rejection(
+    error: TaskDiagnostic,
+    operation: AdapterLifecycleOperation,
+    runtime_id: &str,
+) -> FabricError {
+    // A cleaned-up start names the adapter's own code and retryability.
+    let cause = cleaned_up_start_failure(&error)
+        .then(|| error.details.get("cause_code").and_then(Value::as_str))
+        .flatten()
+        .map(str::to_string);
+    let retryable =
+        cause.is_some() && error.details.get("retryable").and_then(Value::as_bool) == Some(true);
+    FabricError::AdapterLifecycleOperation {
+        operation: operation.as_str(),
+        runtime_id: runtime_id.to_string(),
+        code: cause.unwrap_or(error.code),
+        retryable,
+        message: format!(
+            "task command rejected during {} ({} effects)",
+            error.stage, error.effects
+        ),
+        diagnostics: String::new(),
+        metadata: error.details,
     }
 }
 
@@ -448,6 +473,16 @@ impl RuntimeAdapter for OpenShellRuntimeAdapter {
             &command,
             Some(host_start_timeout(plan).as_secs() + 15),
         );
+        // The runtime server names the adapter's cause only after Fabric
+        // confirmed that the failed start's host and children exited. Its
+        // effects stay unknown, since the harness may already have served a
+        // native turn, but nothing runs, so the sandbox can start again.
+        let response = match response {
+            Ok(TaskCommandResponse::Rejected { error }) if cleaned_up_start_failure(&error) => {
+                return Err(release_cleaned_up_start(&key, error));
+            }
+            response => response,
+        };
         if let Ok(TaskCommandResponse::Rejected { error }) = &response
             && error.effects == "none"
             && !matches!(
@@ -1132,7 +1167,7 @@ mod tests {
         ] {
             let response = serde_json::from_value(serde_json::json!({
                 "status": "rejected", "error": {
-                    "code": "start_failed", "stage": "start", "effects": "none",
+                    "code": "start_failed", "stage": "start", "effects": "unknown",
                     "details": details
                 }
             }))
@@ -1150,6 +1185,34 @@ mod tests {
             assert_eq!(actual, code);
             assert_eq!(actual_retryable, retryable);
         }
+    }
+
+    #[test]
+    fn cleaned_up_start_failure_releases_the_start_reservation() {
+        let key = resource_key(&environment()).unwrap();
+        set_state(&key, START_KEY, State::Starting);
+        let diagnostic: TaskDiagnostic = serde_json::from_value(serde_json::json!({
+            "code": "start_failed", "stage": "start", "effects": "unknown",
+            "details": {"cause_code": "openclaw_channel_start_timeout", "retryable": true}
+        }))
+        .unwrap();
+        assert!(cleaned_up_start_failure(&diagnostic));
+        let error = release_cleaned_up_start(&key, diagnostic);
+        assert!(matches!(
+            error,
+            FabricError::AdapterLifecycleOperation { ref code, retryable: true, .. }
+                if code == "openclaw_channel_start_timeout"
+        ));
+        let bindings = BINDINGS.lock().unwrap();
+        assert!(!bindings[&key].contains_key(START_KEY));
+        assert!(!bindings[&key].contains_key(UNKNOWN_START_KEY));
+        drop(bindings);
+        BINDINGS.lock().unwrap().remove(&key);
+        let uncaused: TaskDiagnostic = serde_json::from_value(serde_json::json!({
+            "code": "start_failed", "stage": "start", "effects": "unknown"
+        }))
+        .unwrap();
+        assert!(!cleaned_up_start_failure(&uncaused));
     }
 
     fn environment() -> EnvironmentHandle {

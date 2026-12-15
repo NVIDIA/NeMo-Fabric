@@ -4422,7 +4422,7 @@ mod tests {
     #[tokio::test]
     async fn cleaned_up_start_failure_keeps_only_its_code_and_retryability() {
         let diagnostic = json!({"operation": "start", "status": "failed", "error": {
-            "code": "start_failed", "stage": "start", "effects": "none", "message": "PRIVATE",
+            "code": "start_failed", "stage": "start", "effects": "unknown", "message": "PRIVATE",
             "details": {"cause_code": "openclaw_channel_start_timeout", "retryable": true, "secret": "PRIVATE"}
         }});
         let factory = MockFactory {
@@ -4452,7 +4452,7 @@ mod tests {
         assert_eq!(
             output,
             json!({"status": "rejected", "error": {
-                "code": "start_failed", "stage": "start", "effects": "none",
+                "code": "start_failed", "stage": "start", "effects": "unknown",
                 "details": {"cause_code": "openclaw_channel_start_timeout", "retryable": true}
             }})
         );

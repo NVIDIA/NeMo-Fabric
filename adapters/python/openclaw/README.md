@@ -535,9 +535,12 @@ Before start, NeMo Fabric checks the following:
   credential can reference the `OPENCLAW_*` or `DO_NOT_TRACK` variables that
   NeMo Fabric sets for the Gateway.
 - Account ids follow OpenClaw's normalization: OpenClaw trims and lowercases
-  them, replaces each run of characters other than letters, digits, `_`, and
-  `-` with one `-`, drops leading and trailing `-`, and keeps the first 64
-  characters. So `alerts.east` and `alerts..east` both become `alerts-east`.
+  them. An id that already has only letters, digits, `_`, and `-`, starts with
+  a letter or digit, and has at most 64 characters stays as it is, so
+  `alerts-` keeps its trailing `-`. Any other id has each run of other
+  characters replaced with one `-`, leading and trailing `-` dropped, and only
+  its first 64 characters kept. So `alerts.east` and `alerts..east` both become
+  `alerts-east`.
   Two account ids that normalize to the same id, or an id OpenClaw can't use,
   are rejected.
 - Every binding, and every native `agentId` inside `channels` such as a
