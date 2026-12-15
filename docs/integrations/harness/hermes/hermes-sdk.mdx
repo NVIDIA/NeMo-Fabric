@@ -6,7 +6,7 @@ slug: /integrations/harness-integrations/hermes-sdk
 {/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 SPDX-License-Identifier: Apache-2.0 */}
 
-Start with [hermes.mdx](./hermes.mdx) for shared setup and an overview of the invocation paths.
+Start with the [Hermes overview](./hermes.mdx) for shared setup and an overview of the invocation paths.
 
 NVIDIA NeMo Fabric's Hermes SDK path executes requests through an embedded Hermes `AIAgent` in the adapter host. It returns normalized results and reuses conversation history across ordered invocations.
 
@@ -52,13 +52,97 @@ config = FabricConfig.from_mapping(
 
 Replace the endpoint and model, and provide `MODEL_API_KEY` in the adapter environment before starting. To add native API or browser access, follow the [Hermes invocation paths](./hermes.mdx).
 
-The following rules apply to the normalized configuration:
+The following rules apply to the normalized configuration. Refer to [Hermes Settings](#hermes-settings) for optional native controls:
+
 
 - **System instructions:** Only `instructions.system.mode: replace` is supported.
 - **Tools:** Selectors are Hermes toolset names.
 - **Turn limit:** Use `runtime.max_turns` to control the agent loop.
 
-### Hermes Settings
+## Invoke and Stream
+
+Start the runtime with the configured Hermes interpreter. With `config` from the preceding example, invoke it through the public SDK:
+
+```python
+import asyncio
+
+from nemo_fabric import Fabric
+
+
+async def main():
+    async with await Fabric().start_runtime(config) as runtime:
+        result = await runtime.invoke(input="List the files in the workspace.")
+        print(result.output)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+`Runtime.invoke_stream()` uses Relay-backed event streaming; retrieve its normalized result with `stream.result()`. Refer to [streaming](../../../sdk/streaming.mdx#nemo-relay-streaming) for the SDK usage pattern.
+
+## Lifecycle and Conversations
+
+The embedded SDK agent is enabled by default and initializes during runtime startup, together with its parent session database and SDK-owned MCP connections. SDK initialization errors remain startup errors.
+
+### MCP Availability
+
+Hermes connects to each configured MCP server separately at startup. The runtime can start when some servers are unavailable and keeps the tools from servers that connected.
+
+Each result lists currently failed servers under `output.mcp.unavailable_servers`, with `name`, `transport`, and `reason` (`failed`). A server that has connected or is still connecting is not listed. The adapter logs a warning when a server first becomes unavailable, and each new runtime retries every configured server.
+
+Hermes reports failed connections as error messages that can contain credentials. NeMo Fabric omits those messages, so the report has no `error_type` and records timeouts as `failed`.
+
+Invalid server configuration still fails startup. An OAuth server that cannot be authenticated fails the invocation.
+
+### Conversation Ownership
+
+Ordered SDK invocations reuse the same agent and conversation until stop closes them. API, browser, terminal, and messaging conversations do not execute through this agent or inherit its live history. Use a saved `SessionRef` and retained storage to select the same SDK conversation in a replacement runtime.
+
+Set `harness.settings.sdk.enabled` to `false` only when at least one native interface or messaging channel is enabled. Disabling the embedded Hermes agent does not affect runtime management: your application can still start, check, and stop native interfaces and messaging channels through the NeMo Fabric SDK. SDK invocation returns a failed `RunResult` with the stable error code `hermes_sdk_disabled` and `retryable: false`. This is a configuration mismatch: enable the SDK agent before invoking through the SDK. Native interfaces, messaging channels, and their health checks remain available.
+
+Evaluation consumers, including Harbor, must keep `sdk.enabled: true` (or omit `sdk`). A native-only configuration hosts interfaces or messaging channels; it cannot run SDK evaluation trials. Current adapter metadata and `RunPlan` do not expose this invocation restriction before startup, so metadata-based admission can accept a configuration whose trials will fail. Exposing this restriction before invocation is planned work.
+
+## Resume a Saved SDK Conversation
+
+Enable `runtime.keep_state` and retain the full artifact directory. Save the `SessionRef` returned at startup in caller-owned storage. Pass the saved reference when starting a replacement runtime:
+
+```python
+import asyncio
+
+from nemo_fabric import Fabric, SessionRef
+
+
+async def main():
+    config.runtime.keep_state = True
+    config.runtime.artifacts = "artifacts"
+    fabric = Fabric()
+
+    async with await fabric.start_runtime(config) as first:
+        saved_reference = first.session_ref.to_mapping()
+        await first.invoke(input="Remember the deployment target is staging.")
+
+    async with await fabric.start_runtime(
+        config, session_ref=SessionRef.from_mapping(saved_reference)
+    ) as resumed:
+        result = await resumed.invoke(input="Which deployment target did we choose?")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+The replacement gets a new runtime identifier and restores the selected native conversation. Omitting `session_ref` starts a fresh conversation. A corrected agent name can use the saved reference within the same retained storage. The reference must match the resolved adapter.
+
+Hermes applies its native resume checks, saved prompt, tool selection, and compression history. A missing or incompatible session produces a structured error. If `recovery_warnings` reports an uncertain earlier turn, inspect native and external state before sending a new request with `acknowledge_recovery=True`. NeMo Fabric preserves the conversation, including unfinished requests. The model may act on those requests after acknowledgment. The caller decides whether to continue with that history.
+
+`SessionRef` resume requires `sdk.enabled: true`, which is the default. `RunPlan.capabilities.session_resume` reports the adapter's declared capability. A native-only runtime can retain its Hermes home with `runtime.keep_state` and start without issuing a session reference. Hermes rejects explicit SDK session selection in native-only mode with `session_resume_unsupported` before native startup. API, browser, terminal, and messaging conversations use Hermes's native selection behavior. See the [SDK resume contract](../../../sdk/requests-and-runtimes.mdx#resume-a-hermes-conversation) for storage and recovery details.
+
+## Results and Relay
+
+SDK invocations return normalized NeMo Fabric `RunResult` objects. With Relay enabled, the adapter finalizes and flushes available ATOF/ATIF evidence before returning the result. Native interface responses remain native; see the [normalization comparison](./hermes.mdx#what-nemo-fabric-normalizes).
+
+## Hermes Settings
 
 The descriptor uses closed schemas, so unknown settings are rejected.
 
@@ -78,37 +162,8 @@ The descriptor uses closed schemas, so unknown settings are rejected.
 
 The `auxiliary`, `tools`, and `security` settings apply to all client paths; refer to [Native Harness Controls](./hermes.mdx#native-harness-controls).
 
-Use the [API](./hermes-api.mdx), [dashboard](./hermes-dashboard.mdx), or [terminal TUI](./hermes-tui.mdx) guide for native interface selection.
+Use the [API](./hermes-api.mdx), [dashboard](./hermes-dashboard.mdx), [terminal TUI](./hermes-tui.mdx), or [messaging](./hermes-messaging.mdx) guide to enable other clients.
 
-## Invoke and Stream
-
-Start the runtime with the configured Hermes interpreter. With `config` from the preceding example, invoke it through the public SDK:
-
-```python
-from nemo_fabric import Fabric
-
-async with await Fabric().start_runtime(config) as runtime:
-    result = await runtime.invoke(input="List the files in the workspace.")
-    print(result.output)
-```
-
-`Runtime.invoke_stream()` uses Relay-backed event streaming; retrieve its normalized result with `stream.result()`. Refer to [streaming](../../../sdk/streaming.mdx#nemo-relay-streaming) for the SDK usage pattern.
-
-## Lifecycle and Conversations
-
-The embedded SDK agent is enabled by default and initializes during runtime startup, together with its parent session database and SDK-owned MCP connections. SDK initialization errors remain startup errors.
-
-The runtime starts even when some configured MCP servers are unavailable. Hermes Agent connects each server separately at startup and keeps the tools of the servers that connected. Each result from that runtime lists the servers Hermes Agent currently reports as failed under `output.mcp.unavailable_servers`, with the server `name`, `transport` and `reason` (`failed`). The adapter also writes a warning to standard error when a server first becomes unavailable. The list reflects Hermes Agent's state after each turn: a server that has since connected, or that is still connecting, is not listed, and each new runtime connects every server again. Hermes Agent records only an error message for a failed connection, and error messages are not reported because they can contain URLs, headers or other credentials, so entries have no `error_type` and timeouts are reported as `failed`. Invalid server configuration, such as an unsupported transport or authentication mode, still fails startup, and an OAuth server that cannot be authenticated still fails the invocation.
-
-Ordered SDK invocations reuse the same agent and conversation until stop closes them. API, browser, terminal, and messaging conversations do not execute through this agent or inherit its live history. Use a saved `SessionRef` and retained storage to select the same SDK conversation in a replacement runtime.
-
-Set `harness.settings.sdk.enabled` to `false` only when at least one native interface or messaging channel is enabled. Disabling the embedded Hermes agent does not affect runtime management: your application can still start, check, and stop native interfaces and messaging channels through the NeMo Fabric SDK. SDK invocation returns a failed `RunResult` with the stable error code `hermes_sdk_disabled` and `retryable: false`. This is a configuration mismatch: enable the SDK agent before invoking through the SDK. Native interfaces, messaging channels, and their health checks remain available.
-
-Evaluation consumers, including Harbor, must keep `sdk.enabled: true` (or omit `sdk`). A native-only configuration hosts interfaces or messaging channels; it cannot run SDK evaluation trials. Current adapter metadata and `RunPlan` do not expose this invocation restriction before startup, so metadata-based admission can accept a configuration whose trials will fail. Exposing this restriction before invocation is planned work.
-
-## Results and Relay
-
-SDK invocations return normalized NeMo Fabric `RunResult` objects. With Relay enabled, the adapter finalizes and flushes available ATOF/ATIF evidence before returning the result. Native interface responses remain native; see the [normalization comparison](./hermes.mdx#what-nemo-fabric-normalizes).
 
 ## Health and Limitations
 
@@ -117,30 +172,3 @@ Whenever the SDK agent is enabled, `check()` supports `live`, `active`, and `rea
 With `sdk.enabled: false`, checks observe the enabled native processes, selected messaging channel status, and any API or TUI endpoints, with activity reported as `unknown`. Check native endpoints or interface logs separately to diagnose a native interface in a mixed runtime; a normalized interface health target is planned under [#566](https://github.com/NVIDIA/NeMo-Fabric/issues/566). Checks do not run an agent turn.
 
 Refer to [SDK health checks](../../../sdk/health-checks.mdx) and the [shared limitations](./hermes.mdx#limitations-and-planned-work).
-
-## Resume a Saved SDK Conversation
-
-Enable `runtime.keep_state` and retain the full artifact directory. Save the `SessionRef` returned at startup in caller-owned storage. Pass the saved reference when starting a replacement runtime:
-
-```python
-from nemo_fabric import Fabric, SessionRef
-
-config.runtime.keep_state = True
-config.runtime.artifacts = "artifacts"
-fabric = Fabric()
-
-async with await fabric.start_runtime(config) as first:
-    saved_reference = first.session_ref.to_mapping()
-    await first.invoke(input="Remember the deployment target is staging.")
-
-async with await fabric.start_runtime(
-    config, session_ref=SessionRef.from_mapping(saved_reference)
-) as resumed:
-    result = await resumed.invoke(input="Which deployment target did we choose?")
-```
-
-The replacement gets a new runtime identifier and restores the selected native conversation. Omitting `session_ref` starts a fresh conversation. A corrected agent name can use the saved reference within the same retained storage. The reference must match the resolved adapter.
-
-Hermes applies its native resume checks, saved prompt, tool selection, and compression history. A missing or incompatible session produces a structured error. If `recovery_warnings` reports an uncertain earlier turn, inspect native and external state before sending a new request with `acknowledge_recovery=True`. NeMo Fabric preserves the conversation, including unfinished requests. The model may act on those requests after acknowledgment. The caller decides whether to continue with that history.
-
-`SessionRef` resume requires `sdk.enabled: true`, which is the default. `RunPlan.capabilities.session_resume` reports the adapter's declared capability. A native-only runtime can retain its Hermes home with `runtime.keep_state` and start without issuing a session reference. Hermes rejects explicit SDK session selection in native-only mode with `session_resume_unsupported` before native startup. API, browser, and terminal conversations use Hermes's native selection behavior. See the [SDK resume contract](../../../sdk/requests-and-runtimes.mdx#resume-a-hermes-conversation) for storage and recovery details.
