@@ -1,0 +1,242 @@
+---
+title: OpenClaw Messaging Channels
+description: Connect Telegram, Discord, Slack, Microsoft Teams, or WeChat to an OpenClaw Gateway managed by NVIDIA NeMo Fabric.
+slug: /integrations/harness-integrations/open-claw-messaging
+---
+{/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 */}
+
+Connect OpenClaw to a messaging channel so users can send messages and receive agent replies from their chat application. NVIDIA NeMo Fabric starts and stops the Gateway that hosts the channels. Messaging uses the same configured agent as the SDK, HTTP API, browser, and terminal, without requiring those clients to connect.
+
+## Usage
+
+### Connect Telegram
+
+This walkthrough starts a Telegram bot for one allowed sender. Complete the [shared OpenClaw installation](./openclaw.mdx#install-openclaw-and-the-adapter) first. Telegram is included in the supported OpenClaw package.
+
+#### 1. Create the Bot and Supply Credentials
+
+Use Telegram's BotFather to create a bot and obtain its token. Find your numeric Telegram user ID for the sender allowlist. The [OpenClaw Telegram setup guide](https://docs.openclaw.ai/channels/telegram) describes bot creation and access control.
+
+Set the bot token and model credential in the shell that will launch the runtime:
+
+```bash
+export TELEGRAM_BOT_TOKEN="your-bot-token"
+export MODEL_API_KEY="your-model-api-key"
+```
+
+#### 2. Configure and Start the Runtime
+
+Save the following as `telegram_bot.py`. Replace the model, endpoint, and sender ID. This example uses an OpenAI-compatible model endpoint and disables agent tools for a simple chat test:
+
+```python
+import asyncio
+
+from nemo_fabric import Fabric, FabricConfig
+
+
+config = FabricConfig.from_mapping(
+    {
+        "metadata": {"name": "openclaw-messaging"},
+        "harness": {
+            "adapter_id": "nvidia.fabric.openclaw",
+            "settings": {
+                "agent_id": "assistant",
+                "channel_config": {
+                    "channels": {
+                        "telegram": {
+                            "botToken": {
+                                "source": "env",
+                                "provider": "default",
+                                "id": "TELEGRAM_BOT_TOKEN",
+                            },
+                            "dmPolicy": "allowlist",
+                            "allowFrom": ["tg:123456789"],
+                            "groupPolicy": "disabled",
+                        }
+                    },
+                    "bindings": [
+                        {
+                            "agentId": "assistant",
+                            "match": {"channel": "telegram", "accountId": "*"},
+                            "session": {"dmScope": "per-account-channel-peer"},
+                        }
+                    ],
+                },
+            },
+        },
+        "models": {
+            "default": {
+                "provider": "fabric-model",
+                "model": "your-model",
+                "base_url": "https://MODEL_HOST/v1",
+                "api_key_env": "MODEL_API_KEY",
+            }
+        },
+        "tools": {"enabled": []},
+        "runtime": {"keep_state": True, "artifacts": "./artifacts/messaging"},
+        "environment": {
+            "provider": "local",
+            "workspace": ".",
+            "env_names": ["TELEGRAM_BOT_TOKEN", "MODEL_API_KEY"],
+        },
+    }
+)
+
+
+async def main():
+    async with await Fabric().start_runtime(config):
+        print("Runtime started. Send the bot a message. Press Ctrl+C to stop.")
+        await asyncio.Event().wait()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
+```
+
+Run the script from the directory you want to use as the workspace:
+
+```bash
+python telegram_bot.py
+```
+
+`environment.env_names` forwards the two credentials from the launching process to the runtime. Channel credentials must be environment references, never literal values or file references. Refer to [Environment Values and Forwarding](../../../sdk/configure-agents.mdx#set-environment-values-or-forward-them-by-name) for other deployment environments.
+
+#### 3. Verify a Reply
+
+Open the bot's private chat in Telegram from the account in `allowFrom`, start the chat, and send “Hello.” Confirm that the bot replies. Keep the script running to receive more messages. Press Ctrl+C when finished; the script stops the runtime and its Gateway.
+
+### Connect Other Channels
+
+Replace `channel_config.channels` in the script with the channel settings below, and change the binding's `match.channel` to the channel ID. Keep `agentId` equal to `harness.settings.agent_id`. Forward every referenced credential through `environment.env_names` alongside `MODEL_API_KEY`.
+
+Discord, Slack, Teams, and WeChat need their native plugins when the OpenClaw installation doesn't include them. Prepare the plugin package with its built code and dependencies in the deployment, then add its folder and plugin ID to `harness.settings.plugins`. For example, a prepared Slack plugin uses these settings:
+
+```yaml
+plugins:
+  external:
+    paths: [/opt/openclaw/plugins/slack]
+    entries:
+      slack: { enabled: true }
+```
+
+A path alone does not enable a plugin. NeMo Fabric does not install plugin packages. Refer to [Plugins](./openclaw.mdx#plugins) for deployment requirements.
+
+| Channel ID / Plugin ID | Plugin Package |
+| --- | --- |
+| `discord` | `@openclaw/discord` |
+| `slack` | `@openclaw/slack` |
+| `msteams` | `@openclaw/msteams` |
+| `openclaw-weixin` | `@tencent-weixin/openclaw-weixin` |
+
+#### Discord
+
+Create a Discord bot, enable Message Content Intent, and invite it to your server with the required permissions. The [OpenClaw Discord guide](https://docs.openclaw.ai/channels/discord) covers registration and permissions. Replace the IDs below, forward `DISCORD_BOT_TOKEN`, and use `discord` in the binding:
+
+```yaml
+discord:
+  token: { source: env, provider: default, id: DISCORD_BOT_TOKEN }
+  applicationId: "123456789012345678"
+  dmPolicy: allowlist
+  allowFrom: ["111111111111111111"]
+  groupPolicy: disabled
+```
+
+#### Slack
+
+Create a Slack app, enable Socket Mode and direct-message events, configure the bot scopes, and install it in the workspace. Follow the [OpenClaw Slack guide](https://docs.openclaw.ai/channels/slack) for the app manifest and permissions. Forward `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN`, replace the sender ID, and use `slack` in the binding:
+
+```yaml
+slack:
+  mode: socket
+  botToken: { source: env, provider: default, id: SLACK_BOT_TOKEN }
+  appToken: { source: env, provider: default, id: SLACK_APP_TOKEN }
+  dmPolicy: allowlist
+  allowFrom: ["U0123456789"]
+  groupPolicy: disabled
+```
+
+Socket Mode does not need an inbound HTTP callback. Slack HTTP mode and Telegram webhooks require a public callback route to the managed Gateway's loopback port. NeMo Fabric selects that port within `port_range`; the deployment must provide the route.
+
+#### Microsoft Teams
+
+Register the bot with Microsoft and configure its public HTTPS messaging endpoint. Follow the [OpenClaw Teams guide](https://docs.openclaw.ai/channels/msteams) for registration and permissions. Replace the application, tenant, and sender IDs below, forward `MSTEAMS_APP_PASSWORD`, and use `msteams` in the binding:
+
+```yaml
+msteams:
+  appId: "00000000-0000-0000-0000-000000000001"
+  appPassword: { source: env, provider: default, id: MSTEAMS_APP_PASSWORD }
+  tenantId: "00000000-0000-0000-0000-000000000002"
+  legacyWebhook: { host: "127.0.0.1", port: 3978 }
+  dmPolicy: allowlist
+  allowFrom: ["00000000-0000-0000-0000-000000000003"]
+  groupPolicy: disabled
+```
+
+Route the public messaging endpoint to `http://127.0.0.1:3978/api/messages`, preserving Microsoft's `Authorization` header. This callback listener is separate from the Gateway port. Give each Teams-enabled runtime that shares a host or network namespace its own `legacyWebhook.port` and ingress route. The listener stays on loopback unless you explicitly configure another host.
+
+#### WeChat
+
+WeChat uses QR login state instead of a token environment variable. Load the `openclaw-weixin` plugin, keep `runtime.keep_state=true`, and use `openclaw-weixin` in the binding. Replace the channel settings with:
+
+```yaml
+openclaw-weixin:
+  enabled: true
+```
+
+Before starting the runtime, log in against the same retained home it will use. With the script's artifact directory and `metadata.name`, that home is `./artifacts/messaging/.fabric/state/nvidia.fabric.openclaw/openclaw-messaging`. If you change either setting, adjust the path. Refer to [Retained Agent State](../../../sdk/requests-and-runtimes.mdx#keep-agent-state-across-runtimes) for the storage layout.
+
+Save a separate `wechat-login.json` that loads your prepared plugin:
+
+```json
+{
+  "plugins": {
+    "load": {"paths": ["/opt/openclaw/plugins/openclaw-weixin"]},
+    "entries": {"openclaw-weixin": {"enabled": true}}
+  }
+}
+```
+
+Use absolute paths to the retained home and login configuration, then scan the QR code shown by this command:
+
+```bash
+OPENCLAW_STATE_DIR="/absolute/path/to/artifacts/messaging/.fabric/state/nvidia.fabric.openclaw/openclaw-messaging" \
+OPENCLAW_CONFIG_PATH="/absolute/path/to/wechat-login.json" \
+  openclaw channels login --channel openclaw-weixin
+```
+
+The login command does not need a running Gateway. Without `OPENCLAW_STATE_DIR`, it writes to `~/.openclaw`, which this runtime does not use. Start the runtime after login, then send a message and verify a reply. Tencent's plugin 2.4.8 does not enforce `dmPolicy` or OpenClaw pairing; review the [WeChat access-control limits](https://docs.openclaw.ai/channels/wechat) before connecting an account.
+
+### Configure Accounts and Conversation History
+
+OpenClaw keeps its native field names, including `accounts`, `dmPolicy`, `groupPolicy`, and channel-specific chat rules. OpenClaw validates their shape at startup. The adapter requires every binding and native agent route, such as a Telegram topic's `agentId`, to target the configured `agent_id`.
+
+Use `match.accountId: "*"` to apply a binding to every account of that channel, as the Telegram script does. Omitting `accountId` matches only the default account; named accounts need the wildcard or their own bindings. Put the session scope on each binding that handles direct messages.
+
+Without an override, OpenClaw's `session.dmScope` is `main`, so direct messages from different senders and channels share the agent's main session. The script uses `per-account-channel-peer` to separate direct-message history by bot account, channel, and sender. `per-channel-peer` separates by channel and sender, but not by bot account. Allowlists control who can message the bot; they do not isolate conversation history or access to the shared workspace and tools.
+
+Each enabled account needs its own credentials or credentials inherited from the channel settings. Only the account named `default` can fall back to OpenClaw's native token environment variables. For named accounts, use references to distinct variable names, such as `TELEGRAM_ALERTS_BOT_TOKEN`, rather than `TELEGRAM_BOT_TOKEN`. Two enabled Telegram accounts cannot share a bot token. Named Teams accounts require their own application ID and, unless they use federated authentication, their own password rather than inheriting those from the channel.
+
+## Behavior
+
+- **Configuration:** Channels use the Gateway's configured model, instructions, tools, workspace, and other supported settings. Restart the managed runtime or prepare the service again to change channels, credentials, or access rules.
+- **Conversations and replies:** Channel conversations use OpenClaw sessions separate from SDK invocation sessions. Messages and replies stay in the chat application; they do not use SDK invocations or return `RunResult` objects.
+- **Lifecycle:** A managed runtime stops its channels when it stops. A [prepared service](./openclaw-sdk.mdx#use-a-shared-service) hosts channels until the service is released, independently of connected runtimes. Caller-owned attached Gateways reject `channel_config`; channels configured by their owner keep working.
+- **Startup and health:** Startup waits for every enabled channel account to connect. While channels are enabled, runtime activity is `unknown`; a passing normalized health check does not establish that the Gateway is idle or that a particular message was delivered.
+
+If startup fails, use the reported error to identify the next step:
+
+| Error | Action |
+| --- | --- |
+| `openclaw_channel_unavailable` | Check the account's credentials, access, and login state. |
+| `openclaw_channel_start_timeout` | Check connectivity and whether every configured account appears in Gateway status. |
+| `openclaw_channel_status_unavailable` | Check Gateway logs and whether it can answer channel-status requests. |
+
+## Limitations
+
+- Channels can process messages before all startup checks finish. A failed startup does not guarantee that no reply was sent. If instruction setup fails, a message received before that failure can also run without the configured instruction; startup reports `openclaw_shared_configuration_unavailable`.
+- Channel turns do not provide NeMo Fabric usage or cost reporting. Recording channel turns with [NeMo Relay telemetry](./openclaw.mdx#nemo-relay-telemetry) has not been verified.
+- Native channel permissions and plugin limitations still apply. Verify a real reply after setup; a successful runtime start is not a delivery test.
