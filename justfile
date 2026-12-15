@@ -14,9 +14,9 @@ linux_glibc_version := "2.17"
 # Override only to validate another supported Hermes release, such as v0.22.5.
 hermes_commit := "b200f5bc60e31588ba2cb60e288029c4a54ba5fa"
 
-python_projects := ". sdk/python/nemo-fabric sdk/python/nemo-fabric-runtime sdk/python/nemo-fabric-collector sdk/python/nemo-fabric-adapter-catalog sdk/python/nemo-fabric-evidence adapter-contract/python adapters/python/common adapters/python/claude adapters/python/codex adapters/python/deepagents adapters/python/hermes adapters/python/mini-swe-agent adapters/python/nooa adapters/python/openclaw adapters/python/openhands adapters/python/remote-agent"
+python_projects := ". sdk/python/nemo-fabric sdk/python/nemo-fabric-runtime sdk/python/nemo-fabric-collector sdk/python/nemo-fabric-adapter-catalog sdk/python/nemo-fabric-evidence adapter-contract/python adapters/python/common adapters/python/claude adapters/python/codex adapters/python/deepagents adapters/python/hermes adapters/python/mini-swe-agent adapters/python/freehand adapters/python/nooa adapters/python/openclaw adapters/python/openhands adapters/python/remote-agent"
 
-python_packages := "sdk/python/nemo-fabric sdk/python/nemo-fabric-runtime sdk/python/nemo-fabric-collector sdk/python/nemo-fabric-adapter-catalog sdk/python/nemo-fabric-evidence adapter-contract/python adapters/python/common adapters/python/claude adapters/python/codex adapters/python/deepagents adapters/python/hermes adapters/python/mini-swe-agent adapters/python/nooa adapters/python/openclaw adapters/python/openhands adapters/python/remote-agent"
+python_packages := "sdk/python/nemo-fabric sdk/python/nemo-fabric-runtime sdk/python/nemo-fabric-collector sdk/python/nemo-fabric-adapter-catalog sdk/python/nemo-fabric-evidence adapter-contract/python adapters/python/common adapters/python/claude adapters/python/codex adapters/python/deepagents adapters/python/hermes adapters/python/mini-swe-agent adapters/python/freehand adapters/python/nooa adapters/python/openclaw adapters/python/openhands adapters/python/remote-agent"
 
 # List Python package paths, one per line.
 python-package-paths:
@@ -643,6 +643,11 @@ test-python-harbor python="3.12":
         tests/python/test_provenance_paths.py::test_harbor_disable_control_prevents_host_collection \
         tests/e2e/test_codex.py::test_native_usage_round_trips_to_harbor_without_relay \
         tests/e2e/test_harbor_swebench_task.py tests/e2e/test_nooa_bench_harbor.py
+
+# Run FreeHand tests in an environment with the separately installed harness.
+test-freehand:
+    uv run --no-sync python -c 'from importlib.metadata import version; assert version("freehand-ai") == "0.1.2"'
+    uv run --no-sync pytest tests/adapters/test_freehand*.py tests/e2e/test_freehand.py -q
 
 # Run the Rust workspace test suite using the locked dependency set.
 test-rust:

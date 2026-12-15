@@ -257,8 +257,11 @@ Do not substitute a framework's development-only in-memory checkpointer in a
 production adapter. If the target has no suitable facility, retain the
 adapter-owned history required to construct its next native request.
 
-Bound retained history so a live runtime cannot grow memory or model input
-without limit. When consumers need control, publish a typed adapter-wide
+Bound adapter-owned retained history with documented overflow behavior.
+When the target owns its conversation, preserve its native history management,
+editable context, compaction choices, and defaults. Do not add hidden context
+caps or mandatory diagnostic exports that make transfer budgets constrain
+native conversation state. When consumers need control, publish a typed adapter-wide
 `harness.settings` or target-specific `workflow.settings` field with explicit
 units, defaults, validation bounds, and overflow behavior. Do not overload
 `runtime.max_turns`, which limits one invocation's agent loop.

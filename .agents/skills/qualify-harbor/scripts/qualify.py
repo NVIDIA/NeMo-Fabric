@@ -275,6 +275,7 @@ def unchanged_install(expected: dict, observed: dict) -> bool:
                     "deepagents",
                     "hermes-agent",
                     "mini-swe-agent",
+                    "freehand-ai",
                     "nooa",
                     "nooa-bench",
                     "nooa-cli",
@@ -614,6 +615,15 @@ def make_plan(args: argparse.Namespace) -> dict:
     }
     for adapter_id, record in sorted(catalog["adapters"].items()):
         reason = prerequisites.get(adapter_id, "")
+        if adapter_id == "nvidia.fabric.freehand":
+            if args.bridge != "sdk":
+                reason = (
+                    "Freehand qualification uses the SDK bridge; select --bridge sdk."
+                )
+            elif not args.base_url:
+                reason = "Freehand qualification requires an explicit --base-url."
+            elif args.endpoint_kind == "anthropic-messages" and not args.api_key_env:
+                reason = "Freehand Anthropic qualification requires --api-key-env."
         unsupported = record["descriptor"].get("target_types") == ["workflow"]
         targets = [
             target_id
@@ -634,6 +644,8 @@ def make_plan(args: argparse.Namespace) -> dict:
             reason = f"Codex requires an OpenAI Responses-compatible endpoint; this plan selects {args.endpoint_kind}."
         accepts = record["descriptor"].get("config", {}).get("accepts", [])
         settings = {}
+        if adapter_id == "nvidia.fabric.freehand" and args.bridge == "sdk":
+            settings = {"capture_native_artifacts": True}
         if adapter_id == "nvidia.fabric.codex":
             # Harbor supplies the disposable container boundary; nested bwrap
             # requires user namespaces that many Docker hosts prohibit.
@@ -666,6 +678,15 @@ def make_plan(args: argparse.Namespace) -> dict:
                 if adapter_id == "nvidia.fabric.kiro"
                 else args.api_key_env,
                 "harness_settings": settings,
+                **(
+                    {
+                        "model_provider": "anthropic"
+                        if args.endpoint_kind == "anthropic-messages"
+                        else "openai-chat",
+                    }
+                    if adapter_id == "nvidia.fabric.freehand" and args.bridge == "sdk"
+                    else {}
+                ),
                 "enabled_tools": [
                     "ls",
                     "read_file",
