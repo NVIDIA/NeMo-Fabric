@@ -16,7 +16,11 @@ SPDX-License-Identifier: Apache-2.0
   <img src="assets/fabric-hero.svg" alt="Applications, evaluation systems, and rollout platforms send FabricConfig through the Python SDK to the Rust core, which normalizes configuration, runs harness adapters, and returns RunResult; optional NeMo Relay captures telemetry." width="1000">
 </p>
 
-NeMo Fabric gives applications, evaluation systems, and rollout platforms a consistent interface for running agent harnesses and custom agents.
+**Build once. Configure and run across agent harnesses.**
+
+NVIDIA NeMo Fabric is an open-source framework that provides a unified interface for configuring, validating, and running agents across different agent harnesses.
+
+Developers can integrate once and switch between harnesses such as Claude Code, Codex, OpenHands, and OpenClaw without rewriting their application, evaluation, or training workflows.
 
 - **Compose runs:** Configure models, tools, skills, plugins, MCP servers, subagents, and runtime settings consistently.
 - **Validate before execution:** Detect unsupported configurations before starting a runtime.
@@ -78,6 +82,13 @@ Integrate with NeMo Fabric as a consumer or an agent harness:
 
 [Integration skills](skills/README.md) provide coding-agent guidance for both paths.
 
+## Get Started
+
+Run a code review with LangChain Deep Agents, then switch to Hermes Agent while keeping the same application interface.
+
+1. [Run your first agent](docs/getting-started/quickstart.mdx) — Install NeMo Fabric, configure model access, and run a code review.
+2. [Switch harnesses](docs/getting-started/switch-harnesses.mdx) — Run the same task with Hermes Agent using the same configuration and result-handling pattern.
+
 ## Documentation
 
 - **[Overview](docs/about-nemo-fabric/overview.mdx):** Understand the execution model and key concepts.
@@ -91,9 +102,12 @@ Integrate with NeMo Fabric as a consumer or an agent harness:
 
 Planned areas of development include:
 
-- **Task visibility and control:** Monitor agent progress, guide ongoing work, and manage pauses, approvals, and continuation.
-- **Extensible agents and subagents:** Extend custom tools, skills, and middleware to support richer agent workflows and delegation.
-- **Execution observability:** Provide connected run histories, traces, diagnostics, and retained evidence across successful and failed executions.
-- **Usage, cost, and comparison:** Standardize model-usage accounting, add transparent cost estimates, and enable meaningful comparisons across task attempts.
-- **Broader agent coverage:** Expand supported agents and evaluation workflows, including NOOA Atom and Goose.
-- **Simpler integration and setup:** Improve onboarding, configuration validation, and adapter environment setup.
+- **Execution control and reliability:** Stream responses, monitor progress, steer ongoing executions, manage approvals, and recover interrupted sessions.
+- **Observability and reproducibility:** Capture standardized trajectories, traces, execution histories, and diagnostics across agent harnesses.
+- **Evaluation and training:** Expand integrations for cross-harness benchmarking, trajectory collection, and reinforcement learning rollouts.
+- **Sandboxed execution and access control:** Expand support for isolated execution environments, fine-grained tool permissions, and MCP authentication.
+- **Harness and ecosystem expansion:** Add support for additional harnesses, including NOOA Atom and Goose, alongside richer native interfaces and messaging capabilities.
+- **Usage, performance, and cost comparison:** Standardize token usage, latency, and cost reporting to compare models, harnesses, and agent configurations.
+- **Developer experience:** Simplify adapter installation, discovery, configuration validation, and integration workflows.
+
+Follow our [GitHub milestones](https://github.com/NVIDIA/NeMo-Fabric/milestones) to track upcoming releases and development progress.
