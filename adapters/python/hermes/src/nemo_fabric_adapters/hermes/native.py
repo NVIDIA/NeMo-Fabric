@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from functools import wraps
@@ -146,6 +147,85 @@ def protect_messaging_model_key(home: Path) -> None:
     config.load_env = load_env_without_model_alias
 
 
+def configure_messaging_authorization(
+    settings: dict[str, Any], platforms: tuple[str, ...]
+) -> None:
+    """Use explicit sender allowlists in place of retained pairing grants."""
+    from gateway.authz_mixin import GatewayAuthorizationMixin
+    from gateway.pairing import PairingStore
+
+    restricted = set()
+    group_restricted = set()
+    for platform in platforms:
+        extra = settings["platforms"][platform].get("extra", {})
+        channel = settings.get(platform, {})
+        if any(field in extra or field in channel for field in ("allow_from", "allowed_roles")):
+            restricted.add(platform)
+        if "group_allow_from" in extra or "group_allow_from" in channel:
+            group_restricted.add(platform)
+    if restricted:
+        is_approved = PairingStore.is_approved
+
+        @wraps(is_approved)
+        def managed_approval(store: Any, platform: str, user_id: str) -> bool:
+            return platform not in restricted and is_approved(store, platform, user_id)
+
+        PairingStore.is_approved = managed_approval
+
+    if group_restricted:
+        pairing_store_for = GatewayAuthorizationMixin._pairing_store_for
+
+        @wraps(pairing_store_for)
+        def managed_pairing_store(runner: Any, source: Any) -> Any:
+            platform = source.platform.value if source.platform is not None else None
+            if platform in group_restricted and source.chat_type in {"group", "forum", "channel"}:
+                return None
+            return pairing_store_for(runner, source)
+
+        GatewayAuthorizationMixin._pairing_store_for = managed_pairing_store
+
+    if "slack" in group_restricted:
+        principal_authorized = GatewayAuthorizationMixin._principal_authorized
+
+        @wraps(principal_authorized)
+        def managed_principal(runner: Any, source: Any, **kwargs: Any) -> bool:
+            # Slack submits history checks as "thread" for both channels and DMs.
+            if (
+                getattr(source.platform, "value", None) == "slack"
+                and source.chat_type == "thread"
+                and source.chat_id
+                and not source.chat_id.startswith("D")
+            ):
+                source = replace(source, chat_type="channel")
+            return principal_authorized(runner, source, **kwargs)
+
+        GatewayAuthorizationMixin._principal_authorized = managed_principal
+
+
+def configure_managed_slack_tokens() -> None:
+    """Keep the bundled Slack adapter on the runtime's supplied tokens."""
+    from hermes_cli.plugins import PluginContext
+
+    register_platform = PluginContext.register_platform
+
+    @wraps(register_platform)
+    def managed_register(
+        context: Any, name: str, label: str, adapter_factory: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        if name == "slack" and context.manifest.source == "bundled":
+            module = inspect.getmodule(adapter_factory)
+            if module is None or not hasattr(module, "_load_slack_bot_tokens"):
+                raise RuntimeError("Hermes Slack token loader is unavailable")
+
+            def runtime_tokens(raw_token: str, *, quiet: bool) -> list[str]:
+                return [token.strip() for token in raw_token.split(",") if token.strip()]
+
+            module._load_slack_bot_tokens = runtime_tokens
+        return register_platform(context, name, label, adapter_factory, *args, **kwargs)
+
+    PluginContext.register_platform = managed_register
+
+
 def configure_messaging_gateway() -> None:
     """Use Fabric's startup environment and config instead of retained gateway settings."""
     from agent import secret_scope
@@ -189,9 +269,14 @@ def main() -> None:
     config = AgentConfig.from_mapping(json.loads(options.fabric_config.read_text()))
     home = options.fabric_config.parent.parent
 
-    if configuration.messaging_platforms(configuration._settings(config)):
+    settings = configuration._settings(config)
+    messaging_platforms = configuration.messaging_platforms(settings)
+    if messaging_platforms:
         if arguments[:2] == ["gateway", "run"]:
             configure_messaging_gateway()
+            configure_messaging_authorization(settings, messaging_platforms)
+            if "slack" in messaging_platforms:
+                configure_managed_slack_tokens()
         else:
             protect_messaging_model_key(home)
 

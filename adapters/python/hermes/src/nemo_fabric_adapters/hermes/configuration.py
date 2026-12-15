@@ -265,6 +265,17 @@ def gateway_configuration(
                     if key not in identifier_fields
                 },
             }
+        if name == "slack" and platform_config.get("enabled") is True:
+            slack = settings.get("slack", {})
+            extra = platform_config.get("extra", {})
+            # Hermes reads sender lists from the adapter's extra configuration.
+            platform_config = {
+                **platform_config,
+                "extra": {
+                    **{key: slack[key] for key in ("allow_from", "group_allow_from") if key in slack},
+                    **extra,
+                },
+            }
         platforms[name] = platform_config
     return {
         "platforms": platforms,

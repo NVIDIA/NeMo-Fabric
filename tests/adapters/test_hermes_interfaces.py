@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 
 import pytest
+import yaml
 import requests
 from nemo_fabric import Fabric
 from nemo_fabric import FabricConfig
@@ -506,6 +507,186 @@ def test_managed_messaging_env_survives_reload_and_profile_scope(tmp_path, monke
     assert os.environ["HERMES_HOME"] == str(tmp_path)
     assert os.environ["HERMES_CONFIG_BACKEND"] == "file"
     assert "HERMES_MANAGED_DIR" not in os.environ
+
+
+def test_messaging_allowlist_blocks_retained_pairing_approval(tmp_path, monkeypatch):
+    from gateway.authz_mixin import GatewayAuthorizationMixin
+    from gateway.config import Platform
+    from gateway.pairing import PairingStore
+    from gateway.session import SessionSource
+
+    from nemo_fabric_adapters.hermes.native import configure_messaging_authorization
+
+    os.environ["HERMES_HOME"] = str(tmp_path)
+    os.environ["SLACK_ALLOWED_USERS"] = "U_NEW"
+    os.environ.pop("SLACK_ALLOW_ALL_USERS", None)
+    runner = GatewayAuthorizationMixin()
+    runner.adapters = {}
+    runner.pairing_store = PairingStore()
+    approvals = runner.pairing_store._approved_path("slack")
+    approvals.write_text(json.dumps({"U_OLD": {"user_name": "Previous sender"}}))
+    previous = SessionSource(Platform.SLACK, "D_OLD", user_id="U_OLD")
+    current = SessionSource(Platform.SLACK, "D_NEW", user_id="U_NEW")
+    assert runner._is_user_authorized(previous)
+
+    monkeypatch.setattr(PairingStore, "is_approved", PairingStore.is_approved)
+    configure_messaging_authorization(
+        {"platforms": {"slack": {"enabled": True}}, "slack": {"allow_from": ["U_NEW"]}},
+        ("slack",),
+    )
+
+    assert not runner._is_user_authorized(previous)
+    assert runner._is_user_authorized(current)
+    assert not runner.pairing_store.is_approved("slack", "U_OLD")
+    assert "U_OLD" in json.loads(approvals.read_text())
+
+
+@pytest.mark.parametrize("top_level", [True, False])
+def test_messaging_slack_group_allowlist_keeps_pairing_available_for_dms(
+    tmp_path, monkeypatch, top_level
+):
+    from types import SimpleNamespace
+
+    from gateway.authz_mixin import GatewayAuthorizationMixin
+    from gateway.config import Platform, load_gateway_config
+    from gateway.pairing import PairingStore
+    from gateway.session import SessionSource
+
+    from nemo_fabric_adapters.hermes.native import configure_messaging_authorization
+
+    os.environ["HERMES_HOME"] = str(tmp_path)
+    os.environ["SLACK_BOT_TOKEN"] = "test-slack-token"
+    for name in ("SLACK_ALLOWED_USERS", "SLACK_ALLOW_ALL_USERS", "GATEWAY_ALLOWED_USERS"):
+        os.environ.pop(name, None)
+    allowlist = {"group_allow_from": ["U_NEW"]}
+    settings = {"platforms": {"slack": {"enabled": True}}}
+    if top_level:
+        settings["slack"] = allowlist
+    else:
+        settings["platforms"]["slack"]["extra"] = allowlist
+    native = configuration.gateway_configuration(settings, tmp_path, api_enabled=False)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(native))
+    slack = load_gateway_config().platforms[Platform.SLACK]
+
+    runner = GatewayAuthorizationMixin()
+    runner.adapters = {Platform.SLACK: SimpleNamespace(config=slack)}
+    runner.pairing_store = PairingStore()
+    runner.pairing_store._approved_path("slack").write_text(
+        json.dumps({"U_OLD": {"user_name": "Previous sender"}})
+    )
+    monkeypatch.setattr(
+        GatewayAuthorizationMixin,
+        "_pairing_store_for",
+        GatewayAuthorizationMixin._pairing_store_for,
+    )
+    monkeypatch.setattr(
+        GatewayAuthorizationMixin,
+        "_principal_authorized",
+        GatewayAuthorizationMixin._principal_authorized,
+    )
+    configure_messaging_authorization(settings, ("slack",))
+
+    for chat_type in ("group", "forum", "channel", "thread"):
+        denied = SessionSource(Platform.SLACK, "C_GROUP", chat_type=chat_type, user_id="U_OLD")
+        allowed = SessionSource(Platform.SLACK, "C_GROUP", chat_type=chat_type, user_id="U_NEW")
+        assert not runner._is_user_authorized(denied)
+        assert runner._is_user_authorized(allowed)
+    for chat_type in ("dm", "thread"):
+        assert runner._is_user_authorized(
+            SessionSource(Platform.SLACK, "D_DIRECT", chat_type=chat_type, user_id="U_OLD")
+        )
+
+
+def test_messaging_discord_role_policy_blocks_retained_component_approval(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from gateway.pairing import PairingStore
+    from plugins.platforms.discord.adapter_component_auth import _component_check_auth
+
+    from nemo_fabric_adapters.hermes.native import configure_messaging_authorization
+
+    os.environ["HERMES_HOME"] = str(tmp_path)
+    for name in ("DISCORD_ALLOW_ALL_USERS", "GATEWAY_ALLOW_ALL_USERS", "GATEWAY_ALLOWED_USERS"):
+        os.environ.pop(name, None)
+    store = PairingStore()
+    store._approved_path("discord").write_text(json.dumps({"123": {"user_name": "Previous sender"}}))
+    interaction = SimpleNamespace(user=SimpleNamespace(id=123, roles=[]))
+    assert _component_check_auth(interaction, set(), {999})
+
+    monkeypatch.setattr(PairingStore, "is_approved", PairingStore.is_approved)
+    configure_messaging_authorization(
+        {"platforms": {"discord": {"enabled": True, "extra": {"allowed_roles": ["999"]}}}},
+        ("discord",),
+    )
+
+    assert not _component_check_auth(interaction, set(), {999})
+
+
+def test_messaging_slack_rotates_token_with_retained_state(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from hermes_cli.plugins import PluginContext
+    from plugins.platforms.slack import adapter as slack
+
+    from nemo_fabric_adapters.hermes.native import configure_managed_slack_tokens
+
+    os.environ["HERMES_HOME"] = str(tmp_path)
+    retained = tmp_path / "slack_tokens.json"
+    retained.write_text(json.dumps({"T_TEST": {"token": "retained-token"}}))
+    assert slack._load_slack_bot_tokens("old-token", quiet=True) == [
+        "old-token",
+        "retained-token",
+    ]
+
+    registration = MagicMock(return_value=object())
+    monkeypatch.setattr(PluginContext, "register_platform", registration)
+    monkeypatch.setattr(slack, "_load_slack_bot_tokens", slack._load_slack_bot_tokens)
+    configure_managed_slack_tokens()
+    context = SimpleNamespace(manifest=SimpleNamespace(source="bundled"))
+    check = MagicMock()
+    result = PluginContext.register_platform(
+        context, "slack", "Slack", slack.SlackAdapter, check
+    )
+    assert result is registration.return_value
+    registration.assert_called_once_with(context, "slack", "Slack", slack.SlackAdapter, check)
+
+    assert slack._load_slack_bot_tokens("old-token", quiet=False) == ["old-token"]
+    assert slack._load_slack_bot_tokens("rotated-token", quiet=False) == ["rotated-token"]
+    assert json.loads(retained.read_text()) == {"T_TEST": {"token": "retained-token"}}
+
+
+def test_messaging_slack_registration_only_wraps_bundled_slack(monkeypatch):
+    from types import SimpleNamespace
+
+    from hermes_cli.plugins import PluginContext
+    from plugins.platforms.slack import adapter as slack
+
+    from nemo_fabric_adapters.hermes.native import configure_managed_slack_tokens
+
+    registration = MagicMock(return_value=object())
+    monkeypatch.setattr(PluginContext, "register_platform", registration)
+    load_tokens = slack._load_slack_bot_tokens
+    monkeypatch.setattr(slack, "_load_slack_bot_tokens", load_tokens)
+    configure_managed_slack_tokens()
+    bundled = SimpleNamespace(manifest=SimpleNamespace(source="bundled"))
+    external = SimpleNamespace(manifest=SimpleNamespace(source="user"))
+    check = MagicMock()
+
+    with pytest.raises(RuntimeError, match="Hermes Slack token loader is unavailable"):
+        PluginContext.register_platform(bundled, "slack", "Slack", object, check)
+    registration.assert_not_called()
+
+    for context, name in ((external, "slack"), (bundled, "telegram")):
+        result = PluginContext.register_platform(
+            context, name, name, slack.SlackAdapter, check, trusted_inbound=False
+        )
+        assert result is registration.return_value
+        registration.assert_called_with(
+            context, name, name, slack.SlackAdapter, check, trusted_inbound=False
+        )
+        assert slack._load_slack_bot_tokens is load_tokens
 
 
 async def test_messaging_readiness_ignores_retained_gateway_state(tmp_path):
