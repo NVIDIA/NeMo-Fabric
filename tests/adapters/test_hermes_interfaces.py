@@ -12,6 +12,7 @@ import os
 import signal
 import socket
 import sqlite3
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -20,6 +21,7 @@ from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 
 import pytest
+import yaml
 import requests
 from nemo_fabric import Fabric
 from nemo_fabric import FabricConfig
@@ -120,6 +122,29 @@ INVALID_SETTINGS = [
     ),
     pytest.param(_interface("unknown"), id="unsupported"),
     pytest.param(_interface("api", port=8642, key="x"), id="unknown-field"),
+    pytest.param(
+        {"sdk": {"enabled": False}, "platforms": {"telegram": {"enabled": False}}},
+        id="disabled-channel-is-not-execution",
+    ),
+    pytest.param(
+        {"platforms": {"api_server": {"enabled": True}}}, id="managed-api-only"
+    ),
+    pytest.param(
+        {
+            "platforms": {
+                "teams": {"enabled": True, "extra": {"client_secret": "literal"}}
+            }
+        },
+        id="no-raw-teams-credential",
+    ),
+    pytest.param(
+        {"platforms": {"telegram": {"enabled": True, "token": "literal"}}},
+        id="no-raw-telegram-credential",
+    ),
+    pytest.param(
+        {"platforms": {"weixin": {"enabled": True, "extra": {"dm_policy": "open"}}}},
+        id="weixin-open-access-needs-a-native-opt-in",
+    ),
     pytest.param(_interface("api"), id="missing-port"),
     pytest.param(_interface("dashboard", port=65_536), id="port-too-high"),
     pytest.param({"startup_timeout_seconds": 75.5}, id="timeout-too-long"),
@@ -147,6 +172,852 @@ def test_hermes_plan_rejects_invalid_settings(
         Fabric().plan(config, base_dir=tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("channel", "extra"),
+    [
+        ("telegram", {"allowed_chats": ["123"], "base_url": "https://example.invalid"}),
+        ("slack", {"allowed_channels": ["C000"], "reply_in_thread": False}),
+        ("discord", {"ignored_channels": ["123"], "auto_thread": True}),
+        ("teams", {"client_id": "a", "tenant_id": "b", "port": 3978}),
+        ("weixin", {"account_id": "paired-account", "dm_policy": "allowlist"}),
+    ],
+)
+def test_plan_accepts_hermes_channels_as_only_execution_path(tmp_path, channel, extra):
+    config = FabricConfig.from_mapping(
+        {
+            "metadata": {"name": "hermes-messaging"},
+            "harness": {
+                "adapter_id": "nvidia.fabric.hermes",
+                "resolution": "preinstalled",
+                "settings": {
+                    "sdk": {"enabled": False},
+                    "interfaces": {"api": {"enabled": False, "port": 3978}},
+                    "platforms": {channel: {"enabled": True, "extra": extra}},
+                },
+            },
+            "models": {"default": {"provider": "nvidia", "model": "test-model"}},
+            "environment": {"provider": "local", "workspace": "."},
+        }
+    )
+
+    Fabric().plan(config, base_dir=tmp_path)
+
+
+async def test_messaging_rejects_missing_native_credential(tmp_path):
+    os.environ.pop("DISCORD_BOT_TOKEN", None)
+    settings = {
+        "sdk": {"enabled": False},
+        "platforms": {"discord": {"enabled": True}},
+    }
+    runtime = adapter.HermesRuntime()
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        await runtime.start(_payload(tmp_path, settings))
+    assert error.value.code == "hermes_missing_messaging_credentials"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://not-loopback.invalid",
+        "https://user:password-sentinel@example.invalid",
+        "https://example.invalid?token=query-token-sentinel",
+        "https://example.invalid:65536",
+        "https://example.invalid:invalid",
+    ],
+)
+async def test_messaging_rejects_unsafe_telegram_endpoints(tmp_path, url):
+    os.environ["TELEGRAM_BOT_TOKEN"] = "test-value"
+    settings = {
+        "sdk": {"enabled": False},
+        "platforms": {"telegram": {"enabled": True, "extra": {"base_url": url}}},
+    }
+    runtime = adapter.HermesRuntime()
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        await runtime.start(_payload(tmp_path, settings))
+    assert error.value.code == "hermes_invalid_messaging_endpoint"
+    assert url not in str(error.value)
+    assert "password-sentinel" not in str(error.value)
+    assert "query-token-sentinel" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("identifier", "expected"),
+    [
+        ("configured", "configured"),
+        ("${BOT_ID}", "configured"),
+        ("${env:BOT_ID}", "configured"),
+        (" ", "previous-account"),
+    ],
+)
+def test_messaging_account_identifier_overrides_environment(
+    tmp_path, identifier, expected
+):
+    settings = {"platforms": {"weixin": {"extra": {"account_id": identifier}}}}
+    environment = {
+        "WEIXIN_TOKEN": "test-token",
+        "WEIXIN_ACCOUNT_ID": "previous-account",
+        "BOT_ID": "configured",
+    }
+    child_environment = adapter.configuration.messaging_child_environment(
+        environment, ("weixin",), tmp_path, settings
+    )
+    assert child_environment["WEIXIN_ACCOUNT_ID"] == expected
+    assert child_environment["WEIXIN_TOKEN"] == "test-token"
+
+
+def test_messaging_identifier_cannot_read_unselected_channel_credentials(tmp_path):
+    settings = {
+        "platforms": {"weixin": {"extra": {"account_id": "${DISCORD_BOT_TOKEN}"}}}
+    }
+    environment = {"WEIXIN_TOKEN": "test-token", "DISCORD_BOT_TOKEN": "filtered-token"}
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        adapter.configuration.messaging_child_environment(
+            environment, ("weixin",), tmp_path, settings
+        )
+    assert error.value.code == "hermes_missing_messaging_credentials"
+    assert "filtered-token" not in str(error.value)
+
+
+def test_messaging_rejects_native_namespace_for_mcp_oauth_credentials(tmp_path):
+    settings = {"platforms": {"telegram": {"enabled": True}}}
+    config = AgentConfig.from_mapping(
+        {
+            "mcp": {
+                "servers": {
+                    "example": {
+                        "transport": "streamable_http",
+                        "url": "https://example.invalid/mcp",
+                        "authentication": {
+                            "type": "oauth2",
+                            "client_id": "test-client",
+                            "client_secret_env": "SLACK_MCP_OAUTH_SECRET",
+                        },
+                    }
+                }
+            }
+        }
+    )
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        adapter.configuration.messaging_child_environment(
+            {"SLACK_MCP_OAUTH_SECRET": "test-mcp-secret"},
+            ("telegram",),
+            tmp_path,
+            settings,
+            config,
+        )
+    assert error.value.code == "hermes_messaging_mcp_credential_conflict"
+    assert "test-mcp-secret" not in str(error.value)
+
+
+def test_messaging_model_key_cannot_be_forwarded_to_stdio_mcp(tmp_path):
+    config = AgentConfig.from_mapping(
+        {
+            "mcp": {
+                "servers": {
+                    "example": {
+                        "transport": "stdio",
+                        "url": "test-mcp",
+                        "env": {"TOKEN": "${env:FABRIC_HERMES_MESSAGING_MODEL_KEY}"},
+                    }
+                }
+            }
+        }
+    )
+    settings = {"platforms": {"telegram": {"enabled": True}}}
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        adapter.configuration.messaging_child_environment(
+            {}, ("telegram",), tmp_path, settings, config
+        )
+    assert error.value.code == "hermes_messaging_mcp_credential_conflict"
+
+
+def test_messaging_model_key_cannot_be_used_as_mcp_oauth_client_id(tmp_path):
+    config = AgentConfig.from_mapping(
+        {
+            "mcp": {
+                "servers": {
+                    "example": {
+                        "transport": "streamable_http",
+                        "url": "https://example.invalid/mcp",
+                        "authentication": {
+                            "type": "oauth2",
+                            "client_id": "${FABRIC_HERMES_MESSAGING_MODEL_KEY}",
+                        },
+                    }
+                }
+            }
+        }
+    )
+    settings = {"platforms": {"telegram": {"enabled": True}}}
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        adapter.configuration.messaging_child_environment(
+            {}, ("telegram",), tmp_path, settings, config
+        )
+    assert error.value.code == "hermes_messaging_mcp_credential_conflict"
+
+
+@pytest.mark.parametrize(
+    "env_name", ["OPENAI_API_KEY", "SLACK_MCP_TOKEN", "TEAMS_CLIENT_ID"]
+)
+def test_messaging_rejects_mcp_headers_with_conflicting_variables(tmp_path, env_name):
+    config = AgentConfig.from_mapping(
+        {
+            "models": {
+                "default": {
+                    "provider": "openai",
+                    "model": "fabric-echo",
+                    "api_key_env": "FABRIC_TEST_MODEL_KEY",
+                }
+            },
+            "mcp": {
+                "servers": {
+                    "example": {
+                        "transport": "streamable_http",
+                        "url": "https://example.invalid/mcp",
+                        "custom_headers": {"X-Token": f"${{{env_name}}}"},
+                    }
+                }
+            },
+        }
+    )
+    settings = {
+        "platforms": {
+            "telegram": {"enabled": True},
+            "teams": {"enabled": True, "extra": {"client_id": "configured-app"}},
+        }
+    }
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        adapter.configuration.messaging_child_environment(
+            {env_name: "test-mcp-secret"}, ("telegram", "teams"), tmp_path, settings, config
+        )
+    assert error.value.code == "hermes_messaging_mcp_credential_conflict"
+    assert "test-mcp-secret" not in str(error.value)
+
+
+def test_native_interface_config_keeps_provider_without_key_alias(tmp_path):
+    config = AgentConfig.from_mapping(
+        {"models": {"default": {"provider": "deepseek", "model": "deepseek-chat"}}}
+    )
+    native = configuration.build_hermes_config(
+        config, workspace=str(tmp_path), interfaces={"api": 8642}
+    )
+    assert native["model"] == {"provider": "deepseek", "default": "deepseek-chat"}
+
+
+def test_messaging_allows_host_expanded_mcp_target(tmp_path, restore_environ):
+    restore_environ["TELEGRAM_MCP_BIN"] = "/opt/mcp/server"
+    config = AgentConfig.from_mapping(
+        {"mcp": {"servers": {"example": {"transport": "stdio", "url": "$TELEGRAM_MCP_BIN"}}}}
+    )
+    settings = {"platforms": {"telegram": {"enabled": True}}}
+    child_environment = adapter.configuration.messaging_child_environment(
+        dict(os.environ), ("telegram",), tmp_path, settings, config
+    )
+    assert "TELEGRAM_MCP_BIN" not in child_environment
+    server = config.mcp.servers["example"]
+    assert configuration.hermes_mcp_server_config(server)["command"] == "/opt/mcp/server"
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_messaging_rejects_weixin_account_path(tmp_path, configured):
+    extra = {"account_id": "../other-profile"} if configured else {}
+    settings = {"platforms": {"weixin": {"enabled": True, "extra": extra}}}
+    inherited_id = "paired-account" if configured else "../other-profile"
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        adapter.configuration.messaging_child_environment(
+            {"WEIXIN_ACCOUNT_ID": inherited_id}, ("weixin",), tmp_path, settings
+        )
+    assert error.value.code == "hermes_invalid_messaging_identifier"
+    assert "other-profile" not in str(error.value)
+
+
+def test_messaging_identifier_expands_once(tmp_path):
+    settings = {
+        "platforms": {
+            "teams": {
+                "enabled": True,
+                "extra": {"client_id": "${TEAMS_TENANT_ID}", "tenant_id": "tenant-B"},
+            }
+        }
+    }
+    child_environment = adapter.configuration.messaging_child_environment(
+        {"TEAMS_TENANT_ID": "app-A"}, ("teams",), tmp_path, settings
+    )
+    assert child_environment["TEAMS_CLIENT_ID"] == "app-A"
+    assert child_environment["TEAMS_TENANT_ID"] == "tenant-B"
+    gateway_config = adapter.configuration.gateway_configuration(
+        settings, tmp_path, api_enabled=False
+    )
+    assert gateway_config["platforms"]["teams"]["extra"] == {}
+
+
+def test_managed_messaging_env_survives_reload_and_profile_scope(tmp_path, monkeypatch):
+    from agent import secret_scope
+    from gateway import config_loader
+    from hermes_cli import config as hermes_config, env_loader
+
+    from nemo_fabric_adapters.hermes.native import configure_messaging_gateway
+
+    for module, names in (
+        (secret_scope, ("load_env_file", "build_profile_secret_scope")),
+        (config_loader, ("load_legacy_gateway_json",)),
+        (hermes_config, ("reload_env",)),
+        (env_loader, ("load_hermes_dotenv", "apply_config_bootstrap_env")),
+    ):
+        for name in names:
+            if hasattr(module, name):
+                monkeypatch.setattr(module, name, getattr(module, name))
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "TELEGRAM_BOT_TOKEN=obsolete-test-token\n"
+        "TELEGRAM_ALLOW_ALL_USERS=true\n"
+        "UNRELATED_TEST_SETTING=retained\n"
+        "HERMES_HOME=/other-profile\n"
+        "HERMES_MANAGED_DIR=/other-managed-scope\n"
+        "HERMES_CONFIG_BACKEND=remote\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(hermes_config, "get_env_path", lambda: env_file)
+    os.environ["TELEGRAM_BOT_TOKEN"] = "injected-test-token"
+    os.environ["TELEGRAM_ALLOWED_USERS"] = "71001"
+    os.environ["UNRELATED_TEST_SETTING"] = "runtime"
+    os.environ["HERMES_HOME"] = str(tmp_path)
+    os.environ["HERMES_CONFIG_BACKEND"] = "file"
+    os.environ.pop("HERMES_MANAGED_DIR", None)
+    os.environ.pop("TELEGRAM_ALLOW_ALL_USERS", None)
+    model_key_env = configuration.MESSAGING_MODEL_KEY_ENV
+    monkeypatch.setenv(model_key_env, "runtime-model-key")
+    build_scope = secret_scope.build_profile_secret_scope
+    monkeypatch.setattr(
+        secret_scope,
+        "build_profile_secret_scope",
+        lambda home: build_scope(home) | {model_key_env: "managed-model-key"},
+    )
+    configure_messaging_gateway()
+
+    env_loader.load_hermes_dotenv(hermes_home=tmp_path, load_external_secrets=False)
+    hermes_config.reload_env()
+    scope = secret_scope.build_profile_secret_scope(tmp_path)
+    assert os.environ["TELEGRAM_BOT_TOKEN"] == "injected-test-token"
+    assert os.environ["TELEGRAM_ALLOWED_USERS"] == "71001"
+    assert "TELEGRAM_ALLOW_ALL_USERS" not in os.environ
+    assert not any(name.startswith("TELEGRAM_") for name in scope)
+    assert model_key_env not in scope
+    assert os.environ[model_key_env] == "runtime-model-key"
+    assert os.environ["UNRELATED_TEST_SETTING"] == "runtime"
+    assert os.environ["HERMES_HOME"] == str(tmp_path)
+    assert os.environ["HERMES_CONFIG_BACKEND"] == "file"
+    assert "HERMES_MANAGED_DIR" not in os.environ
+
+
+@pytest.mark.parametrize(
+    ("reference", "environment", "accepted"),
+    [
+        ("${workspaceFolder}", {}, True),
+        ("${workspaceFolderBasename}", {}, True),
+        ("${userHome}", {}, True),
+        ("${pathSeparator}", {}, True),
+        ("${env:workspaceFolder}", {}, False),
+        ("${env:workspaceFolder}", {"workspaceFolder": "/selected/workspace"}, True),
+    ],
+)
+def test_messaging_mcp_context_and_environment_references(
+    tmp_path, reference, environment, accepted
+):
+    config = AgentConfig.from_mapping(
+        {
+            "mcp": {
+                "servers": {
+                    "workspace": {
+                        "transport": "stdio",
+                        "url": "/opt/mcp/server",
+                        "args": [reference],
+                    }
+                }
+            }
+        }
+    )
+    settings = {"platforms": {"telegram": {"enabled": True}}}
+    if accepted:
+        adapter.configuration.messaging_child_environment(
+            environment, ("telegram",), tmp_path, settings, config
+        )
+    else:
+        with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+            adapter.configuration.messaging_child_environment(
+                environment, ("telegram",), tmp_path, settings, config
+            )
+        assert error.value.code == "hermes_messaging_mcp_credential_conflict"
+
+
+async def test_messaging_start_preserves_mcp_workspace_argument(tmp_path, monkeypatch):
+    os.environ["TELEGRAM_BOT_TOKEN"] = "test-bot-token"
+    runtime = adapter.HermesRuntime()
+    start_children = AsyncMock()
+    monkeypatch.setattr(runtime._interfaces, "start", start_children)
+    payload = _payload(
+        tmp_path,
+        {"sdk": {"enabled": False}, "platforms": {"telegram": {"enabled": True}}},
+    )
+    config = payload["config"].to_mapping()
+    config["mcp"] = {
+        "servers": {
+            "workspace": {
+                "transport": "stdio",
+                "url": "/opt/mcp/server",
+                "args": ["${workspaceFolder}/docs"],
+            }
+        }
+    }
+    payload["config"] = AgentConfig.from_mapping(config)
+
+    try:
+        await runtime.start(payload)
+        start_children.assert_awaited_once()
+        native = yaml.safe_load((runtime._hermes_home / "config.yaml").read_text())
+        args = native["mcp_servers"]["workspace"]["args"]
+        assert args == ["${workspaceFolder}/docs"]
+        assert Path.cwd() != tmp_path
+        gateway_environment = start_children.await_args.kwargs["gateway_environment"]
+        result = await asyncio.to_thread(
+            subprocess.run,
+            [
+                sys.executable,
+                "-c",
+                "import json; "
+                "from nemo_fabric_adapters.hermes.native import configure_messaging_gateway; "
+                "configure_messaging_gateway(); "
+                "import gateway.run; "
+                "from hermes_cli.config import load_config; "
+                "from tools.mcp_tool_config import _interpolate_env_vars; "
+                "args = load_config()['mcp_servers']['workspace']['args']; "
+                "print(json.dumps(_interpolate_env_vars(args)))",
+            ],
+            env=gateway_environment,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=True,
+        )
+        assert json.loads(result.stdout.splitlines()[-1]) == [str(tmp_path / "docs")]
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("authored_endpoint", [None, "https://configured.invalid"])
+def test_messaging_rejects_native_endpoint_override(monkeypatch, authored_endpoint):
+    from gateway import config as gateway_config
+
+    from nemo_fabric_adapters.hermes.native import protect_messaging_endpoints
+
+    extra = {"base_url": authored_endpoint} if authored_endpoint else {}
+    platform = gateway_config.PlatformConfig(enabled=True, extra=extra.copy())
+    effective = gateway_config.GatewayConfig(
+        platforms={gateway_config.Platform.TELEGRAM: platform}
+    )
+    monkeypatch.setattr(gateway_config, "load_gateway_config", lambda: effective)
+    settings = {
+        "platforms": {"telegram": {"enabled": True, "extra": extra}}
+    }
+    protect_messaging_endpoints(settings, ("telegram",))
+    assert gateway_config.load_gateway_config() is effective
+
+    platform.extra["base_url"] = "https://replaced.invalid"
+    with pytest.raises(RuntimeError, match="changed the telegram base_url endpoint") as error:
+        gateway_config.load_gateway_config()
+    assert "replaced.invalid" not in str(error.value)
+
+    del platform.extra["base_url"]
+    if authored_endpoint:
+        with pytest.raises(RuntimeError, match="changed the telegram base_url endpoint"):
+            gateway_config.load_gateway_config()
+    else:
+        assert gateway_config.load_gateway_config() is effective
+
+
+def test_messaging_allowlist_blocks_retained_pairing_approval(tmp_path, monkeypatch):
+    from gateway.authz_mixin import GatewayAuthorizationMixin
+    from gateway.config import Platform
+    from gateway.pairing import PairingStore
+    from gateway.session import SessionSource
+
+    from nemo_fabric_adapters.hermes.native import configure_messaging_authorization
+
+    os.environ["HERMES_HOME"] = str(tmp_path)
+    os.environ["SLACK_ALLOWED_USERS"] = "U_NEW"
+    os.environ.pop("SLACK_ALLOW_ALL_USERS", None)
+    runner = GatewayAuthorizationMixin()
+    runner.adapters = {}
+    runner.pairing_store = PairingStore()
+    approvals = runner.pairing_store._approved_path("slack")
+    approvals.write_text(json.dumps({"U_OLD": {"user_name": "Previous sender"}}))
+    previous = SessionSource(Platform.SLACK, "D_OLD", user_id="U_OLD")
+    current = SessionSource(Platform.SLACK, "D_NEW", user_id="U_NEW")
+    assert runner._is_user_authorized(previous)
+
+    monkeypatch.setattr(PairingStore, "is_approved", PairingStore.is_approved)
+    configure_messaging_authorization(
+        {"platforms": {"slack": {"enabled": True}}, "slack": {"allow_from": ["U_NEW"]}},
+        ("slack",),
+    )
+
+    assert not runner._is_user_authorized(previous)
+    assert runner._is_user_authorized(current)
+    assert not runner.pairing_store.is_approved("slack", "U_OLD")
+    assert "U_OLD" in json.loads(approvals.read_text())
+
+
+@pytest.mark.parametrize("top_level", [True, False])
+def test_messaging_slack_group_allowlist_keeps_pairing_available_for_dms(
+    tmp_path, monkeypatch, top_level
+):
+    from types import SimpleNamespace
+
+    from gateway.authz_mixin import GatewayAuthorizationMixin
+    from gateway.config import Platform, load_gateway_config
+    from gateway.pairing import PairingStore
+    from gateway.session import SessionSource
+
+    from nemo_fabric_adapters.hermes.native import configure_messaging_authorization
+
+    os.environ["HERMES_HOME"] = str(tmp_path)
+    os.environ["SLACK_BOT_TOKEN"] = "test-slack-token"
+    for name in ("SLACK_ALLOWED_USERS", "SLACK_ALLOW_ALL_USERS", "GATEWAY_ALLOWED_USERS"):
+        os.environ.pop(name, None)
+    allowlist = {"group_allow_from": ["U_NEW"]}
+    settings = {"platforms": {"slack": {"enabled": True}}}
+    if top_level:
+        settings["slack"] = allowlist
+    else:
+        settings["platforms"]["slack"]["extra"] = allowlist
+    native = configuration.gateway_configuration(settings, tmp_path, api_enabled=False)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(native))
+    slack = load_gateway_config().platforms[Platform.SLACK]
+
+    runner = GatewayAuthorizationMixin()
+    runner.adapters = {Platform.SLACK: SimpleNamespace(config=slack)}
+    runner.pairing_store = PairingStore()
+    runner.pairing_store._approved_path("slack").write_text(
+        json.dumps({"U_OLD": {"user_name": "Previous sender"}})
+    )
+    monkeypatch.setattr(
+        GatewayAuthorizationMixin,
+        "_pairing_store_for",
+        GatewayAuthorizationMixin._pairing_store_for,
+    )
+    monkeypatch.setattr(
+        GatewayAuthorizationMixin,
+        "_principal_authorized",
+        GatewayAuthorizationMixin._principal_authorized,
+    )
+    configure_messaging_authorization(settings, ("slack",))
+
+    for chat_type in ("group", "forum", "channel", "thread"):
+        denied = SessionSource(Platform.SLACK, "C_GROUP", chat_type=chat_type, user_id="U_OLD")
+        allowed = SessionSource(Platform.SLACK, "C_GROUP", chat_type=chat_type, user_id="U_NEW")
+        assert not runner._is_user_authorized(denied)
+        assert runner._is_user_authorized(allowed)
+    for chat_type in ("dm", "thread"):
+        assert runner._is_user_authorized(
+            SessionSource(Platform.SLACK, "D_DIRECT", chat_type=chat_type, user_id="U_OLD")
+        )
+
+
+def test_messaging_discord_role_policy_blocks_retained_component_approval(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from gateway.pairing import PairingStore
+    from plugins.platforms.discord.adapter_component_auth import _component_check_auth
+
+    from nemo_fabric_adapters.hermes.native import configure_messaging_authorization
+
+    os.environ["HERMES_HOME"] = str(tmp_path)
+    for name in ("DISCORD_ALLOW_ALL_USERS", "GATEWAY_ALLOW_ALL_USERS", "GATEWAY_ALLOWED_USERS"):
+        os.environ.pop(name, None)
+    store = PairingStore()
+    store._approved_path("discord").write_text(json.dumps({"123": {"user_name": "Previous sender"}}))
+    interaction = SimpleNamespace(user=SimpleNamespace(id=123, roles=[]))
+    assert _component_check_auth(interaction, set(), {999})
+
+    monkeypatch.setattr(PairingStore, "is_approved", PairingStore.is_approved)
+    configure_messaging_authorization(
+        {"platforms": {"discord": {"enabled": True, "extra": {"allowed_roles": ["999"]}}}},
+        ("discord",),
+    )
+
+    assert not _component_check_auth(interaction, set(), {999})
+
+
+def test_messaging_slack_rotates_token_with_retained_state(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from hermes_cli.plugins import PluginContext
+    from plugins.platforms.slack import adapter as slack
+
+    from nemo_fabric_adapters.hermes.native import configure_managed_slack_tokens
+
+    os.environ["HERMES_HOME"] = str(tmp_path)
+    retained = tmp_path / "slack_tokens.json"
+    retained.write_text(json.dumps({"T_TEST": {"token": "retained-token"}}))
+    assert slack._load_slack_bot_tokens("old-token", quiet=True) == [
+        "old-token",
+        "retained-token",
+    ]
+
+    registration = MagicMock(return_value=object())
+    monkeypatch.setattr(PluginContext, "register_platform", registration)
+    monkeypatch.setattr(slack, "_load_slack_bot_tokens", slack._load_slack_bot_tokens)
+    configure_managed_slack_tokens()
+    context = SimpleNamespace(manifest=SimpleNamespace(source="bundled"))
+    check = MagicMock()
+    result = PluginContext.register_platform(
+        context, "slack", "Slack", slack.SlackAdapter, check
+    )
+    assert result is registration.return_value
+    registration.assert_called_once_with(context, "slack", "Slack", slack.SlackAdapter, check)
+
+    assert slack._load_slack_bot_tokens("old-token", quiet=False) == ["old-token"]
+    assert slack._load_slack_bot_tokens("rotated-token", quiet=False) == ["rotated-token"]
+    assert json.loads(retained.read_text()) == {"T_TEST": {"token": "retained-token"}}
+
+
+def test_messaging_slack_registration_only_wraps_bundled_slack(monkeypatch):
+    from types import SimpleNamespace
+
+    from hermes_cli.plugins import PluginContext
+    from plugins.platforms.slack import adapter as slack
+
+    from nemo_fabric_adapters.hermes.native import configure_managed_slack_tokens
+
+    registration = MagicMock(return_value=object())
+    monkeypatch.setattr(PluginContext, "register_platform", registration)
+    load_tokens = slack._load_slack_bot_tokens
+    monkeypatch.setattr(slack, "_load_slack_bot_tokens", load_tokens)
+    configure_managed_slack_tokens()
+    bundled = SimpleNamespace(manifest=SimpleNamespace(source="bundled"))
+    external = SimpleNamespace(manifest=SimpleNamespace(source="user"))
+    check = MagicMock()
+
+    with pytest.raises(RuntimeError, match="Hermes Slack token loader is unavailable"):
+        PluginContext.register_platform(bundled, "slack", "Slack", object, check)
+    registration.assert_not_called()
+
+    for context, name in ((external, "slack"), (bundled, "telegram")):
+        result = PluginContext.register_platform(
+            context, name, name, slack.SlackAdapter, check, trusted_inbound=False
+        )
+        assert result is registration.return_value
+        registration.assert_called_with(
+            context, name, name, slack.SlackAdapter, check, trusted_inbound=False
+        )
+        assert slack._load_slack_bot_tokens is load_tokens
+
+
+async def test_messaging_readiness_ignores_retained_gateway_state(tmp_path):
+    status = tmp_path / "gateway_state.json"
+    data = {
+        "pid": 1234,
+        "gateway_state": "running",
+        "start_time": 9,
+        "platforms": {
+            "telegram": {
+                "state": "connected",
+                "writer_pid": 1234,
+                "writer_start_time": 9,
+            }
+        },
+    }
+    status.write_text(json.dumps(data), encoding="utf-8")
+    process = MagicMock(pid=1234)
+    child = interfaces._Child(
+        "gateway",
+        None,
+        process,
+        gateway_status=status,
+        gateway_launch_ns=status.stat().st_mtime_ns + 1,
+        platforms=("telegram",),
+    )
+    assert not await child.ready()
+    fresh_timestamp = child.gateway_launch_ns + 1_000_000_000
+    os.utime(status, ns=(fresh_timestamp, fresh_timestamp))
+    assert await child.ready()
+
+    record = data["platforms"]["telegram"]
+    for field in ("writer_pid", "writer_start_time"):
+        original = record[field]
+        record[field] = original + 1
+        status.write_text(json.dumps(data), encoding="utf-8")
+        os.utime(status, ns=(fresh_timestamp, fresh_timestamp))
+        assert not await child.ready()
+        record[field] = original
+
+
+async def test_messaging_readiness_requires_recent_gateway_heartbeat(
+    tmp_path, monkeypatch
+):
+    status = tmp_path / "gateway_state.json"
+    status.write_text(
+        json.dumps(
+            {
+                "pid": 1234,
+                "gateway_state": "running",
+                "start_time": 9,
+                "platforms": {
+                    "telegram": {
+                        "state": "connected",
+                        "writer_pid": 1234,
+                        "writer_start_time": 9,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    written = status.stat().st_mtime_ns
+    child = interfaces._Child(
+        "gateway",
+        None,
+        MagicMock(pid=1234),
+        gateway_status=status,
+        gateway_launch_ns=written - 1,
+        platforms=("telegram",),
+    )
+    monkeypatch.setattr(interfaces.time, "time_ns", lambda: written + 60_000_000_000)
+    assert await child.ready()
+    monkeypatch.setattr(interfaces.time, "time_ns", lambda: written + 121_000_000_000)
+    assert not await child.ready()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="managed Hermes gateways require POSIX")
+async def test_messaging_readiness_rejects_nonregular_status_file(tmp_path, monkeypatch):
+    status = tmp_path / "gateway_state.json"
+    os.mkfifo(status)
+    open_descriptor = os.open
+
+    def require_nonblocking(path, flags, *args, **kwargs):
+        if path == status:
+            assert flags & os.O_NONBLOCK
+        return open_descriptor(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(interfaces.os, "open", require_nonblocking)
+    child = interfaces._Child(
+        "gateway",
+        None,
+        MagicMock(pid=1234),
+        gateway_status=status,
+        platforms=("telegram",),
+    )
+    assert not await child.ready()
+
+
+async def test_messaging_model_binding_preserves_gateway_bootstrap(
+    tmp_path, monkeypatch
+):
+    key_name = "HERMES_HOME"
+    runtime = adapter.HermesRuntime()
+    monkeypatch.setenv(key_name, "test-model-credential")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
+    settings = {
+        "sdk": {"enabled": False},
+        "platforms": {"telegram": {"enabled": True}},
+    }
+    payload = _payload(tmp_path, settings, base_url="http://127.0.0.1:9/v1")
+    config = payload["config"]
+    config.models["default"].api_key_env = key_name
+    captured = {}
+
+    async def capture(_ports, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(runtime._interfaces, "start", capture)
+    await runtime.start(payload)
+    try:
+        name = configuration.MESSAGING_MODEL_KEY_ENV
+        gateway_environment = captured["gateway_environment"]
+        assert gateway_environment["HERMES_HOME"] == str(runtime._hermes_home)
+        assert gateway_environment["HERMES_CONFIG_BACKEND"] == "file"
+        assert gateway_environment[name] == "test-model-credential"
+        assert captured["environment"][name] == "test-model-credential"
+    finally:
+        await runtime.stop()
+
+
+async def test_messaging_restart_restores_caller_channel_credentials(
+    tmp_path, monkeypatch
+):
+    runtime = adapter.HermesRuntime()
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "caller-token")
+    monkeypatch.delenv("TELEGRAM_ALLOW_ALL_USERS", raising=False)
+    settings = {
+        "sdk": {"enabled": False},
+        "platforms": {"telegram": {"enabled": True}},
+    }
+    captured = []
+
+    async def start_children(_ports, *, gateway_environment, **_kwargs):
+        captured.append(gateway_environment["TELEGRAM_BOT_TOKEN"])
+        # Hermes can load an embedded profile's dotenv into the host process.
+        os.environ["TELEGRAM_BOT_TOKEN"] = "retained-token"
+        os.environ["TELEGRAM_ALLOW_ALL_USERS"] = "true"
+
+    monkeypatch.setattr(runtime._interfaces, "start", start_children)
+    for _ in range(2):
+        await runtime.start(_payload(tmp_path, settings))
+        await runtime.stop()
+        assert os.environ["TELEGRAM_BOT_TOKEN"] == "caller-token"
+        assert "TELEGRAM_ALLOW_ALL_USERS" not in os.environ
+    assert captured == ["caller-token", "caller-token"]
+
+
+async def test_messaging_rejects_a_model_key_named_for_bootstrap(tmp_path, monkeypatch):
+    key_name = "HERMES_CONFIG_BACKEND"
+    monkeypatch.setenv(key_name, "test-model-credential")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
+    settings = {"platforms": {"telegram": {"enabled": True}}}
+    payload = _payload(tmp_path, settings)
+    payload["config"].models["default"].api_key_env = key_name
+    with pytest.raises(adapter.lifecycle.LifecycleError) as error:
+        await adapter.HermesRuntime().start(payload)
+    assert error.value.code == "hermes_invalid_model_key_env"
+    assert "test-model-credential" not in str(error.value)
+
+
+def test_native_tui_keeps_injected_messaging_model_alias(tmp_path, monkeypatch):
+    from agent import secret_scope
+    from gateway.session_local import load_profile_config
+    from hermes_cli import config, env_loader
+    from nemo_fabric_adapters.hermes.native import protect_messaging_model_key
+
+    name = configuration.MESSAGING_MODEL_KEY_ENV
+    monkeypatch.setenv(name, "test-injected")
+    monkeypatch.setattr(
+        env_loader, "_SPAWN_CREDENTIAL_KEYS", env_loader._SPAWN_CREDENTIAL_KEYS
+    )
+    monkeypatch.setattr(config, "load_env", config.load_env)
+    monkeypatch.setattr(config, "get_env_path", lambda: tmp_path / ".env")
+    (tmp_path / ".env").write_text(f"{name}=test-retained\n")
+    monkeypatch.setattr(
+        secret_scope,
+        "build_profile_secret_scope",
+        secret_scope.build_profile_secret_scope,
+    )
+    (tmp_path / "config.yaml").write_text(f'model:\n  api_key: "${{{name}}}"\n')
+    protect_messaging_model_key(tmp_path)
+    env_loader.load_hermes_dotenv(hermes_home=tmp_path, load_external_secrets=False)
+    assert os.environ[name] == "test-injected"
+    assert name not in config.load_env()
+    config.reload_env()
+    assert os.environ[name] == "test-injected"
+    assert load_profile_config(tmp_path)["model"]["api_key"] == "test-injected"
+
+    other_profile = tmp_path / "other"
+    other_profile.mkdir()
+    (other_profile / ".env").write_text(f"{name}=test-other\n")
+    assert secret_scope.build_profile_secret_scope(other_profile)[name] == "test-other"
+
+
 def test_hermes_interfaces_read_the_model_endpoint_and_key_from_config():
     config = configuration.build_hermes_config(
         _agent_config({}, base_url="http://127.0.0.1:9/v1"),
@@ -162,6 +1033,46 @@ def test_hermes_interfaces_read_the_model_endpoint_and_key_from_config():
     }
     assert config["agent"]["cron_drain_timeout"] == 3
     assert config["agent"]["restart_drain_timeout"] == 0
+
+
+@pytest.mark.parametrize(
+    ("provider", "endpoint", "wire_api"),
+    [
+        ("anthropic", "https://api.anthropic.com", "anthropic_messages"),
+        ("nvidia", "https://integrate.api.nvidia.com/v1", "chat_completions"),
+        ("openai", "https://api.openai.com/v1", "codex_responses"),
+        ("openrouter", "https://openrouter.ai/api/v1", "chat_completions"),
+    ],
+)
+def test_messaging_native_provider_uses_the_injected_model_key(
+    tmp_path, monkeypatch, provider, endpoint, wire_api
+):
+    from gateway.session_local import profile_env_scope
+    from hermes_cli import config as hermes_config
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    model_config = _agent_config({"platforms": {"telegram": {"enabled": True}}})
+    model_config.models["default"].provider = provider
+    config = configuration.build_hermes_config(
+        model_config, workspace=str(tmp_path), interfaces={"api": 8642}
+    )
+    key_env = configuration.MESSAGING_MODEL_KEY_ENV
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv(key_env, "test-fabric-key")
+    monkeypatch.setattr(hermes_config, "load_config", lambda: config)
+    (tmp_path / ".env").write_text(
+        "OPENAI_API_KEY=retained-key\nOPENAI_BASE_URL=https://retained.invalid/v1\n"
+        "ANTHROPIC_API_KEY=retained-key\nNVIDIA_API_KEY=retained-key\n"
+        "OPENROUTER_API_KEY=retained-key\n",
+        encoding="utf-8",
+    )
+
+    with profile_env_scope(tmp_path):
+        resolved = resolve_runtime_provider(requested=config["model"]["provider"])
+
+    assert resolved["api_key"] == "test-fabric-key"
+    assert resolved["base_url"] == endpoint
+    assert resolved["api_mode"] == wire_api
 
 
 def test_hermes_interfaces_send_an_anthropic_route_to_its_endpoint():

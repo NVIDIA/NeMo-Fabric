@@ -189,6 +189,8 @@ class HermesRuntime:
         self._runtime_id: str | None = None
         self._settings: dict[str, Any] = {}
         self._model_config: AgentModelConfig | None = None
+        self._previous_model_alias: tuple[str, str | None] | None = None
+        self._previous_messaging_environment: dict[str, str] | None = None
         self._hermes_home: Path | None = None
         self._hermes_config_path: Path | None = None
         self._hermes_config: dict[str, Any] = {}
@@ -270,19 +272,44 @@ class HermesRuntime:
             self._runtime_context = runtime_context
             self._settings = configuration._settings(agent_config)
             interface_ports = interfaces.interface_ports(self._settings)
+            messaging_platforms = configuration.messaging_platforms(self._settings)
+            # Imports in the embedded SDK can load profile dotenv. The gateway
+            # must inherit the caller's environment before Hermes reads that state.
+            gateway_environment = dict(os.environ) if messaging_platforms else None
+            if gateway_environment is not None:
+                self._previous_messaging_environment = {
+                    name: value
+                    for name, value in gateway_environment.items()
+                    if name.startswith(configuration.MESSAGING_ENV_PREFIXES)
+                }
+                configuration.validate_messaging(
+                    self._settings, messaging_platforms, gateway_environment
+                )
+            native_backends = set(interface_ports)
+            if messaging_platforms and "api" not in native_backends:
+                native_backends.add("gateway")
             self._sdk_enabled = self._settings.get("sdk", {}).get("enabled", True)
             if runtime_context.session_ref is not None and not self._sdk_enabled:
                 raise lifecycle.LifecycleError(
                     "session_resume_unsupported",
                     "SessionRef resume requires the Hermes SDK backend",
                 )
-            if not self._sdk_enabled and not interface_ports:
+            if not self._sdk_enabled and not native_backends:
                 raise lifecycle.LifecycleError(
                     "hermes_no_execution_path",
-                    "Enable the Hermes SDK or at least one native interface",
+                    "Enable the Hermes SDK, a native interface, or a messaging channel",
                 )
             model_config = configuration._selected_model(agent_config)
             self._model_config = model_config
+            api_key_env = configuration._api_key_env(model_config)
+            if messaging_platforms and api_key_env == "HERMES_CONFIG_BACKEND":
+                raise lifecycle.LifecycleError(
+                    "hermes_invalid_model_key_env",
+                    "HERMES_CONFIG_BACKEND is reserved for Hermes configuration",
+                )
+            native_key_env = configuration.native_model_key_env(
+                model_config, messaging_enabled=gateway_environment is not None
+            )
             self._runtime_id = runtime_context.runtime_id
             self._hermes_home = _hermes_home(
                 runtime_context, common_utils.base_dir(payload)
@@ -310,18 +337,43 @@ class HermesRuntime:
                     "hermes_interface_cleanup_failed",
                     "Hermes interface files could not be removed",
                 ) from error
-            if interface_ports:
+            if native_backends:
                 # Refuse before Hermes's setup, whose MCP discovery can take
                 # minutes and outlast the caller's start deadline.
                 interfaces.require_supported_platform()
-            os.environ.setdefault("HERMES_YOLO_MODE", "1")
-            os.environ.setdefault("HERMES_ACCEPT_HOOKS", "1")
-            os.environ["HERMES_SESSION_SOURCE"] = "fabric"
-            os.environ["TERMINAL_ENV"] = "local"
-            os.environ.setdefault(
-                "TERMINAL_TIMEOUT",
-                str(self._settings.get("terminal_timeout", 60)),
+            if gateway_environment is not None:
+                gateway_key = gateway_environment.get(api_key_env)
+                if not gateway_key:
+                    raise RuntimeError(
+                        f"{api_key_env} is required in the Hermes messaging runtime environment"
+                    )
+                gateway_environment = configuration.messaging_child_environment(
+                    gateway_environment,
+                    messaging_platforms,
+                    self._hermes_home,
+                    self._settings,
+                    agent_config,
+                )
+                gateway_environment[native_key_env] = gateway_key
+                if api_key_env != native_key_env:
+                    self._previous_model_alias = (
+                        native_key_env,
+                        os.environ.get(native_key_env),
+                    )
+                    os.environ[native_key_env] = gateway_key
+            native_environments = (
+                (os.environ, gateway_environment)
+                if gateway_environment is not None
+                else (os.environ,)
             )
+            for native_environment in native_environments:
+                native_environment.setdefault("HERMES_YOLO_MODE", "1")
+                native_environment.setdefault("HERMES_ACCEPT_HOOKS", "1")
+                native_environment["HERMES_SESSION_SOURCE"] = "fabric"
+                native_environment["TERMINAL_ENV"] = "local"
+                native_environment.setdefault(
+                    "TERMINAL_TIMEOUT", str(self._settings.get("terminal_timeout", 60))
+                )
 
             # Check skills.directories and the bundled-skill names where the
             # task's folders are mounted, before anything starts.
@@ -376,11 +428,12 @@ class HermesRuntime:
                     )
                 )
                 self._relay_plugin_config = relay_plugin_config
-                for name in telemetry.HERMES_RELAY_ENV_NAMES:
-                    os.environ.pop(name, None)
-                os.environ["HERMES_NEMO_RELAY_PLUGINS_TOML"] = str(
-                    self._relay_plugin_config_path
-                )
+                for native_environment in native_environments:
+                    for name in telemetry.HERMES_RELAY_ENV_NAMES:
+                        native_environment.pop(name, None)
+                    native_environment["HERMES_NEMO_RELAY_PLUGINS_TOML"] = str(
+                        self._relay_plugin_config_path
+                    )
 
             (
                 self._hermes_config_path,
@@ -391,7 +444,7 @@ class HermesRuntime:
                 # Workspace belongs to the per-runtime context, not AgentConfig.
                 workspace=str(runtime_context.environment.workspace or "."),
                 relay_enabled=relay_enabled,
-                interfaces=interface_ports,
+                interfaces=native_backends,
                 skill_plan=skill_plan,
             )
             # Resolve host dependencies before Hermes boot can select an environment.
@@ -417,7 +470,11 @@ class HermesRuntime:
                 # environment below, so their own sync reads the same folder.
                 if skill_plan.excluded_bundled:
                     await self._stage_bundled_skills(skill_plan)
-                if interface_ports:
+                    if gateway_environment is not None:
+                        gateway_environment[skills.BUNDLED_SKILLS_ENV] = str(
+                            self._bundled_stage
+                        )
+                if native_backends:
                     # Each interface process runs Hermes's bundled sync at
                     # start, after this report. Run the same sync first, so
                     # the report observes what the interfaces load; their
@@ -426,8 +483,11 @@ class HermesRuntime:
                 self._skills_report = await _prepare_skills(
                     skill_plan, self._hermes_home
                 )
-            api_key_env = configuration._api_key_env(model_config)
-            api_key = os.environ.get(api_key_env)
+            api_key = (
+                gateway_environment[native_key_env]
+                if gateway_environment is not None
+                else os.environ.get(api_key_env)
+            )
             if not api_key:
                 raise RuntimeError(f"{api_key_env} is required for Hermes mode")
 
@@ -528,28 +588,29 @@ class HermesRuntime:
                     plugin_environment.verify_enabled_support(self._hermes_home)
                     discover_plugins(force=True)
                 plugins.check_loaded_plugins(self._settings)
-            if interface_ports:
-                if "api" in interface_ports:
-                    from hermes_cli.profile_channels import platform_ids
-
-                    # This gateway serves the managed API, not ambient chat bots.
-                    # Explicit disables beat Hermes's credential-based enablement.
-                    self._hermes_config["platforms"] = {
-                        name: {"enabled": False}
-                        for name in platform_ids(self._hermes_home)
-                        if name != "api_server"
-                    }
-                    self._hermes_config["gateway"] = {"multiplex_profiles": False}
-                    self._hermes_config_path.write_text(
-                        common_utils.dump_yaml(self._hermes_config), encoding="utf-8"
+            if native_backends:
+                if messaging_platforms or "api" in interface_ports:
+                    self._hermes_config.update(
+                        configuration.gateway_configuration(
+                            self._settings,
+                            self._hermes_home,
+                            api_enabled="api" in interface_ports,
+                        )
+                    )
+                    plugins.write_native_config(
+                        self._hermes_home, common_utils.dump_yaml(self._hermes_config)
                     )
                 environment = dict(os.environ)
+                if gateway_environment is not None:
+                    environment[native_key_env] = api_key
                 if (
                     str(model_config.provider or "").lower() == "openai"
                     and not model_config.base_url
                 ):
                     # An ambient endpoint must not redirect the configured key.
                     environment.pop("OPENAI_BASE_URL", None)
+                    if gateway_environment is not None:
+                        gateway_environment.pop("OPENAI_BASE_URL", None)
                 provider_key_env = configuration.PROVIDER_DEFAULT_API_KEY_ENV.get(
                     str(model_config.provider or "").lower()
                 )
@@ -557,6 +618,10 @@ class HermesRuntime:
                     # Hermes's own processes read a provider's key from its
                     # default variable, not from api_key_env.
                     environment[provider_key_env] = api_key
+                    if gateway_environment is not None:
+                        gateway_environment[provider_key_env] = gateway_environment[
+                            native_key_env
+                        ]
                 await self._interfaces.start(
                     interface_ports,
                     hermes_home=self._hermes_home,
@@ -568,6 +633,8 @@ class HermesRuntime:
                     ),
                     environment=environment,
                     agent_config=agent_config,
+                    messaging_platforms=messaging_platforms,
+                    gateway_environment=gateway_environment,
                     workspace=str(runtime_context.environment.workspace or "."),
                     terminal_enabled=self._settings.get("interfaces", {})
                     .get("terminal", {})
@@ -1567,9 +1634,6 @@ class HermesRuntime:
             or level not in {"live", "active", "ready"}
         ):
             return await self._check_sdk(level)
-        ports = interfaces.interface_ports(self._settings)
-        if not ports:
-            return await self._check_sdk(level)
         reason = await self._interfaces.check(level)
         if self._stopping or not self._started:
             reason = "observation_changed"
@@ -1799,6 +1863,19 @@ class HermesRuntime:
                 session_db.close()
             except BaseException as error:
                 errors.append(error)
+        if self._previous_model_alias is not None:
+            model_alias, previous_value = self._previous_model_alias
+            self._previous_model_alias = None
+            if previous_value is None:
+                os.environ.pop(model_alias, None)
+            else:
+                os.environ[model_alias] = previous_value
+        if self._previous_messaging_environment is not None:
+            for name in tuple(os.environ):
+                if name.startswith(configuration.MESSAGING_ENV_PREFIXES):
+                    os.environ.pop(name, None)
+            os.environ.update(self._previous_messaging_environment)
+            self._previous_messaging_environment = None
         if errors:
             for error in errors:
                 if isinstance(error, asyncio.CancelledError):
