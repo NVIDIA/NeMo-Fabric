@@ -225,6 +225,7 @@ Each enabled account needs its own credentials or credentials inherited from the
 - **Configuration:** Channels use the Gateway's configured model, instructions, tools, workspace, and other supported settings. Restart the managed runtime or prepare the service again to change channels, credentials, or access rules.
 - **Conversations and replies:** Channel conversations use OpenClaw sessions separate from SDK invocation sessions. Messages and replies stay in the chat application; they do not use SDK invocations or return `RunResult` objects.
 - **Lifecycle:** A managed runtime stops its channels when it stops. A [prepared service](./openclaw-sdk.mdx#use-a-shared-service) hosts channels until the service is released, independently of connected runtimes. Caller-owned attached Gateways reject `channel_config`; channels configured by their owner keep working.
+- **Telemetry:** When enabled, [NeMo Relay telemetry](./openclaw.mdx#nemo-relay-telemetry) records messaging turns inside the OpenClaw agent and exports ATOF events and ATIF trajectories. OpenClaw writes ATIF trajectories when the session ends or the Gateway stops, rather than after each turn.
 - **Startup and health:** Startup waits for every enabled channel account to connect. While channels are enabled, runtime activity is `unknown`; a passing normalized health check does not establish that the Gateway is idle or that a particular message was delivered.
 
 If startup fails, use the reported error to identify the next step:
@@ -238,5 +239,5 @@ If startup fails, use the reported error to identify the next step:
 ## Limitations
 
 - Channels can process messages before all startup checks finish. A failed startup does not guarantee that no reply was sent. If instruction setup fails, a message received before that failure can also run without the configured instruction; startup reports `openclaw_shared_configuration_unavailable`.
-- Channel turns do not provide NeMo Fabric usage or cost reporting. Recording channel turns with [NeMo Relay telemetry](./openclaw.mdx#nemo-relay-telemetry) has not been verified.
+- Channel turns do not provide NeMo Fabric usage or cost reporting.
 - Native channel permissions and plugin limitations still apply. Verify a real reply after setup; a successful runtime start is not a delivery test.

@@ -38,7 +38,7 @@ The adapter host starts, checks, and stops one Gateway. The SDK remains availabl
 | Lifecycle | Fabric owns the managed Gateway; clients attach independently. |
 | Responses | SDK returns a normalized `RunResult`; HTTP, browser, terminal, and messaging responses remain native. |
 | Activity | With native interfaces or chat channels enabled, activity is `unknown`; healthy native endpoints can still pass normalized health checks. |
-| Relay telemetry | Relay records SDK, HTTP, browser, and terminal turns when enabled; channel recording is unverified. Refer to [NeMo Relay Telemetry](#nemo-relay-telemetry). |
+| Relay telemetry | Relay records SDK, HTTP, browser, terminal, and messaging turns when enabled. Refer to [NeMo Relay Telemetry](#nemo-relay-telemetry). |
 
 Native interfaces are opt-in and supported only on managed runtimes. Prepared and attached services retain their existing SDK lifecycle and reject `interfaces`; refer to the [SDK guide](./openclaw-sdk.mdx#use-a-shared-service). Cold resume and prior-runtime conversation restoration are outside this feature.
 
@@ -325,7 +325,7 @@ Support depends on who owns the Gateway:
 
 | Gateway | Relay Behavior |
 | --- | --- |
-| Managed runtime | Supported for SDK, native API, dashboard, and terminal turns. Recording messaging-channel turns is unverified. |
+| Managed runtime | Supported for SDK, native API, dashboard, terminal, and messaging turns. |
 | NeMo Fabric-prepared service | Supported. Output goes under `./artifacts/relay/<service_id>/`, and session keys tell connected runtimes apart. |
 | Runtime connected to a prepared service | Uses the service's Relay configuration. Its ATIF is written when the service's Gateway stops. Start fails with `openclaw_relay_service_mismatch` if the service doesn't have Relay enabled. A runtime with Relay disabled can still connect, and the service's plugin records its turns. |
 | Caller-owned (attached) Gateway | Rejected with `openclaw_relay_requires_managed_gateway`. |
