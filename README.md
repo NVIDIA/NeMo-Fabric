@@ -154,9 +154,12 @@ Integrate with NeMo Fabric as a consumer or an agent harness:
 
 Planned areas of development include:
 
-- **Task visibility and control:** Monitor agent progress, guide ongoing work, and manage pauses, approvals, and continuation.
-- **Extensible agents and subagents:** Extend custom tools, skills, and middleware to support richer agent workflows and delegation.
-- **Execution observability:** Provide connected run histories, traces, diagnostics, and retained evidence across successful and failed executions.
-- **Usage, cost, and comparison:** Standardize model-usage accounting, add transparent cost estimates, and enable meaningful comparisons across task attempts.
-- **Broader agent coverage:** Expand supported agents and evaluation workflows, including NOOA Atom and Goose.
-- **Simpler integration and setup:** Improve onboarding, configuration validation, and adapter environment setup.
+- **Execution control and reliability:** Stream responses, monitor progress, steer ongoing executions, manage approvals, and recover interrupted sessions.
+- **Observability and reproducibility:** Capture standardized trajectories, traces, execution histories, and diagnostics across agent harnesses.
+- **Evaluation and training:** Expand integrations for cross-harness benchmarking, trajectory collection, and reinforcement learning rollouts.
+- **Sandboxed execution and access control:** Expand support for isolated execution environments, fine-grained tool permissions, and MCP authentication.
+- **Harness and ecosystem expansion:** Add support for additional harnesses, including NOOA Atom and Goose, alongside richer native interfaces and messaging capabilities.
+- **Usage, performance, and cost comparison:** Standardize token usage, latency, and cost reporting to compare models, harnesses, and agent configurations.
+- **Developer experience:** Simplify adapter installation, discovery, configuration validation, and integration workflows.
+
+Follow our [GitHub milestones](https://github.com/NVIDIA/NeMo-Fabric/milestones) to track upcoming releases and development progress.
