@@ -134,6 +134,8 @@ navigation:
         path: ../pages-dev/integrations/harness/hermes/hermes-sdk.mdx
       - page: HTTP API
         path: ../pages-dev/integrations/harness/hermes/hermes-api.mdx
+      - page: Messaging Channels
+        path: ../pages-dev/integrations/harness/hermes/hermes-messaging.mdx
       - page: Dashboard
         path: ../pages-dev/integrations/harness/hermes/hermes-dashboard.mdx
       - page: Terminal TUI
@@ -146,6 +148,8 @@ navigation:
       path: ../pages-dev/integrations/harness/kiro.mdx
     - page: AWS Strands
       path: ../pages-dev/integrations/harness/strands.mdx
+    - page: FreeHand
+      path: ../pages-dev/integrations/harness/freehand.mdx
     - page: mini-SWE-agent
       path: ../pages-dev/integrations/harness/mini-swe-agent.mdx
     - page: NOOA
@@ -162,6 +166,8 @@ navigation:
         path: ../pages-dev/integrations/harness/openclaw/openclaw-dashboard.mdx
       - page: Terminal TUI
         path: ../pages-dev/integrations/harness/openclaw/openclaw-tui.mdx
+      - page: Messaging Channels
+        path: ../pages-dev/integrations/harness/openclaw/openclaw-messaging.mdx
     - page: OpenHands
       path: ../pages-dev/integrations/harness/openhands.mdx
     - page: OpenCode
