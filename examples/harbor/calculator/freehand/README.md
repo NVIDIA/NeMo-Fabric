@@ -3,9 +3,9 @@ SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# Freehand Calculator Profile
+# FreeHand Calculator Profile
 
-This profile runs Harbor → NVIDIA NeMo Fabric → Freehand → a live model → the unchanged calculator verifier. Use a Linux host with Python 3.12, Docker, and an existing container-reachable Chat Completions endpoint. It installs NeMo Fabric from the same noneditable wheels on the host and task. Build the wheels on Linux so the native runtime wheel is compatible with the Linux task image.
+This profile runs Harbor → NVIDIA NeMo Fabric → FreeHand → a live model → the unchanged calculator verifier. Use a Linux host with Python 3.12, Docker, and an existing container-reachable Chat Completions endpoint. It installs NeMo Fabric from the same noneditable wheels on the host and task. Build the wheels on Linux so the native runtime wheel is compatible with the Linux task image.
 
 ## Prepare the Task and Wheels
 

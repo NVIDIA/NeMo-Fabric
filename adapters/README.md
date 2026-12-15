@@ -46,7 +46,7 @@ schemas come from independently registered Adapter Target Descriptors.
 | [LangChain Deep Agents](python/deepagents/README.md) | `nvidia.fabric.langchain.deepagents` | `nemo-fabric-adapters-deepagents` | 3.11+ |
 | [Hermes Agent](python/hermes/README.md) | `nvidia.fabric.hermes` | `nemo-fabric-adapters-hermes` | 3.11-3.14 |
 | [mini-SWE-agent](python/mini-swe-agent/README.md) | `nvidia.fabric.mini-swe-agent` | `nemo-fabric-adapters-mini-swe-agent` | 3.11+ |
-| [Freehand](python/freehand/README.md) | `nvidia.fabric.freehand` | `nemo-fabric-adapters-freehand` | 3.11+; POSIX bash |
+| [FreeHand](python/freehand/README.md) (experimental) | `nvidia.fabric.freehand` | `nemo-fabric-adapters-freehand` | 3.11+; POSIX bash |
 | [NOOA](python/nooa/README.md) | `nvidia.fabric.nooa`, `nvidia.fabric.nooa.bench-agent` | `nemo-fabric-adapters-nooa` | 3.12-3.13 |
 | [OpenClaw](python/openclaw/README.md) | `nvidia.fabric.openclaw` | `nemo-fabric-adapters-openclaw` | 3.11+ |
 | [OpenHands](python/openhands/README.md) | `nvidia.fabric.openhands` | `nemo-fabric-adapters-openhands` | 3.11+; harness requires 3.12+ |
@@ -98,7 +98,7 @@ integration shape and implement the minimum lifecycle.
 | [LangChain Deep Agents](python/deepagents/README.md) | LangChain model providers | Middleware enforces `tools.enabled` and `tools.blocked` across built-ins, MCP, and local delegation | Normalized through `langchain-mcp-adapters` | Normalized | Built-in, declarative, and Agent Protocol |
 | [Hermes Agent](python/hermes/README.md) | Configurable provider, model, and base URL | `tools.enabled` and `tools.blocked` map to Hermes native toolset selectors | Normalized | Normalized | Not exposed |
 | [mini-SWE-agent](python/mini-swe-agent/README.md) | Configured provider and model | Not exposed | Not exposed | Not exposed | Not exposed |
-| [Freehand](python/freehand/README.md) | One Responses, Chat Completions, or Anthropic model | Global `bash` enable/block policy | Stdio and streamable HTTP through native commands; no per-server tool filters or managed authentication | Explicit `skills.paths` | Not exposed |
+| [FreeHand](python/freehand/README.md) | One Responses, Chat Completions, or Anthropic model | Global `bash` enable/block policy | Stdio and streamable HTTP through native commands; no per-server tool filters or managed authentication | Explicit `skills.paths` | Not exposed |
 | [NOOA](python/nooa/README.md) | Configured provider and model with optional base URL and temperature | Not exposed | InteractiveAgent: normalized whole servers; BenchAgent: not exposed | InteractiveAgent: normalized `skills.paths`; BenchAgent: not exposed | Not exposed |
 | [OpenClaw](python/openclaw/README.md) | Native OpenClaw providers or a configured OpenAI Chat Completions-compatible provider | OpenClaw native policy only | Normalized: stdio, HTTP, streamable HTTP, and SSE without normalized authentication | Normalized `skills.paths` | OpenClaw native behavior |
 | [OpenHands](python/openhands/README.md) | Configured LiteLLM provider and model | `tools.enabled` and `tools.blocked` select terminal and file-editor built-ins | Normalized: stdio, HTTP, streamable HTTP, and SSE without authentication or per-server tool filters | Normalized `skills.paths` | Not exposed |
@@ -143,7 +143,7 @@ its harness. `No` means an explicitly configured value fails planning instead
 of being ignored. The following table groups provider-specific Relay subfields
 and additive extension maps because their support does not vary by adapter:
 
-| `FabricConfig` Field | Claude | Codex | Deep Agents | Hermes Agent | mini-SWE-agent | Freehand | NOOA | OpenClaw | OpenHands | Cline | Factory Droid | OpenCode | Pi | Qwen Code | Kilo Code | Kiro | Strands | Remote Agent |
+| `FabricConfig` Field | Claude | Codex | Deep Agents | Hermes Agent | mini-SWE-agent | FreeHand | NOOA | OpenClaw | OpenHands | Cline | Factory Droid | OpenCode | Pi | Qwen Code | Kilo Code | Kiro | Strands | Remote Agent |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `schema_version` | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core |
 | `metadata.name`, `.description` | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core | Core |
@@ -179,7 +179,7 @@ and additive extension maps because their support does not vary by adapter:
 | Other additive `extensions` on typed config objects | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor | Rejected unless declared by the descriptor |
 
 The selected model role is `default`, or the sole configured role when no
-`default` exists. More than one role without `default` fails planning. Kiro and Strands accept only the `default` role. Freehand accepts exactly one configured model role.
+`default` exists. More than one role without `default` fails planning. Kiro and Strands accept only the `default` role. FreeHand accepts exactly one configured model role.
 All bundled adapters except Hermes publish a descriptor-owned `model_schema`
 for every configured model role. The Claude and Codex native providers
 (`anthropic` and `openai`, respectively) keep the existing authentication path.
@@ -210,7 +210,7 @@ Agent Trajectory Interchange Format (ATIF).
 | [LangChain Deep Agents](python/deepagents/README.md) | Compiled LangGraph agent, checkpointer, and thread ID | NeMo Relay Python SDK integration added when the agent is compiled | Creates a fresh Relay request scope and callback for each invocation | Closes the checkpointer; no gateway process | Not implemented |
 | [Hermes Agent](python/hermes/README.md) | `AIAgent`, `SessionDB`, and conversation history | Hermes Agent NeMo Relay plugin context | Finalizes and flushes Relay after each invocation | Closes the agent and database, then exits the plugin context | Not implemented |
 | [mini-SWE-agent](python/mini-swe-agent/README.md) | Conversation history | Adapter-owned subclass with NeMo Relay Python SDK scopes | Creates a fresh Relay plugin and request scope, emits step, model, and bash-action telemetry, and collects artifacts | Clears the agent and Relay state | Not implemented |
-| [Freehand](python/freehand/README.md) | Native agent and conversation retained until stop | Not supported | Ordered invocations return buffered results and invocation-local usage | Closes the agent and removes temporary session/configuration state; preserves the workspace and exported artifacts | Not implemented |
+| [FreeHand](python/freehand/README.md) | Native agent and conversation retained until stop | Not supported | Ordered invocations return buffered results and invocation-local usage | Closes the agent and removes temporary session/configuration state; preserves the workspace and exported artifacts | Not implemented |
 | [NOOA](python/nooa/README.md) | InteractiveAgent queue dispatcher or BenchAgent task state | Adapter-owned Relay middleware and generated Relay configuration | InteractiveAgent dispatches queued requests; BenchAgent evaluates one task | Closes agent resources and Relay state | Not implemented |
 | [OpenClaw](python/openclaw/README.md) | OpenClaw Gateway session selected by Fabric runtime ID | NeMo Relay's OpenClaw plugin, loaded into the adapter-owned or prepared-service Gateway; caller-owned Gateways reject Relay | Sends a terminal Chat Completions request to the isolated loopback Gateway; `relay_artifacts` does not include local ATIF | Terminates the Gateway process tree, which finalizes local ATIF on disk, and removes its temporary config and state. A runtime connected to a prepared service leaves the service's Gateway running; its ATIF is finalized when the service stops | Adapter-owned loopback service |
 | [OpenHands](python/openhands/README.md) | OpenHands `Conversation` and event history | Not supported | Sends one message and runs the existing conversation to its next terminal state | Closes the conversation | Not implemented |

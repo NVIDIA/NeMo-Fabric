@@ -527,9 +527,9 @@ uv run --extra harbor harbor job resume \
 Remove `--n-tasks` only after the shard is healthy, and choose concurrency that
 respects model and Docker resource limits.
 
-## Freehand
+## FreeHand
 
-The Freehand profile runs the same Django task and verifier with a separate Python 3.12 NeMo Fabric environment and `freehand-ai==0.1.2`. Benchmark commands retain the testbed Python on `PATH`. Use a Linux host and run the steps below from the repository root, in the same Bash shell so the exported variables remain available.
+The FreeHand profile runs the same Django task and verifier with a separate Python 3.12 NeMo Fabric environment and `freehand-ai==0.1.2`. Benchmark commands retain the testbed Python on `PATH`. Use a Linux host and run the steps below from the repository root, in the same Bash shell so the exported variables remain available.
 
 ### 1. Prepare the Host and Task
 

@@ -3,9 +3,11 @@ SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# Freehand Adapter for NVIDIA NeMo Fabric
+# FreeHand Adapter for NVIDIA NeMo Fabric
 
-Run Microsoft Freehand 0.1.2 through the NeMo Fabric lifecycle. One runtime owns one temporary native session and retains its conversation across ordered invocations.
+Run Microsoft FreeHand 0.1.2 through the NeMo Fabric lifecycle. One runtime owns one temporary native session and retains its conversation across ordered invocations.
+
+> The FreeHand adapter is **experimental**.
 
 ## Installation
 
@@ -18,7 +20,7 @@ pip install 'freehand-ai==0.1.2'
 
 For a separate adapter environment, install `nemo-fabric-adapters-freehand` and FreeHand there, then set `ADAPTER_PYTHON` to its interpreter. NeMo Fabric packages do not install or upgrade FreeHand and provide no `harness` or `full` extra for this adapter. Startup requires the qualified `freehand-ai==0.1.2` installation and reports missing or unsupported versions before creating a session.
 
-Freehand requires POSIX bash on Linux or macOS. Use WSL for Windows execution.
+FreeHand requires POSIX bash on Linux or macOS. Use WSL for Windows execution.
 
 ## Start, Invoke, and Stop
 
@@ -60,12 +62,12 @@ The [adapter descriptor](./freehand.fabric-adapter.json) defines the supported m
 | Setting | Behavior |
 | --- | --- |
 | `models` | Exactly one model; preserve its model ID unchanged. |
-| Model `provider` | `openai-responses`, `openai-chat`, or `anthropic`; these values select Freehand's native API protocol. |
+| Model `provider` | `openai-responses`, `openai-chat`, or `anthropic`; these values select FreeHand's native API protocol. |
 | Model `base_url` | Optional for Responses and Anthropic; required for `openai-chat`. Include the API version expected by the endpoint. |
 | Model `api_key_env` | Environment-variable name for API-key mode. Omit it with an explicit OpenAI-compatible `base_url` to use no-auth mode; saved credentials are never used. |
 | Model `max_tokens` | Positive output-token limit per model request. Omission preserves native defaults. |
 | `instructions.system` | Replace the bundled prompt or append literal instructions after it. Omission preserves the bundled prompt. |
-| `runtime.max_turns` | Maximum loop iterations per invocation. Omission retains Freehand's 1,000-iteration default. |
+| `runtime.max_turns` | Maximum loop iterations per invocation. Omission retains FreeHand's 1,000-iteration default. |
 | `runtime.timeout_seconds` | NeMo Fabric's total invocation deadline. Expiry aborts native work and requires a new runtime. |
 | `environment.workspace` | Existing working directory for native shell commands. |
 
@@ -73,9 +75,9 @@ The adapter rejects custom tool definitions. It does not load the user's project
 
 ## System Instructions
 
-Configure `instructions.system` before starting a runtime. `append` retains Freehand's bundled runtime guidance and adds the supplied text after it; `replace` substitutes the supplied text for the bundled guidance. Configured skill and MCP discovery notes are appended in either mode. When the instruction is present and its mode is omitted, NeMo Fabric defaults to `replace`.
+Configure `instructions.system` before starting a runtime. `append` retains FreeHand's bundled runtime guidance and adds the supplied text after it; `replace` substitutes the supplied text for the bundled guidance. Configured skill and MCP discovery notes are appended in either mode. When the instruction is present and its mode is omitted, NeMo Fabric defaults to `replace`.
 
-The following configuration preserves Freehand's prompt and adds a review policy:
+The following configuration preserves FreeHand's prompt and adds a review policy:
 
 ```python
 from nemo_fabric import InstructionConfig, InstructionsConfig
@@ -88,13 +90,13 @@ config.instructions = InstructionsConfig(
 )
 ```
 
-Instructions are applied once at startup and remain unchanged across warm invocations. User text is literal, including strings such as `{transcript_path}` and `{image_part}`; those placeholders are expanded only in Freehand's bundled prompt. Each runtime owns its prompt and does not import instructions from the user's global Freehand home or project instruction files. Native interfaces and live configuration updates are not supported.
+Instructions are applied once at startup and remain unchanged across warm invocations. User text is literal, including strings such as `{transcript_path}` and `{image_part}`; those placeholders are expanded only in FreeHand's bundled prompt. Each runtime owns its prompt and does not import instructions from the user's global FreeHand home or project instruction files. Native interfaces and live configuration updates are not supported.
 
 ## Models
 
-Set `models.<name>.max_tokens` to limit output tokens per model request, including requests after tool execution. The adapter maps it to Freehand’s native `max_output_tokens`; Freehand selects the appropriate Responses, Chat Completions, or Anthropic request field. This is separate from `runtime.max_turns` and is not a total invocation budget. Omission preserves native defaults; endpoint-specific limits are validated by the provider.
+Set `models.<name>.max_tokens` to limit output tokens per model request, including requests after tool execution. The adapter maps it to FreeHand’s native `max_output_tokens`; FreeHand selects the appropriate Responses, Chat Completions, or Anthropic request field. This is separate from `runtime.max_turns` and is not a total invocation budget. Omission preserves native defaults; endpoint-specific limits are validated by the provider.
 
-Chat Completions supports `temperature` from 0 to 2 and `top_p` from 0 to 1. Responses and Anthropic sampling overrides are rejected because pinned Freehand has no native mapping. Supported native model settings are described below; other fields fail validation.
+Chat Completions supports `temperature` from 0 to 2 and `top_p` from 0 to 1. Responses and Anthropic sampling overrides are rejected because pinned FreeHand has no native mapping. Supported native model settings are described below; other fields fail validation.
 
 Configure native model controls under `models.<name>.settings`:
 
@@ -129,19 +131,19 @@ NeMo Fabric's invocation deadline remains the overall execution bound. Artifact 
 
 ## Skills
 
-`skills.paths` selects a SKILL.md file, a skill directory, or a folder of immediate skill directories. Relative paths resolve from the configuration base directory. Skill metadata follows native Freehand behavior: the folder name supplies a missing name, descriptions are optional, and a later skill with the same name replaces an earlier selection. Missing explicit paths fail startup. The adapter lists only these skills in the persistent system prompt using Freehand's native metadata format, preserving discovery through compaction; the agent reads the selected file with bash as needed. Skills are instructions, not executable lifecycle hooks. Structured discovery and bundled-skill controls are not advertised.
+`skills.paths` selects a SKILL.md file, a skill directory, or a folder of immediate skill directories. Relative paths resolve from the configuration base directory. Skill metadata follows native FreeHand behavior: the folder name supplies a missing name, descriptions are optional, and a later skill with the same name replaces an earlier selection. Missing explicit paths fail startup. The adapter lists only these skills in the persistent system prompt using FreeHand's native metadata format, preserving discovery through compaction; the agent reads the selected file with bash as needed. Skills are instructions, not executable lifecycle hooks. Structured discovery and bundled-skill controls are not advertised.
 
 ## MCP
 
-Configure `mcp.servers` with `stdio` or `streamable-http` (`http` is an alias). Freehand reaches servers through its native `mcp tools` and `mcp call` commands from bash, rather than registering each MCP tool with the model API. Server names and command usage remain in the system prompt across invocations and compaction. No server is contacted at startup.
+Configure `mcp.servers` with `stdio` or `streamable-http` (`http` is an alias). FreeHand reaches servers through its native `mcp tools` and `mcp call` commands from bash, rather than registering each MCP tool with the model API. Server names and command usage remain in the system prompt across invocations and compaction. No server is contacted at startup.
 
-Stdio uses the configured executable, arguments, environment, and runtime workspace. HTTP uses the configured URL and headers. Native `${NAME}` references resolve in the command environment. Configuration is private to each runtime and deleted at stop; global Freehand settings are not imported. The supplied stdio configuration uses clients scoped to each command, without an adapter-managed persistent daemon. Native commands can modify the runtime-private MCP configuration within the environment policy.
+Stdio uses the configured executable, arguments, environment, and runtime workspace. HTTP uses the configured URL and headers. Native `${NAME}` references resolve in the command environment. Configuration is private to each runtime and deleted at stop; global FreeHand settings are not imported. The supplied stdio configuration uses clients scoped to each command, without an adapter-managed persistent daemon. Native commands can modify the runtime-private MCP configuration within the environment policy.
 
 MCP support covers server configuration only. Per-server `allowed_tools` and `blocked_tools` are rejected during planning and direct startup; the descriptor does not advertise `mcp.tool_filters`. Managed OAuth/service-account authentication is also rejected. Use explicit environment/header references for existing credentials. Bash can run arbitrary commands, so the adapter cannot claim to enforce a per-MCP-tool restriction or a shell sandbox.
 
 ## Tool Policy
 
-Freehand exposes one native tool: `bash`. Use `tools.enabled: ["bash"]` to allow it, `tools.enabled: []` to disable all tools, or `tools.blocked: ["bash"]` to block it. Omission preserves native tool access. Unknown tool names and custom tool definitions fail validation.
+FreeHand exposes one native tool: `bash`. Use `tools.enabled: ["bash"]` to allow it, `tools.enabled: []` to disable all tools, or `tools.blocked: ["bash"]` to block it. Omission preserves native tool access. Unknown tool names and custom tool definitions fail validation.
 
 A disabled tool is removed from model requests and rejected again at execution, including a forged tool call. Disabling bash also disables command-based MCP access and skill-file reads. Server configuration may remain present under that global policy; it stays dormant rather than making the configuration invalid.
 

@@ -50,7 +50,7 @@ Pi's startup `model_redirect` marks are not included in `atof_records`.
 
 The [OpenShell Code Review example](code_review_agent/README.md#run-hermes-in-openshell) packages Hermes Agent inside the sandbox and uses the normal SDK/provider lifecycle from the host. It runs two review turns and can collect NeMo Relay evidence.
 
-The [Freehand variant](code_review_agent/README.md#freehand-variant) runs code reviews with a retained conversation across invocations.
+The [FreeHand variant](code_review_agent/README.md#freehand-variant) runs code reviews with a retained conversation across invocations.
 
 ## Native Interfaces
 

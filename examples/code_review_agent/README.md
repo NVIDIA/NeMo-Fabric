@@ -485,7 +485,7 @@ for every harness, on the host or inside OpenShell. Increase the per-file and
 aggregate artifact byte budgets together when returning large screenshots.
 Check `result.status` and `result.error` before consuming output or artifact paths.
 
-## Freehand Variant
+## FreeHand Variant
 
 Install the adapter and the separately managed harness in the host environment, export `NVIDIA_API_KEY`, and run from the repository root:
 
@@ -497,9 +497,9 @@ ADAPTER_PYTHON="$PWD/.venv/bin/python" \
 
 For a separate adapter environment, install the adapter and FreeHand there and point `ADAPTER_PYTHON` to its interpreter instead. The consumer still runs with `.venv/bin/python`.
 
-This variant appends review instructions, loads the explicit code-review skill, allows native bash, and sets temperature, top-p, output-token and retry limits. Use `--model`, `--base-url`, and `--api-key-env` for an authenticated self-hosted endpoint, or `--model-auth none` for an unauthenticated service without a dummy key. MCP can be composed through the Python configuration; native interfaces, Relay, and NeMo Fabric event streaming are not supported. Refer to the [Freehand adapter guide](../../adapters/python/freehand/README.md) for lifecycle limits.
+This variant appends review instructions, loads the explicit code-review skill, allows native bash, and sets temperature, top-p, output-token and retry limits. Use `--model`, `--base-url`, and `--api-key-env` for an authenticated self-hosted endpoint, or `--model-auth none` for an unauthenticated service without a dummy key. MCP can be composed through the Python configuration; native interfaces, Relay, and NeMo Fabric event streaming are not supported. Refer to the [FreeHand adapter guide](../../adapters/python/freehand/README.md) for lifecycle limits.
 
-### Run Freehand in OpenShell
+### Run FreeHand in OpenShell
 
 This example runs two review turns in one FreeHand conversation inside an OpenShell sandbox. The launcher supports both caller-owned and NeMo Fabric-owned environments and collects native execution artifacts on the host.
 
