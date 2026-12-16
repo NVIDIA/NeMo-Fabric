@@ -52,6 +52,10 @@ The [OpenShell Code Review example](code_review_agent/README.md#run-hermes-in-op
 
 The [FreeHand variant](code_review_agent/README.md#freehand-variant) runs code reviews with a retained conversation across invocations.
 
+## Decision models
+
+[`decision_models`](decision_models/README.md) groups examples by functional purpose. The [tool-call guard](decision_models/tool_call_guard/README.md), currently implemented with Pi, demonstrates allowing reads and blocking writes with Nemotron 3.5 Decision through an existing endpoint. The main model remains conversational; auxiliary decision usage is recorded separately from Fabric's normalized chat usage.
+
 ## Native Interfaces
 
 The [native interface examples](interfaces/README.md) are organized by harness. Each harness README provides setup, runnable commands, and manual checks for its supported interfaces.

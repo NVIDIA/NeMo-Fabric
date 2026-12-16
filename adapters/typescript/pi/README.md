@@ -7,6 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 
 This package provides the Pi adapter for NVIDIA NeMo Fabric. A runtime either embeds one Pi SDK session in the adapter's Node.js process or offers Pi's terminal UI through a generated launcher. SDK conversations are in memory unless `runtime.keep_state` enables [cold resume](#cold-resume). Refer to [Terminal TUI](#terminal-tui) for interactive execution.
 
+For a runnable extension that calls Nemotron 3.5 Decision before tool execution, see the [tool-call guard example](../../../examples/decision_models/tool_call_guard/README.md). It uses Pi's classifier API alongside the main conversational model.
+
 The adapter supports:
 
 - One explicit selected model from the `default` role or the sole configured
