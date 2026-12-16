@@ -199,7 +199,7 @@ For Harbor, pass `{"skill_discovery": "explicit"}` as
 
 ## Relay Integration
 
-Relay requires a NeMo Relay CLI in the `>=0.9,<0.12` range on `PATH`. The
+Relay requires a NeMo Relay CLI in the `>=1.0,<1.1` range on `PATH`. The
 Codex adapter does not provide a separate `relay` extra; its `harness` and
 `full` extras install the compatible CLI through `nemo-relay-cli-bin`. The root
 `nemo-fabric[relay]` extra installs only the Relay Python package.
@@ -218,7 +218,7 @@ gateway and passes its explicit `base_url` to Relay as the upstream endpoint.
 
 ### Credential-free HTTP model gateways
 
-For Relay-enabled runs, NeMo Relay CLI 0.11.x supports explicit trust for
+For Relay-enabled runs, the NeMo Relay CLI supports explicit trust for
 HTTP model hosts. Set `harness.settings.insecure_http_model_hosts` to the exact
 hostnames or IP addresses of your private inference gateways:
 
