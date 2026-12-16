@@ -79,7 +79,7 @@ Run FreeHand through NeMo Fabric with the new experimental adapter, locally or i
 
 ### Require and Control Evaluation Trajectories
 
-Harbor trials can now require a usable ATIF trajectory. In a single-step trial, an attempt without one is left unscored instead of scored 0; multi-step trials still run each step's verifier. New retention and export controls let you keep one canonical trajectory per trial and select the ATIF and ATOF content Relay exports. The integration also adds support for Harbor 0.28. Refer to [Required Trajectory](../integrations/consumer/harbor.mdx#required-trajectory) and [Relay Export](../integrations/consumer/harbor.mdx#relay-export) for configuration.
+Harbor trials can now require a usable ATIF trajectory. When a single-step trial requires one, an attempt without a usable trajectory is left unscored instead of scored 0; multi-step trials still run each step's verifier. New retention and export controls let you keep one canonical trajectory per trial and select the ATIF and ATOF content Relay exports. The integration also adds support for Harbor 0.28. Refer to [Required Trajectory](../integrations/consumer/harbor.mdx#required-trajectory) and [Relay Export](../integrations/consumer/harbor.mdx#relay-export) for configuration.
 
 ## Reliability and Security Updates
 
