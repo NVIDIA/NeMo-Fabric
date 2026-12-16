@@ -62,7 +62,7 @@ def _mac_jobs(gateway: int) -> list[tuple[int, int]]:
     return [(gateway, int(pid)) for pid in result.stdout.split() if pid.isdigit()]
 
 
-def _signal_members(leader: int) -> None:
+def _group_members(leader: int) -> list[int]:
     # OpenShell can deny killpg. Visit the server before its shell so the
     # shell can reap it. Bound the work even if a job keeps spawning children.
     members = [leader]
@@ -77,32 +77,40 @@ def _signal_members(leader: int) -> None:
                 break
         if len(members) >= 256:
             break
+    return members
+
+
+def _is_exec_job(gateway: int, parent: int, pid: int) -> bool:
+    # Discovery can go stale while other jobs stop. Check ownership again
+    # immediately before delivery, even if the PID still leads a group.
+    if sys.platform == "darwin":
+        return (gateway, pid) in _mac_jobs(gateway)
+    if (parent != gateway and parent not in _children(gateway)) or pid not in _children(
+        parent
+    ):
+        return False
+    # The broker also launches helpers. Only exec sets this marker.
+    return b"OPENCLAW_SHELL=exec" in (_PROC / f"{pid}/environ").read_bytes().split(
+        b"\0"
+    )
+
+
+async def _signal_members(
+    process: asyncio.subprocess.Process, parent: int, leader: int
+) -> None:
+    members = await asyncio.to_thread(_group_members, leader)
     for pid in reversed(members):
+        # The original leader can exit while the worker inspects the group.
+        await asyncio.sleep(0)
+        if not await asyncio.to_thread(_is_exec_job, process.pid, parent, leader):
+            return
+        if process.returncode is not None:
+            return
         try:
             if os.getpgid(pid) == leader:
                 os.kill(pid, signal.SIGTERM)
         except OSError:
             continue
-
-
-def _signal_job(gateway: int, parent: int, pid: int) -> None:
-    if pid <= 1 or pid in (gateway, parent) or os.getpgid(pid) != pid:
-        return
-    if sys.platform == "linux":
-        if (
-            parent != gateway and parent not in _children(gateway)
-        ) or pid not in _children(parent):
-            return
-        # The broker also launches helpers. Only exec sets this marker.
-        if b"OPENCLAW_SHELL=exec" not in (_PROC / f"{pid}/environ").read_bytes().split(
-            b"\0"
-        ):
-            return
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except PermissionError:
-        if sys.platform == "linux":
-            _signal_members(pid)
 
 
 async def drain(process: asyncio.subprocess.Process, timeout: float) -> None:
@@ -126,10 +134,23 @@ async def stop_background_jobs(process: asyncio.subprocess.Process) -> None:
     except (OSError, subprocess.TimeoutExpired):
         return
     for parent, pid in jobs:
+        # A worker can finish immediately. Always yield to the stop deadline.
+        await asyncio.sleep(0)
         if process.returncode is not None:
             return
+        if pid <= 1 or pid in (process.pid, parent):
+            continue
         try:
-            _signal_job(process.pid, parent, pid)
-        except OSError:
+            # Offload only inspection. A cancelled worker must never signal.
+            if not await asyncio.to_thread(_is_exec_job, process.pid, parent, pid):
+                continue
+            if process.returncode is not None or os.getpgid(pid) != pid:
+                continue
+            try:
+                os.killpg(pid, signal.SIGTERM)
+            except PermissionError:
+                if sys.platform == "linux":
+                    await _signal_members(process, parent, pid)
+        except (OSError, subprocess.TimeoutExpired):
             # Jobs can finish or become inaccessible during discovery.
             continue

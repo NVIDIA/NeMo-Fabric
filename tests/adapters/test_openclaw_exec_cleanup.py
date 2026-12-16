@@ -6,6 +6,7 @@
 import asyncio
 import os
 import signal
+import threading
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -128,3 +129,149 @@ async def test_mac_discovery_excludes_other_shells(tmp_path):
     finally:
         os.killpg(job.pid, signal.SIGTERM)
         await job.wait()
+
+
+async def test_drain_leaves_jobs_alone_when_gateway_exits_in_grace(monkeypatch):
+    process = MagicMock(spec=asyncio.subprocess.Process, returncode=None)
+
+    async def normal_exit():
+        process.returncode = 0
+        return 0
+
+    process.wait = AsyncMock(side_effect=normal_exit)
+    stop_jobs = AsyncMock()
+    monkeypatch.setattr(cleanup, "stop_background_jobs", stop_jobs)
+    await cleanup.drain(process, 15)
+    process.wait.assert_awaited_once()
+    stop_jobs.assert_not_awaited()
+
+
+async def test_mac_skips_job_that_no_longer_belongs_to_gateway(monkeypatch):
+    process = MagicMock(pid=10, returncode=None)
+    monkeypatch.setattr(cleanup.sys, "platform", "darwin")
+    monkeypatch.setattr(cleanup, "_mac_jobs", MagicMock(side_effect=[[(10, 20)], []]))
+    monkeypatch.setattr(os, "getpgid", lambda pid: pid)
+    send = MagicMock()
+    monkeypatch.setattr(os, "killpg", send)
+    await cleanup.stop_background_jobs(process)
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("deny_groups", [False, True])
+async def test_shutdown_cancellation_stops_signal_batch(monkeypatch, deny_groups):
+    # Model a worker that has finished before the caller awaits its result.
+    async def immediate(fn, *args):
+        return fn(*args)
+
+    monkeypatch.setattr(cleanup.asyncio, "to_thread", immediate)
+    process = MagicMock(pid=10, returncode=None)
+    monkeypatch.setattr(cleanup.sys, "platform", "linux")
+    monkeypatch.setattr(cleanup, "_linux_jobs", lambda _: [(10, 20), (10, 30)])
+    monkeypatch.setattr(cleanup, "_is_exec_job", lambda *_: True)
+    monkeypatch.setattr(cleanup, "_group_members", lambda pid: [pid, pid + 1])
+    monkeypatch.setattr(os, "getpgid", lambda pid: 20 if pid == 21 else pid)
+    signals = []
+
+    def send(pid, sig):
+        signals.append(pid)
+        task.cancel()
+
+    def send_group(pid, sig):
+        if deny_groups:
+            raise PermissionError
+        send(pid, sig)
+
+    monkeypatch.setattr(os, "killpg", send_group)
+    monkeypatch.setattr(os, "kill", send)
+    task = asyncio.create_task(cleanup.stop_background_jobs(process))
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert signals == ([21] if deny_groups else [20])
+
+
+async def test_fallback_stops_if_group_leader_is_replaced(monkeypatch):
+    process = MagicMock(pid=10, returncode=None)
+    monkeypatch.setattr(cleanup.sys, "platform", "linux")
+    monkeypatch.setattr(cleanup, "_linux_jobs", lambda _: [(10, 20)])
+    monkeypatch.setattr(cleanup, "_is_exec_job", MagicMock(side_effect=[True, False]))
+    monkeypatch.setattr(cleanup, "_group_members", lambda pid: [pid, 21])
+    monkeypatch.setattr(os, "getpgid", lambda _: 20)
+    group = MagicMock(side_effect=PermissionError)
+    send = MagicMock()
+    monkeypatch.setattr(os, "killpg", group)
+    monkeypatch.setattr(os, "kill", send)
+    await cleanup.stop_background_jobs(process)
+    group.assert_called_once_with(20, signal.SIGTERM)
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("exit_during", ["job", "members"])
+async def test_gateway_exit_during_inspection_prevents_delivery(
+    monkeypatch, exit_during
+):
+    process = MagicMock(pid=10, returncode=None)
+
+    def inspect_job(*args):
+        if exit_during == "job":
+            process.returncode = 0
+        return True
+
+    def inspect_members(pid):
+        process.returncode = 0
+        return [pid]
+
+    monkeypatch.setattr(cleanup.sys, "platform", "linux")
+    monkeypatch.setattr(cleanup, "_linux_jobs", lambda _: [(10, 20)])
+    monkeypatch.setattr(cleanup, "_is_exec_job", inspect_job)
+    monkeypatch.setattr(cleanup, "_group_members", inspect_members)
+    monkeypatch.setattr(os, "getpgid", lambda pid: pid)
+    group = MagicMock(side_effect=PermissionError)
+    send = MagicMock()
+    monkeypatch.setattr(os, "killpg", group)
+    monkeypatch.setattr(os, "kill", send)
+    await cleanup.stop_background_jobs(process)
+    assert process.returncode == 0
+    assert group.call_count == int(exit_during == "members")
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+async def test_cancel_during_inspection_does_not_signal_after_return(
+    monkeypatch, fallback
+):
+    process = MagicMock(pid=10, returncode=None)
+    loop = asyncio.get_running_loop()
+    inspecting = asyncio.Event()
+    release = threading.Event()
+    finished = asyncio.Event()
+
+    def inspect(*args):
+        loop.call_soon_threadsafe(inspecting.set)
+        try:
+            assert release.wait(5)
+            return [20] if fallback else True
+        finally:
+            loop.call_soon_threadsafe(finished.set)
+
+    monkeypatch.setattr(cleanup.sys, "platform", "linux")
+    monkeypatch.setattr(cleanup, "_linux_jobs", lambda _: [(10, 20)])
+    monkeypatch.setattr(
+        cleanup, "_is_exec_job", (lambda *_: True) if fallback else inspect
+    )
+    monkeypatch.setattr(cleanup, "_group_members", inspect)
+    monkeypatch.setattr(os, "getpgid", lambda pid: pid)
+    group = MagicMock(side_effect=PermissionError)
+    send = MagicMock()
+    monkeypatch.setattr(os, "killpg", group)
+    monkeypatch.setattr(os, "kill", send)
+    task = asyncio.create_task(cleanup.stop_background_jobs(process))
+    try:
+        await asyncio.wait_for(inspecting.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+    await asyncio.wait_for(finished.wait(), 5)
+    assert group.call_count == int(fallback)
+    send.assert_not_called()
