@@ -38,7 +38,9 @@ from nemo_fabric_adapters.common import local_interfaces
 from nemo_fabric_adapters.common import mcp_availability
 from nemo_fabric_adapters.common import openai_chat
 from nemo_fabric_adapters.common import plugins as common_plugins
+from nemo_fabric_adapters.common import relay_artifacts
 from nemo_fabric_adapters.common import utils as common_utils
+from nemo_fabric_adapters.openclaw import _exec_cleanup
 from nemo_fabric_adapters.openclaw import _windows_job
 from nemo_fabric_adapters.openclaw import gateway
 from nemo_fabric_adapters.openclaw import interfaces as native_interfaces
@@ -2631,6 +2633,10 @@ class OpenClawRuntime:
             if openclaw_relay.enabled(context)
             else None
         )
+        # An outer OpenClaw exec can start Fabric. Only jobs started by
+        # this Gateway should carry its exec marker during shutdown.
+        if relay_plugin is not None and child_env.get("OPENCLAW_SHELL") == "exec":
+            child_env.pop("OPENCLAW_SHELL")
         # Reading skills may run node, so keep it off the event loop. The
         # folder scans count against the startup deadline too, not only node.
         try:
@@ -3682,9 +3688,16 @@ class OpenClawRuntime:
                 else:
                     common_utils.signal_process_group(process.pid, signal.SIGTERM)
                 try:
-                    await asyncio.wait_for(
-                        process.wait(), timeout=self._shutdown_timeout
-                    )
+                    plugin = self._relay_plugin
+                    async with asyncio.timeout(self._shutdown_timeout):
+                        if (
+                            plugin is not None
+                            and relay_artifacts.atif_enabled(plugin.plugin_config)
+                            and sys.platform in {"linux", "darwin"}
+                        ):
+                            await _exec_cleanup.drain(process, self._shutdown_timeout)
+                        else:
+                            await process.wait()
                 except (TimeoutError, asyncio.CancelledError) as error:
                     if isinstance(error, asyncio.CancelledError):
                         cancellation = cancellation or error

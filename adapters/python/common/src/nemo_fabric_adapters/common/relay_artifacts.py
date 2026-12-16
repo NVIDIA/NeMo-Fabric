@@ -25,6 +25,11 @@ def expects_local_atif(plugin_config: dict[str, Any]) -> bool:
     artifact for an adapter to await in that configuration.
     """
 
+    return atif_enabled(plugin_config, local_only=True)
+
+
+def atif_enabled(plugin_config: dict[str, Any], *, local_only: bool = False) -> bool:
+    """Check for an active trajectory exporter, including remote storage by default."""
     for component in plugin_config.get("components", []):
         if (
             not isinstance(component, dict)
@@ -36,7 +41,11 @@ def expects_local_atif(plugin_config: dict[str, Any]) -> bool:
         if not isinstance(config, dict):
             continue
         atif = config.get("atif")
-        if isinstance(atif, dict) and atif.get("enabled") and not atif.get("storage"):
+        if (
+            isinstance(atif, dict)
+            and atif.get("enabled")
+            and (not local_only or not atif.get("storage"))
+        ):
             return True
     return False
 
