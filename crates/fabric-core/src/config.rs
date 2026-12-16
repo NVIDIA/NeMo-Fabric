@@ -2006,6 +2006,10 @@ pub enum McpExposure {
 /// Telemetry configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TelemetryConfig {
+    /// Explicitly send anonymous lifecycle usage metrics to NVIDIA. Defaults to false.
+    /// Independent of adapter telemetry providers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usage_enabled: bool,
     /// Telemetry providers enabled for this run.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub providers: BTreeMap<TelemetryProvider, TelemetryProviderConfig>,

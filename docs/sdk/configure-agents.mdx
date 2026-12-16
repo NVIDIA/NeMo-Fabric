@@ -103,6 +103,23 @@ capability_config.enable_relay(
 )
 ```
 
+### Share Anonymous Usage Metrics
+
+NeMo Fabric sends no usage metrics to NVIDIA by default. To opt in for new runtimes, set `telemetry.usage_enabled` to the Boolean value `True`. You can keep existing Relay and native provider settings.
+
+```python
+from nemo_fabric import TelemetryConfig
+
+config.telemetry = config.telemetry or TelemetryConfig()
+config.telemetry.usage_enabled = True
+```
+
+Set the field to `False` or omit it to disable reporting. Enabling an adapter telemetry provider alone leaves usage reporting off. An existing runtime keeps the setting from its start plan.
+
+When enabled, Fabric sends one event per completed runtime start, invocation, or stop attempt to NVIDIA over HTTPS. Each streaming invocation counts once. The controlling host reports OpenShell operations. Events include the operation, outcome, elapsed milliseconds, a coarse error category, Fabric version, adapter category, environment category, timestamps, and CPU architecture. Custom adapters and unknown environments use `other`. Fabric excludes prompts, responses, tool arguments, configuration contents, paths, error messages, and user, device, session, and runtime identifiers.
+
+Delivery is best effort. A bounded in-memory queue can drop events during overload or shutdown. A stop or failed start waits up to 250 milliseconds for delivery. Reporting failures leave the original lifecycle result unchanged.
+
 ### Configure Skills
 
 `SkillConfig` holds the `skills` section. It has the following fields:
@@ -386,8 +403,7 @@ these adapter-native selectors as Hermes toolset names.
 Config helpers edit the typed config before planning or starting a runtime.
 They do not modify already-started runtimes. Use `block_tools(...)`,
 `remove_mcp_server(name)`, and `remove_skill_path(path)` to edit a copied config.
-Telemetry is enabled by adding entries to `telemetry.providers`; settings
-specific to NeMo Relay live in the top-level `relay` block.
+Add entries to `telemetry.providers` to enable adapter telemetry. Settings specific to NeMo Relay live in the top-level `relay` block.
 
 For evaluation or deployment variations, use ordinary Python functions and
 copies of the typed config. Supply the complete final config to NeMo Fabric.

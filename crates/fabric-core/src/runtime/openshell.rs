@@ -179,6 +179,10 @@ fn task_environment_config(
 }
 fn task_config(plan: &RunPlan, environment: &EnvironmentHandle) -> Result<crate::FabricConfig> {
     let mut config = plan.config.clone();
+    // The controlling runtime reports lifecycle events for this task.
+    if let Some(telemetry) = &mut config.telemetry {
+        telemetry.usage_enabled = false;
+    }
     config.provenance.reports = crate::provenance::core_snapshot(&plan.config.provenance);
     if let Some(report) = &mut config.provenance.reports {
         for env in &mut report.software_environments {

@@ -89,6 +89,8 @@ Run a code review with LangChain Deep Agents, then switch to Hermes Agent while 
 1. [Run your first agent](docs/getting-started/quickstart.mdx) — Install NeMo Fabric, configure model access, and run a code review.
 2. [Switch harnesses](docs/getting-started/switch-harnesses.mdx) — Run the same task with Hermes Agent using the same configuration and result-handling pattern.
 
+[Anonymous usage metrics](docs/sdk/configure-agents.mdx#share-anonymous-usage-metrics) are off by default. Set `telemetry.usage_enabled=True` to share lifecycle metrics with NVIDIA.
+
 ## Documentation
 
 - **[Overview](docs/about-nemo-fabric/overview.mdx):** Understand the execution model and key concepts.

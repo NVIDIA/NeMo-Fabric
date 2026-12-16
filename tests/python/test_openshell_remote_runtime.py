@@ -27,6 +27,7 @@ from nemo_fabric import (
     MetadataConfig,
     RunRequest,
     RuntimeConfig,
+    TelemetryConfig,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -119,6 +120,9 @@ async def test_remote_retained_runtime_can_start_without_a_native_session(
 async def test_real_task_sdk_retains_state_and_collects_declared_artifacts(
     remote_config, tmp_path
 ):
+    # Reject delivery locally while checking that the guest cannot report twice.
+    os.environ["NEMO_FABRIC_USAGE_ENDPOINT"] = "disabled"
+    remote_config.telemetry = TelemetryConfig(usage_enabled=True)
     fabric = Fabric()
     environment = await fabric.attach_environment(
         remote_config,
@@ -177,6 +181,7 @@ async def test_real_task_sdk_retains_state_and_collects_declared_artifacts(
         ]
         assert commands[0]["output"]["value"]["runtime_id"] == runtime.runtime_id
         task_config = commands[0]["frame"]["command"]["config"]
+        assert not task_config.get("telemetry", {}).get("usage_enabled", False)
         assert task_config["environment"]["provider"] == "local"
         assert task_config["environment"].get("connection", {}) == {}
         assert (

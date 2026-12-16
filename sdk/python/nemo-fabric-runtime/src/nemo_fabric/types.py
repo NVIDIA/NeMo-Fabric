@@ -943,16 +943,19 @@ class _McpConfig(_ConfigMapping):
 class _TelemetryConfig(_ConfigMapping):
     """Telemetry configuration with authoring helpers."""
 
-    _fields = frozenset({"providers"})
+    _fields = frozenset({"providers", "usage_enabled"})
     _PROVIDERS = frozenset({"relay", "native"})
 
     def __init__(
         self,
         *,
         providers: Mapping[str, Any] | None = None,
+        usage_enabled: bool = False,
         extra_fields: Mapping[str, Any] | None = None,
     ) -> None:
         values: dict[str, Any] = {"providers": self._providers(providers or {})}
+        if _boolean(usage_enabled, "telemetry.usage_enabled"):
+            values["usage_enabled"] = True
         super().__init__(values, extra_fields=extra_fields)
 
     @classmethod
@@ -962,10 +965,17 @@ class _TelemetryConfig(_ConfigMapping):
         data = _mapping(value, "telemetry")
         return cls(
             providers=data.get("providers", {}),
+            usage_enabled=data.get("usage_enabled", False),
             extra_fields={
                 key: item for key, item in data.items() if key not in cls._fields
             },
         )
+
+    @property
+    def usage_enabled(self) -> bool:
+        """Return the effective opt-in even when an inactive field was omitted."""
+
+        return _boolean(self.get("usage_enabled", False), "telemetry.usage_enabled")
 
     @classmethod
     def _providers(cls, providers: Mapping[str, Any]) -> dict[str, Any]:

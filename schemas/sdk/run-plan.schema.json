@@ -4119,6 +4119,10 @@
           },
           "description": "Telemetry providers enabled for this run.",
           "type": "object"
+        },
+        "usage_enabled": {
+          "description": "Explicitly send anonymous lifecycle usage metrics to NVIDIA. Defaults to false.\nIndependent of adapter telemetry providers.",
+          "type": "boolean"
         }
       },
       "type": "object"

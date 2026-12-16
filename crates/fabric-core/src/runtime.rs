@@ -43,6 +43,7 @@ mod openshell;
 mod response_limits;
 mod results;
 pub mod steer;
+mod usage;
 use openshell::OpenShellRuntimeAdapter;
 #[doc(hidden)]
 pub use results::invocation_result;
@@ -1480,6 +1481,18 @@ pub fn release_environment(environment: &EnvironmentHandle) -> Result<()> {
 ///
 /// Stopping the runtime does not release the environment.
 pub fn start_runtime_in(plan: &RunPlan, environment: &EnvironmentHandle) -> Result<RuntimeHandle> {
+    usage::measure(
+        plan,
+        "start",
+        || start_runtime_in_inner(plan, environment),
+        usage::success,
+    )
+}
+
+fn start_runtime_in_inner(
+    plan: &RunPlan,
+    environment: &EnvironmentHandle,
+) -> Result<RuntimeHandle> {
     validate_start_plan(plan)?;
     validate_environment_handle(plan, environment)?;
     start_runtime_in_validated(plan, environment)
@@ -1497,6 +1510,18 @@ pub fn attach_service(plan: &RunPlan, reference: ServiceReference) -> Result<Ser
 
 /// Start a runtime connected to an active service.
 pub fn start_runtime_with_service(
+    plan: &RunPlan,
+    service: &ServiceHandle,
+) -> Result<RuntimeHandle> {
+    usage::measure(
+        plan,
+        "start",
+        || start_runtime_with_service_inner(plan, service),
+        usage::success,
+    )
+}
+
+fn start_runtime_with_service_inner(
     plan: &RunPlan,
     service: &ServiceHandle,
 ) -> Result<RuntimeHandle> {
@@ -1773,6 +1798,10 @@ fn validate_start_plan(plan: &RunPlan) -> Result<()> {
 /// For a non-local provider, prepare or attach to the environment explicitly
 /// and call [`start_runtime_in`] with the returned handle.
 pub fn start_runtime(plan: &RunPlan) -> Result<RuntimeHandle> {
+    usage::measure(plan, "start", || start_runtime_inner(plan), usage::success)
+}
+
+fn start_runtime_inner(plan: &RunPlan) -> Result<RuntimeHandle> {
     validate_start_plan(plan)?;
     let provider = planned_environment_provider(plan);
     if provider != "local" {
@@ -1805,6 +1834,29 @@ pub fn invoke_runtime_with_timeout(
 
 #[doc(hidden)]
 pub fn invoke_runtime_with_timeout_from(
+    plan: &RunPlan,
+    runtime: &RuntimeHandle,
+    request: RunRequest,
+    timeout_seconds: Option<f64>,
+    started_at: Instant,
+) -> Result<RunResult> {
+    usage::measure(
+        plan,
+        "invoke",
+        || {
+            invoke_runtime_with_timeout_from_inner(
+                plan,
+                runtime,
+                request,
+                timeout_seconds,
+                started_at,
+            )
+        },
+        usage::invocation,
+    )
+}
+
+fn invoke_runtime_with_timeout_from_inner(
     plan: &RunPlan,
     runtime: &RuntimeHandle,
     request: RunRequest,
@@ -1894,6 +1946,20 @@ pub fn invoke_openai_stream(
     request: RunRequest,
     transport: OpenAiStreamTransport,
 ) -> Result<RunResult> {
+    usage::measure(
+        plan,
+        "invoke",
+        || invoke_openai_stream_inner(plan, runtime, request, transport),
+        usage::invocation,
+    )
+}
+
+fn invoke_openai_stream_inner(
+    plan: &RunPlan,
+    runtime: &RuntimeHandle,
+    request: RunRequest,
+    transport: OpenAiStreamTransport,
+) -> Result<RunResult> {
     validate_adapter_compatibility(plan)?;
     validate_runtime_handle(plan, runtime)?;
     let descriptor_supports_streaming = plan
@@ -1967,6 +2033,15 @@ fn validate_adapter_compatibility(plan: &RunPlan) -> Result<()> {
 
 /// Stop or detach from a harness runtime.
 pub fn stop_runtime(plan: &RunPlan, runtime: &RuntimeHandle) -> Result<Vec<FabricEvent>> {
+    usage::measure(
+        plan,
+        "stop",
+        || stop_runtime_inner(plan, runtime),
+        usage::success,
+    )
+}
+
+fn stop_runtime_inner(plan: &RunPlan, runtime: &RuntimeHandle) -> Result<Vec<FabricEvent>> {
     validate_runtime_handle(plan, runtime)?;
     crate::check::invalidate_runtime(runtime);
     if uses_local_host(plan) {
