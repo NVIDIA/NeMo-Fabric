@@ -81,14 +81,13 @@ Run FreeHand through NeMo Fabric with the new experimental adapter, locally or i
 
 Harbor trials can now require a usable ATIF trajectory. When a single-step trial requires one, an attempt without a usable trajectory is left unscored instead of scored 0; multi-step trials still run each step's verifier. New retention and export controls let you keep one canonical trajectory per trial and select the ATIF and ATOF content Relay exports. The integration also adds support for Harbor 0.28. Refer to [Required Trajectory](../integrations/consumer/harbor.mdx#required-trajectory) and [Relay Export](../integrations/consumer/harbor.mdx#relay-export) for configuration.
 
-## Reliability and Security Updates
+## Fixes and Security Updates
 
-- Let OpenClaw finish NeMo Relay exports during shutdown when the agent leaves background commands running, and preserve monitor cancellation during Gateway shutdown.
-- Preserve OpenClaw endpoint model identifiers, and let Hermes recognize fake-IP proxy address ranges.
-- Return durable session output from TypeScript adapters so retained conversations can be confirmed at start.
-- Merge several Relay ATIF files from one Harbor trial into a canonical trajectory, accept ATIF v1.8, and keep the task's tools ahead of the Harbor runner interpreter on `PATH`.
-- Record failed Deep Agents turns on the Relay request scope.
-- Remediate high and critical dependency vulnerabilities across the Python, Rust, and Node.js dependency sets.
+- Improve OpenClaw shutdown so NeMo Relay exports can finish when background commands remain active. Orphaned background processes can still prevent ATIF export; refer to [issue #832](https://github.com/NVIDIA/NeMo-Fabric/issues/832).
+- Preserve configured OpenClaw endpoint model identifiers.
+- Preserve task-tool precedence on `PATH` in Harbor trials.
+- Record failed Deep Agents turns in NeMo Relay telemetry.
+- Remediate high and critical vulnerabilities across Python, Rust, and Node.js dependencies.
 
 ## Current Limitations
 
