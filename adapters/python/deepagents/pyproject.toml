@@ -29,8 +29,9 @@ dependencies = [
   "nemo-fabric-adapters-common == 0.9.0",
   # MCP service_account authentication passes an httpx.Auth to the MCP client.
   "httpx>=0.28,<1.0",
-  # 0.1.8 is the first release that passes a connection's auth to the MCP client.
-  "langchain-mcp-adapters>=0.1.8,<0.3.0",
+  # 0.2.0 is the first release whose load_mcp_tools accepts server_name (it also
+  # passes a connection's auth to the MCP client, which needs 0.1.8 or later).
+  "langchain-mcp-adapters>=0.2.0,<0.3.0",
   # langchain-mcp-adapters imports MCP 1 APIs (mcp.server.fastmcp,
   # mcp.shared.context) that MCP 2 removed, but does not cap mcp itself.
   "mcp>=1.30.0,<2.0",
