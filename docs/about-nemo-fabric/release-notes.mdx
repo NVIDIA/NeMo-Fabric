@@ -23,7 +23,13 @@ This page summarizes NVIDIA NeMo Fabric 0.8.0. [GitHub Releases](https://github.
 
 ## Current Release: 0.8.0
 
-NeMo Fabric 0.8.0 adds steering and cancellation for active turns, native messaging channels for Hermes and OpenClaw, NeMo Relay telemetry for OpenClaw, and cold resume for Pi. It also adds the experimental FreeHand adapter, moves the Harbor integration to Harbor 0.28, and lets Harbor trials require a valid trajectory.
+NeMo Fabric 0.8.0 introduces:
+
+- Steering and cancellation for active turns.
+- Native messaging channels.
+- Expanded NeMo Relay telemetry support.
+- Experimental support for FreeHand.
+- Harbor 0.28 support with required trajectories, canonical retention, and Relay export controls.
 
 ## Upgrade Notes
 
@@ -40,12 +46,6 @@ The `harbor` extra now selects `harbor>=0.28,<0.29` instead of `harbor>=0.24,<0.
 </Warning>
 
 Upgrade `nemo-fabric`, `nemo-fabric-runtime`, the adapters, the adapter contract, the adapter catalog, and `nemo-fabric-evidence` together. Keep the package versions aligned at `0.8.0`.
-
-### Harness and Consumer Compatibility
-
-The OpenClaw adapter supports OpenClaw 2026.11.13 and 2026.9.34. OpenClaw 2026.11.13 rejects `agents.defaults.heartbeat`, so configurations that set it fail startup on that release. Refer to the [OpenClaw integration guide](../integrations/harness/openclaw/openclaw.mdx).
-
-Hermes Agent continues to require Python 3.14 in its own environment. Keep the Relay version matched to the installed Hermes release, as described in the [Hermes installation guide](../integrations/harness/hermes/hermes.mdx).
 
 ## Release Highlights
 
