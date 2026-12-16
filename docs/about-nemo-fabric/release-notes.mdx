@@ -51,31 +51,35 @@ Hermes Agent continues to require Python 3.14 in its own environment. Keep the R
 
 ### Steer and Cancel Active Turns
 
-Use `Runtime.steer()` to send a correction to a running turn, or `Runtime.cancel()` to interrupt it while keeping the runtime available. Both target the original `RunRequest.request_id` and return an outcome report. An `accepted`, `pending`, or `unknown` outcome does not confirm that the correction or cancellation took effect; check the outcome before relying on it. The Hermes adapter supports both operations. Active OpenAI streaming invocations report `unsupported`. Refer to [Steer and Cancel Turns](../sdk/control-active-turns.mdx).
+Correct or cancel a running turn through the new `Runtime.steer()` and `Runtime.cancel()` APIs without stopping the runtime. Steering and cancellation are initially supported by the Hermes adapter. Refer to [Steer and Cancel Turns](../sdk/control-active-turns.mdx) for usage and limitations.
 
-### Connect Messaging Channels to Hermes and OpenClaw
+### Connect Messaging Channels
 
-Hermes runtimes and OpenClaw managed Gateways can serve Telegram, Slack, Discord, Microsoft Teams, and WeChat. NeMo Fabric manages the gateway lifecycle, and the channels share the runtime's agent configuration. Refer to [Hermes Messaging Channels](../integrations/harness/hermes/hermes-messaging.mdx) and [OpenClaw Messaging Channels](../integrations/harness/openclaw/openclaw-messaging.mdx).
+Connect Hermes and OpenClaw agents to Telegram, Slack, Discord, Microsoft Teams, and WeChat. NeMo Fabric manages the messaging gateway lifecycle, and channels use the runtime's agent configuration. Refer to [Hermes Messaging Channels](../integrations/harness/hermes/hermes-messaging.mdx) and [OpenClaw Messaging Channels](../integrations/harness/openclaw/openclaw-messaging.mdx) for setup and requirements.
 
-### Record NeMo Relay Telemetry for OpenClaw
+### Expand NeMo Relay Telemetry Support
 
-The OpenClaw adapter records NeMo Relay telemetry through the `nemo-relay-openclaw` 0.11.x plugin for SDK, native API, dashboard, terminal, and messaging turns on managed runtimes and prepared services. The adapter verifies that the plugin loaded and reports its status in `relay_runtime.status`. The ATIF trajectory is written when the Gateway stops. Refer to [NeMo Relay Telemetry](../integrations/harness/openclaw/openclaw.mdx#nemo-relay-telemetry).
+NeMo Relay telemetry now extends to OpenClaw, covering SDK, native API, dashboard, terminal, and messaging turns on managed runtimes and prepared services. Refer to [NeMo Relay Telemetry](../integrations/harness/openclaw/openclaw.mdx#nemo-relay-telemetry) for setup and compatibility requirements.
 
-### Resume Pi Conversations and Retain Hermes Plugins
+### Expand Conversation Resume Support
 
-Pi supports cold resume: with `runtime.keep_state`, a replacement runtime can reopen a saved conversation through its `SessionRef`. Pi can also run its own terminal TUI from a runtime. Hermes retains plugins that the agent installs during a task, together with their dependencies, so they remain available when the conversation is resumed. Refer to the [Pi guide](../integrations/harness/pi/pi.mdx) and [Hermes Plugins](../integrations/harness/hermes/hermes.mdx#plugins).
+Conversation resume now extends to Pi. With `runtime.keep_state`, a replacement runtime can reopen a saved conversation through its `SessionRef`. Refer to the [Pi guide](../integrations/harness/pi/pi.mdx) for setup and requirements.
 
-### Run FreeHand Experimentally
+### Expand Native Terminal Support
 
-The experimental `nvidia.fabric.freehand` adapter runs FreeHand through the NeMo Fabric lifecycle, with one isolated conversation per runtime, including in OpenShell sandboxes. Refer to the [FreeHand guide](../integrations/harness/freehand.mdx).
+Native terminal support now extends to Pi. Run Pi's terminal TUI from a NeMo Fabric runtime while NeMo Fabric manages its lifecycle. Refer to the [Pi guide](../integrations/harness/pi/pi.mdx) for setup and requirements.
 
-### Require and Control Harbor Trajectories
+### Retain Agent-Installed Plugins
 
-The Harbor SDK bridge supports Harbor 0.28. Add `fabric_trajectory={"required": true}` to require a usable ATIF trajectory for a trial; a completed run without one raises `FabricTrajectoryError` so the attempt is left unscored instead of scored 0. Use `"retention": "canonical"` to keep one trajectory per trial, and `fabric_relay_export` to choose which ATIF and ATOF content Relay exports. Refer to [Required Trajectory](../integrations/consumer/harbor.mdx#required-trajectory) and [Relay Export](../integrations/consumer/harbor.mdx#relay-export).
+Hermes can now retain plugins that the agent installs during a task, together with their dependencies, across conversation resumes. This requires the SDK to be enabled and `runtime.keep_state=true`. Refer to [Hermes Plugins](../integrations/harness/hermes/hermes.mdx#plugins) for setup and requirements.
 
-### Control the Codex Skill Inventory
+### Run Additional Agent Harnesses
 
-Set `harness.settings.skill_discovery: explicit` to give Codex exactly the skills passed through `skills.paths` or a Harbor task's skills directory. NeMo Fabric disables ambient and bundled discovery, verifies the inventory before each invocation, and reports it in `output.skills.loaded`. Refer to the [Codex guide](../integrations/harness/codex.mdx).
+Run FreeHand through NeMo Fabric with the new experimental adapter, locally or in OpenShell sandboxes. Each runtime maintains one isolated conversation across invocations. Refer to the [FreeHand guide](../integrations/harness/freehand.mdx) for setup and limitations.
+
+### Require and Control Evaluation Trajectories
+
+Harbor trials can now require a usable ATIF trajectory, leaving attempts without one unscored instead of scored 0. New retention and export controls let you keep one canonical trajectory per trial and select the ATIF and ATOF content Relay exports. The integration also adds support for Harbor 0.28. Refer to [Required Trajectory](../integrations/consumer/harbor.mdx#required-trajectory) and [Relay Export](../integrations/consumer/harbor.mdx#relay-export) for configuration.
 
 ## Reliability and Security Updates
 
