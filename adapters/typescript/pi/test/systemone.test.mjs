@@ -19,6 +19,10 @@ for (const scenario of [
   { name: "blocks on provider failure", tool: "write", status: 503, allowed: false },
   { name: "blocks an invalid probability", tool: "write", probability: 1.5, allowed: false },
   { name: "blocks when credentials are missing", tool: "write", missingKey: true, allowed: false },
+  { name: "blocks credentials over loopback HTTP", tool: "read", apiKey: "mock-real-key", blockedBeforeRequest: true, allowed: false },
+  { name: "blocks credentials over remote HTTP", tool: "read", apiKey: "mock-real-key", baseUrl: "http://model.example/v1", blockedBeforeRequest: true, allowed: false },
+  { name: "blocks unsupported endpoint protocols", tool: "read", baseUrl: "ftp://model.example/v1", blockedBeforeRequest: true, allowed: false },
+  { name: "blocks malformed endpoints", tool: "read", baseUrl: "invalid endpoint", blockedBeforeRequest: true, allowed: false },
 ]) {
   test(`System One guard through real Pi SDK ${scenario.name}`, { skip, timeout: 30_000 }, async () => {
     const workspace = await realpath(await mkdtemp(join(tmpdir(), "fabric-pi-systemone-")));
@@ -67,10 +71,10 @@ for (const scenario of [
       await writeFile(join(workspace, "README.md"), "guarded-read-marker", "utf8");
       await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
       const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
-      process.env.SYSTEMONE_BASE_URL = baseUrl;
+      process.env.SYSTEMONE_BASE_URL = scenario.baseUrl ?? baseUrl;
       process.env.SYSTEMONE_MODEL = "nvidia/nemotron-3.5-decision-8b";
       if (scenario.missingKey) delete process.env.SYSTEMONE_API_KEY;
-      else process.env.SYSTEMONE_API_KEY = "mock-decision-key";
+      else process.env.SYSTEMONE_API_KEY = scenario.apiKey ?? "local";
       session = await new PiSdkSessionFactory().create({
         agentName: "systemone-test", baseDir: workspace,
         config: {
@@ -96,10 +100,12 @@ for (const scenario of [
       if (scenario.allowed) assert.match(JSON.stringify(toolResult), /guarded-read-marker/);
       else assert.match(JSON.stringify(toolResult), /System One/);
       await assert.rejects(readFile(join(workspace, "blocked.txt")), { code: "ENOENT" });
-      assert.equal(decisionRequests.length, scenario.missingKey ? 0 : 1);
-      if (!scenario.missingKey) {
+      assert.equal(decisionRequests.length, scenario.missingKey || scenario.blockedBeforeRequest ? 0 : 1);
+      assert.doesNotMatch(JSON.stringify(toolResult), /mock-real-key/);
+      if (scenario.apiKey) assert.match(JSON.stringify(toolResult), /HTTPS/);
+      if (!scenario.missingKey && !scenario.blockedBeforeRequest) {
         const { body, authorization } = decisionRequests[0];
-        assert.equal(authorization, "Bearer mock-decision-key");
+        assert.equal(authorization, "Bearer local");
         assert.equal(body.model, "nvidia/nemotron-3.5-decision-8b");
         assert.equal(body.questions.allowed.type, "noul");
         assert.equal(body.state.tool, scenario.tool);

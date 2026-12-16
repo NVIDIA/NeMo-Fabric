@@ -54,7 +54,7 @@ The [FreeHand variant](code_review_agent/README.md#freehand-variant) runs code r
 
 ## Decision models
 
-[`decision_models`](decision_models/README.md) groups examples by functional purpose. The [tool-call guard](decision_models/tool_call_guard/README.md), currently implemented with Pi, demonstrates allowing reads and blocking writes with Nemotron 3.5 Decision through an existing endpoint. The main model remains conversational; auxiliary decision usage is recorded separately from Fabric's normalized chat usage.
+[`decision_models`](decision_models/README.md) groups examples by functional purpose. The [tool-call guard](decision_models/tool_call_guard/README.md), currently implemented with Pi, demonstrates allowing reads and blocking writes with Nemotron 3.5 Decision through an existing endpoint. The main model remains conversational; auxiliary decision usage is recorded separately from NeMo Fabric's normalized chat usage.
 
 ## Native Interfaces
 

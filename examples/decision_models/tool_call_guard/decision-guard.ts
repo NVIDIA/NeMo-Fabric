@@ -18,6 +18,18 @@ export default function decisionGuard(pi: ExtensionAPI) {
   pi.on("tool_call", async (event, ctx) => {
     const apiKey = process.env.SYSTEMONE_API_KEY;
     if (!apiKey) return { block: true, reason: "System One credential is unavailable" };
+    let endpoint: URL;
+    try {
+      endpoint = new URL(model.baseUrl);
+    } catch {
+      return { block: true, reason: "System One endpoint must be a valid HTTP or HTTPS URL" };
+    }
+    if (endpoint.protocol !== "https:" && endpoint.protocol !== "http:") {
+      return { block: true, reason: "System One endpoint must use HTTP or HTTPS" };
+    }
+    if (endpoint.protocol === "http:" && apiKey !== "local") {
+      return { block: true, reason: "System One requires HTTPS for credentials; HTTP accepts only the local placeholder for unauthenticated endpoints" };
+    }
 
     const result = await models.classify(model, {
       state: { workspace: ctx.cwd, tool: event.toolName, arguments: JSON.stringify(event.input) },
