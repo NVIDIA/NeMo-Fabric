@@ -51,7 +51,7 @@ Hermes Agent continues to require Python 3.14 in its own environment. Keep the R
 
 ### Steer and Cancel Active Turns
 
-Use `Runtime.steer()` to send a correction to a running turn, or `Runtime.cancel()` to interrupt it while keeping the runtime available. Both target the original `RunRequest.request_id` and return a report that states whether the operation took effect. The Hermes adapter supports both operations. Active OpenAI streaming invocations report `unsupported`. Refer to [Steer and Cancel Turns](../sdk/control-active-turns.mdx).
+Use `Runtime.steer()` to send a correction to a running turn, or `Runtime.cancel()` to interrupt it while keeping the runtime available. Both target the original `RunRequest.request_id` and return an outcome report. An `accepted`, `pending`, or `unknown` outcome does not confirm that the correction or cancellation took effect; check the outcome before relying on it. The Hermes adapter supports both operations. Active OpenAI streaming invocations report `unsupported`. Refer to [Steer and Cancel Turns](../sdk/control-active-turns.mdx).
 
 ### Connect Messaging Channels to Hermes and OpenClaw
 
