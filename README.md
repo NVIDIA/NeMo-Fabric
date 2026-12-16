@@ -102,7 +102,7 @@ Run a code review with LangChain Deep Agents, then switch to Hermes Agent while 
 
 Planned areas of development include:
 
-- **Execution control and reliability:** Stream responses, monitor progress, steer ongoing executions, manage approvals, and recover interrupted sessions.
+- **Execution control and reliability:** Stream responses, monitor progress, extend steering and cancellation to more harnesses, manage approvals, and recover interrupted sessions.
 - **Observability and reproducibility:** Capture standardized trajectories, traces, execution histories, and diagnostics across agent harnesses.
 - **Evaluation and training:** Expand integrations for cross-harness benchmarking, trajectory collection, and reinforcement learning rollouts.
 - **Sandboxed execution and access control:** Expand support for isolated execution environments, fine-grained tool permissions, and MCP authentication.
