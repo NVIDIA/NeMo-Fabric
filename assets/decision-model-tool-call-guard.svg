@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="920" viewBox="0 0 1440 920" role="img" aria-labelledby="title desc">
+<!-- SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION &amp; AFFILIATES. All rights reserved. -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<title id="title">Decision-model tool-call guard</title>
+<desc id="desc">NeMo Fabric starts Pi with Super. Pi intercepts a tool call; the example supplies a read-only policy to Pi's native System One classifier, backed by Nemotron Decision. The example validates the returned probability and Pi allows execution or returns a block reason to Super.</desc>
+<rect width="1440" height="920" fill="white"/>
+<g font-family="Arial, Helvetica, sans-serif"><text x="40" y="56.0" font-size="32" fill="#245400">Decision-model tool-call guard</text>
+<text x="40" y="93.0" font-size="20" fill="#495057">Pi provides interception and enforcement; the example supplies the decision policy.</text>
+<rect x="40" y="135" width="260" height="90" rx="16" fill="#f8f9fa" stroke="#495057" stroke-width="2"/>
+<text x="60" y="174.0" font-size="22" fill="#495057">NVIDIA NeMo Fabric</text>
+<text x="60" y="204.0" font-size="18" fill="#343a40">Starts the Pi harness</text>
+<rect x="390" y="135" width="310" height="90" rx="16" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/>
+<text x="410" y="174.0" font-size="22" fill="#1971c2">Conversational model</text>
+<text x="410" y="204.0" font-size="18" fill="#343a40">Nemotron 3.5 Super</text>
+<rect x="790" y="135" width="310" height="90" rx="16" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/>
+<text x="810" y="174.0" font-size="22" fill="#1971c2">1. Pi tool_call hook</text>
+<text x="810" y="204.0" font-size="18" fill="#343a40">Intercept proposed action</text>
+<defs><marker id="arrow-12" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1,1 L9,5 L1,9" fill="none" stroke="#495057" stroke-width="2"/></marker></defs>
+<polyline points="308,180 382,180" fill="none" stroke="#495057" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-12)"/>
+<defs><marker id="arrow-13" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1,1 L9,5 L1,9" fill="none" stroke="#495057" stroke-width="2"/></marker></defs>
+<polyline points="708,180 782,180" fill="none" stroke="#495057" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-13)"/>
+<text x="714" y="161.0" font-size="16" fill="#343a40">propose</text>
+<rect x="1040" y="340" width="350" height="110" rx="16" fill="#f3f0ff" stroke="#7048a5" stroke-width="2"/>
+<text x="1060" y="379.0" font-size="22" fill="#7048a5">2. Policy and question</text>
+<text x="1060" y="409.0" font-size="18" fill="#343a40">Workspace + tool + arguments</text>
+<text x="1060" y="431.5" font-size="18" fill="#343a40">Read-only workspace policy</text>
+<defs><marker id="arrow-18" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1,1 L9,5 L1,9" fill="none" stroke="#495057" stroke-width="2"/></marker></defs>
+<polyline points="1108,180 1215,180 1215,332" fill="none" stroke="#495057" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-18)"/>
+<rect x="600" y="340" width="350" height="110" rx="16" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/>
+<text x="620" y="379.0" font-size="22" fill="#1971c2">3. Pi System One classifier</text>
+<text x="620" y="409.0" font-size="18" fill="#343a40">models.classify(...)</text>
+<text x="620" y="431.5" font-size="18" fill="#343a40">Build /v1/systemone request</text>
+<defs><marker id="arrow-22" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1,1 L9,5 L1,9" fill="none" stroke="#495057" stroke-width="2"/></marker></defs>
+<polyline points="1032,395 958,395" fill="none" stroke="#495057" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-22)"/>
+<rect x="160" y="340" width="350" height="110" rx="16" fill="#f3f0ff" stroke="#7048a5" stroke-width="2"/>
+<text x="180" y="379.0" font-size="22" fill="#7048a5">4. Check the decision</text>
+<text x="180" y="409.0" font-size="18" fill="#343a40">Allow only if P(allowed) &gt;= 0.9</text>
+<text x="180" y="431.5" font-size="18" fill="#343a40">Errors or invalid answers: block</text>
+<defs><marker id="arrow-26" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1,1 L9,5 L1,9" fill="none" stroke="#495057" stroke-width="2"/></marker></defs>
+<polyline points="592,395 518,395" fill="none" stroke="#495057" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-26)"/>
+<text x="524" y="376.0" font-size="16" fill="#343a40">P(allow)</text>
+<rect x="600" y="550" width="350" height="110" rx="16" fill="#f4fce3" stroke="#386b17" stroke-width="2"/>
+<text x="620" y="589.0" font-size="22" fill="#386b17">Decision model endpoint</text>
+<text x="620" y="619.0" font-size="18" fill="#343a40">Nemotron 3.5 Decision 8B</text>
+<text x="620" y="641.5" font-size="18" fill="#343a40">Evaluate the proposed action</text>
+<defs><marker id="arrow-31" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1,1 L9,5 L1,9" fill="none" stroke="#386b17" stroke-width="2"/></marker></defs>
+<polyline points="690,458 690,542" fill="none" stroke="#386b17" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-31)"/>
+<defs><marker id="arrow-32" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1,1 L9,5 L1,9" fill="none" stroke="#386b17" stroke-width="2"/></marker></defs>
+<polyline points="860,542 860,458" fill="none" stroke="#386b17" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-32)"/>
+<text x="602" y="504.0" font-size="16" fill="#386b17">request</text>
+<text x="872" y="504.0" font-size="16" fill="#386b17">answer</text>
+<rect x="160" y="550" width="350" height="90" rx="16" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/>
+<text x="180" y="589.0" font-size="22" fill="#1971c2">5. Pi enforces the result</text>
+<text x="180" y="619.0" font-size="18" fill="#343a40">Continue or block the tool call</text>
+<defs><marker id="arrow-38" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1,1 L9,5 L1,9" fill="none" stroke="#495057" stroke-width="2"/></marker></defs>
+<polyline points="335,458 335,542" fill="none" stroke="#495057" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-38)"/>
+<rect x="40" y="730" width="270" height="90" rx="16" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/>
+<text x="60" y="769.0" font-size="22" fill="#1971c2">Allow: execute tool</text>
+<text x="60" y="799.0" font-size="18" fill="#343a40">Return the tool result</text>
+<rect x="360" y="730" width="270" height="90" rx="16" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/>
+<text x="380" y="769.0" font-size="22" fill="#1971c2">Block: skip execution</text>
+<text x="380" y="799.0" font-size="18" fill="#343a40">Return the block reason</text>
+<defs><marker id="arrow-45" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1,1 L9,5 L1,9" fill="none" stroke="#495057" stroke-width="2"/></marker></defs>
+<polyline points="255,648 255,690 175,690 175,722" fill="none" stroke="#495057" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-45)"/>
+<defs><marker id="arrow-46" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1,1 L9,5 L1,9" fill="none" stroke="#495057" stroke-width="2"/></marker></defs>
+<polyline points="415,648 415,690 495,690 495,722" fill="none" stroke="#495057" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-46)"/>
+<defs><marker id="arrow-47" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1,1 L9,5 L1,9" fill="none" stroke="#495057" stroke-width="2"/></marker></defs>
+<polyline points="175,828 175,860 20,860 20,275 545,275 545,233" fill="none" stroke="#495057" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-47)"/>
+<defs><marker id="arrow-48" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M1,1 L9,5 L1,9" fill="none" stroke="#495057" stroke-width="2"/></marker></defs>
+<polyline points="495,828 495,860 190,860" fill="none" stroke="#495057" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-48)"/>
+<text x="55" y="258.0" font-size="18" fill="#495057">Tool result or block feedback; Super continues</text>
+<text x="760" y="749.0" font-size="21" fill="#495057">Who owns each step?</text>
+<rect x="760" y="773" width="18" height="18" fill="#e7f5ff" stroke="#1971c2"/>
+<text x="790" y="788.0" font-size="18" fill="#343a40">Pi agent loop and native capabilities</text>
+<rect x="760" y="812" width="18" height="18" fill="#f3f0ff" stroke="#7048a5"/>
+<text x="790" y="827.0" font-size="18" fill="#343a40">Example extension: policy + validation</text>
+<rect x="760" y="851" width="18" height="18" fill="#f4fce3" stroke="#386b17"/>
+<text x="790" y="866.0" font-size="18" fill="#343a40">Auxiliary decision model service</text></g>
+</svg>

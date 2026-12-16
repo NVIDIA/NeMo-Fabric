@@ -11,11 +11,9 @@ This example uses Nemotron 3.5 Decision to evaluate proposed tool calls before e
 
 The current harness implementation is Pi, using its local `tool_call` extension hook and existing System One classifier. The example runs locally and calls existing model endpoints; it requires no separately deployed agent service.
 
-```text
-NeMo Fabric invocation -> conversational model -> proposed tool call
-                                              -> decision model
-                                              -> allow or block -> conversational model continues
-```
+![Tool-call guard workflow: Pi intercepts Super's proposed action, the example checks it through Nemotron Decision, and Pi allows execution or returns a block reason.](../../../assets/decision-model-tool-call-guard.svg)
+
+[Editable Excalidraw diagram](../../../assets/decision-model-tool-call-guard.excalidraw). Blue blocks represent Pi's agent loop and native capabilities; purple blocks are the example's policy and decision handling; the green block is the auxiliary decision model endpoint.
 
 The policy permits read-only file inspection inside the workspace. A tool call runs only when the probability of permission is at least 0.9. Writes, edits, shell commands, and access outside the workspace should be blocked. Missing credentials, provider failures, and malformed decisions also block the call.
 
