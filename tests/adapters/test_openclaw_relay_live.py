@@ -3,6 +3,7 @@
 
 """Opt-in qualification of NeMo Relay telemetry on the pinned OpenClaw Gateway."""
 
+import asyncio
 import json
 import os
 import sys
@@ -24,11 +25,11 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-async def test_relay_records_a_runtime_trajectory(tmp_path, api_server, monkeypatch):
+@pytest.fixture(name="relay_config")
+def relay_config_fixture(tmp_path, api_server, monkeypatch):
     monkeypatch.setenv("ADAPTER_PYTHON", sys.executable)
     monkeypatch.setenv("FABRIC_TEST_MODEL_KEY", "relay-live-test-key")
-    (tmp_path / "source.txt").write_text("FABRIC_RELAY_SOURCE_61204\n")
-    config = FabricConfig.from_mapping(
+    return FabricConfig.from_mapping(
         {
             "metadata": {"name": "openclaw-relay-live"},
             "harness": {
@@ -59,6 +60,11 @@ async def test_relay_records_a_runtime_trajectory(tmp_path, api_server, monkeypa
             "atof": {"enabled": True, "sinks": [{"type": "file"}]},
         }
     )
+
+
+async def test_relay_records_a_runtime_trajectory(tmp_path, api_server, relay_config):
+    (tmp_path / "source.txt").write_text("FABRIC_RELAY_SOURCE_61204\n")
+    config = relay_config
     fabric = Fabric()
     async with await fabric.start_runtime(config, base_dir=tmp_path) as runtime:
         runtime_id = runtime.runtime_id
@@ -96,3 +102,59 @@ async def test_relay_records_a_runtime_trajectory(tmp_path, api_server, monkeypa
     ]
     assert any(step.get("tool_calls") for step in agents)
     assert any("relay turn 2" in str(step.get("message")) for step in agents)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Uses POSIX named pipes")
+async def test_relay_exports_after_stopping_background_exec(
+    tmp_path, api_server, relay_config
+):
+    # The shell and its child both hold the output pipe. EOF proves both
+    # writers exited. Closing the input releases cat even on test failure.
+    incoming, outgoing = tmp_path / "job.in", tmp_path / "job.out"
+    os.mkfifo(incoming, 0o600)
+    os.mkfifo(outgoing, 0o600)
+    command = "exec >job.out; sh -c 'echo started; exec cat' <job.in; :"
+    async with httpx.AsyncClient(trust_env=False, timeout=30) as client:
+        response = await client.post(
+            f"{api_server}/_scenario",
+            json={
+                "tool_calls": [
+                    {
+                        "name": "exec",
+                        "arguments": {"command": command, "background": True},
+                    }
+                ],
+                "response_text": "server started",
+            },
+        )
+        response.raise_for_status()
+
+    with (
+        incoming.open("r+b", buffering=0),
+        os.fdopen(
+            os.open(outgoing, os.O_RDONLY | os.O_NONBLOCK), "rb", buffering=0
+        ) as reader,
+    ):
+        async with await Fabric().start_runtime(
+            relay_config, base_dir=tmp_path
+        ) as runtime:
+            result = await runtime.invoke(input="Start a background server.")
+            assert result.status == "succeeded"
+            async with asyncio.timeout(5):
+                while not (started := reader.read(64)):
+                    await asyncio.sleep(0.05)
+            assert started == b"started\n"
+            assert reader.read(1) is None
+
+        async with asyncio.timeout(5):
+            while reader.read(1) != b"":
+                await asyncio.sleep(0.05)
+
+    output = tmp_path / "artifacts/relay" / runtime.runtime_id
+    (trajectory,) = output.glob("nemo-relay-atif-*.json")
+    steps = json.loads(trajectory.read_text())["steps"]
+    assert any(
+        step["source"] == "user"
+        and "Start a background server." in str(step["message"])
+        for step in steps
+    )
