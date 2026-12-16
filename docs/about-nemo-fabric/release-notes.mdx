@@ -83,7 +83,7 @@ Harbor trials can now require a usable ATIF trajectory. When a single-step trial
 
 ## Fixes and Security Updates
 
-- Improve OpenClaw shutdown so NeMo Relay exports can finish when background commands remain active. Orphaned background processes can still prevent ATIF export; refer to [issue #832](https://github.com/NVIDIA/NeMo-Fabric/issues/832).
+- Improve OpenClaw shutdown so NeMo Relay exports can finish when background commands remain active.
 - Preserve configured OpenClaw endpoint model identifiers.
 - Preserve task-tool precedence on `PATH` in Harbor trials.
 - Record failed Deep Agents turns in NeMo Relay telemetry.
@@ -91,12 +91,6 @@ Harbor trials can now require a usable ATIF trajectory. When a single-step trial
 
 ## Current Limitations
 
-- OpenClaw Relay can omit the ATIF trajectory when the agent leaves an orphaned background process, such as a server started with `&` from a shell that then exits. The Gateway waits for that process until the shutdown timeout and then stops without writing the trajectory; ATOF output is unaffected. Refer to [issue #832](https://github.com/NVIDIA/NeMo-Fabric/issues/832).
-- Steering and cancellation support is adapter-specific; check the adapter guide before relying on either operation. Native messaging is supported only on runtimes and Gateways that NeMo Fabric manages.
-- Conversation resume is adapter-specific and requires the original retained storage and explicit session reference. An OpenClaw native session reset can still race with final invocation dispatch; refer to [issue #638](https://github.com/NVIDIA/NeMo-Fabric/issues/638).
-- A runtime that `Runtime.invoke` marks failed can keep its adapter host running, so the next start can fail with `state_in_use` or a port conflict; refer to [issue #670](https://github.com/NVIDIA/NeMo-Fabric/issues/670).
-- Native terminal attachment and interactive approvals remain subject to the qualification limits in the Hermes and OpenClaw guides. Caller-owned OpenClaw Gateways reject Relay telemetry, retained-session selection, and plugin configuration.
-- Metadata inspection does not verify image contents, installed harness software, credentials, endpoint access, or runtime readiness.
-- Prepared and attached service hosting remains a local SDK capability. The OpenShell command bridge returns buffered results and does not support native streaming; artifact transfer remains bounded.
-- Health observations are adapter-specific. Resource statistics exclude remote model and tool servers and GPU usage. Selected software evidence is not a complete dependency inventory or an attestation.
-- Kiro and AWS Strands do not provide Relay telemetry or native NeMo Fabric streaming. The adapter catalog provides metadata snapshots rather than executable provider registries or an automated conformance suite.
+- **Missing OpenClaw trajectories:** Orphaned background processes can prevent NeMo Relay from writing an ATIF trajectory during shutdown. ATOF output is unaffected. Refer to [issue #832](https://github.com/NVIDIA/NeMo-Fabric/issues/832).
+- **Concurrent conversation resets:** An OpenClaw native session reset during invocation startup can cause a turn to run in a replacement conversation. Coordinate resets with SDK callers so they happen while invocations are idle. Refer to [issue #638](https://github.com/NVIDIA/NeMo-Fabric/issues/638).
+- **Failed-runtime cleanup:** A failed invocation can leave the adapter host running and holding state locks or ports, blocking a replacement runtime. Explicitly stop the failed runtime before starting another. Refer to [issue #670](https://github.com/NVIDIA/NeMo-Fabric/issues/670).
