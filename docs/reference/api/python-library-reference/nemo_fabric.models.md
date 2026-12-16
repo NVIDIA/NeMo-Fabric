@@ -2290,7 +2290,9 @@ Return a detached JSON-compatible mapping for Rust/core calls.
 
 ## <kbd>class</kbd> `TelemetryConfig`
 
-Telemetry configuration.
+Adapter telemetry and independent, opt-in anonymous usage metrics.
+
+Set usage_enabled=True to send start, invoke, and stop metrics to NVIDIA. Configuring Relay or native providers alone leaves usage reporting off.
 
 
 
@@ -2300,6 +2302,7 @@ The model defines the following fields:
 
 | Field | Type | Required | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
+| `usage_enabled` | `bool` | No | `False` | `Strict(strict=True)` | — |
 | `providers` | `dict[Literal['relay', 'native'], TelemetryProviderConfig \| dict[str, Any]]` | No | `dict()` | — | — |
 
 ---

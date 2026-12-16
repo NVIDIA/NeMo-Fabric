@@ -74,7 +74,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 - [`models.SkillDirectory`](./nemo_fabric.models.md#class-skilldirectory): One structured skill entry: a single skill or a folder of skills.
 - [`models.SystemStatsConfig`](./nemo_fabric.models.md#class-systemstatsconfig): Native invocation stats selection, independent of Relay and recording.
 - [`models.SystemStatsSamplingConfig`](./nemo_fabric.models.md#class-systemstatssamplingconfig): Opt-in periodic collection; bounds include both endpoint samples.
-- [`models.TelemetryConfig`](./nemo_fabric.models.md#class-telemetryconfig): Telemetry configuration.
+- [`models.TelemetryConfig`](./nemo_fabric.models.md#class-telemetryconfig): Adapter telemetry and independent, opt-in anonymous usage metrics.
 - [`models.TelemetryProviderConfig`](./nemo_fabric.models.md#class-telemetryproviderconfig): Provider-specific telemetry configuration.
 - [`models.ToolDefinitionConfig`](./nemo_fabric.models.md#class-tooldefinitionconfig): One named normalized tool or tool-group definition.
 - [`models.ToolsConfig`](./nemo_fabric.models.md#class-toolsconfig): Harness-neutral tool capability configuration.

@@ -1071,7 +1071,15 @@ class TelemetryProviderConfig(FabricBaseModel):
 
 
 class TelemetryConfig(FabricBaseModel):
-    """Telemetry configuration."""
+    """Adapter telemetry and independent, opt-in anonymous usage metrics.
+
+    Set usage_enabled=True to send start, invoke, and stop metrics to NVIDIA.
+    Configuring Relay or native providers alone leaves usage reporting off.
+    """
+
+    usage_enabled: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: not value
+    )
 
     providers: dict[
         Literal["relay", "native"], TelemetryProviderConfig | dict[str, Any]
