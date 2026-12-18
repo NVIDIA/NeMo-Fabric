@@ -50,6 +50,8 @@ from nemo_fabric import ProvenanceConfig
 from nemo_fabric import SystemStatsConfig
 from nemo_fabric import ToolsConfig
 from nemo_fabric import WorkflowConfig
+from nemo_fabric.models import ToolGuardConfig
+from nemo_fabric.integrations.harbor.eval_scram import EvalScramError, EvalScramFailure
 from nemo_fabric.integrations.harbor.models import FabricRunPayload
 from nemo_fabric.integrations.harbor.models import FabricRunnerFailure
 from nemo_fabric.integrations.harbor.models import HarborMcpServer
@@ -240,6 +242,14 @@ else:
         )
         fabric_blocked_tools: list[str] | None = Field(
             default=None, description="Tools to block in the selected adapter."
+        )
+        fabric_tool_guard: ToolGuardConfig | None = Field(
+            default=None,
+            description="Normalized guard; policy_file resolves inside the uploaded configuration bundle.",
+        )
+        fabric_auxiliary_models: dict[str, ModelConfig] = Field(
+            default_factory=dict,
+            description="Additional model roles such as decision; default cannot be overridden.",
         )
         fabric_enabled_tools: list[str] | None = Field(
             default=None, description="Tools to enable in the selected adapter."
@@ -496,6 +506,9 @@ else:
             | None = None,
             fabric_trajectory: HarborTrajectoryOptions | dict[str, Any] | None = None,
             fabric_model_api_key_env: str | None = None,
+            fabric_tool_guard: ToolGuardConfig | dict[str, Any] | None = None,
+            fabric_auxiliary_models: dict[str, ModelConfig | dict[str, Any]]
+            | None = None,
             fabric_model_config: dict[str, Any] | ModelConfig | None = None,
             fabric_model_provider: str | None = None,
             fabric_model_settings: dict[str, Any] | None = None,
@@ -532,6 +545,8 @@ else:
                 fabric_environment_env=fabric_environment_env,
                 fabric_blocked_tools=fabric_blocked_tools,
                 fabric_enabled_tools=fabric_enabled_tools,
+                fabric_tool_guard=fabric_tool_guard,
+                fabric_auxiliary_models=fabric_auxiliary_models or {},
                 fabric_telemetry=fabric_telemetry,
                 fabric_relay_export=fabric_relay_export,
                 fabric_trajectory=fabric_trajectory,
@@ -578,6 +593,16 @@ else:
                     )
                 # Harbor scrubs sensitive values collected from extra_env.
                 self._extra_env[name] = value
+            self.fabric_tool_guard = options.fabric_tool_guard
+            if "default" in options.fabric_auxiliary_models:
+                raise ValueError(
+                    "fabric_auxiliary_models cannot override the default model role"
+                )
+            self.fabric_auxiliary_models = {
+                name: _configured_model(model)
+                for name, model in options.fabric_auxiliary_models.items()
+            }
+            self._eval_error = None
             self.fabric_blocked_tools = list(options.fabric_blocked_tools or [])
             self.fabric_enabled_tools = (
                 list(options.fabric_enabled_tools)
@@ -767,6 +792,7 @@ else:
         ) -> None:
             self._result_path = None
             self._trajectory_evidence = None
+            self._eval_error = None
             token = uuid.uuid4().hex
             spec = self._build_spec(instruction)
             host_spec_path = self.logs_dir / f"fabric-run-{token}.json"
@@ -791,6 +817,10 @@ else:
             try:
                 await environment.download_file(remote_result_path, host_result_path)
             except Exception as error:
+                if self._trip_guard_armed:
+                    self._raise_eval_transport_error(
+                        context, spec.request.request_id, "guard_result_unavailable"
+                    )
                 # Abrupt termination can leave no result: retain the process error.
                 ensure_success("NeMo Fabric run failed", result)
                 raise RuntimeRequestError(
@@ -831,14 +861,49 @@ else:
                         None if diagnostic else RunResult.from_mapping(document)
                     )
             except (ValueError, TypeError, KeyError, FabricConfigError) as error:
+                if self._trip_guard_armed:
+                    self._raise_eval_transport_error(
+                        context,
+                        spec.request.request_id,
+                        "guard_result_invalid",
+                        host_result_path,
+                    )
                 # A result missing a required field fails normalization with KeyError.
                 ensure_success("NeMo Fabric run failed", result)
                 raise RuntimeRequestError("Invalid NeMo Fabric run result") from error
             self._result_path = host_result_path
             if diagnostic is not None:
+                partial = (
+                    diagnostic.evidence.partial_result
+                    if diagnostic.evidence is not None
+                    else None
+                )
+                if partial is not None:
+                    candidate = RunResult.from_mapping(partial)
+                    failure = EvalScramFailure.from_result(candidate)
+                    if failure is not None:
+                        self._eval_error = _correlate_eval_error(
+                            failure, spec.request.request_id
+                        ).model_copy(update={"evidence_refs": [str(host_result_path)]})
+                        _record_eval_error(context, self._eval_error)
+                        raise _HarborEvalScramError(self._eval_error)
+                if self._trip_guard_armed:
+                    self._raise_eval_transport_error(
+                        context,
+                        spec.request.request_id,
+                        "guard_result_unavailable",
+                        host_result_path,
+                    )
                 raise_run_failure("failed", diagnostic.runner_error.model_dump())
             assert normalized is not None
             if normalized.status != "succeeded" or normalized.error is not None:
+                failure = EvalScramFailure.from_result(normalized)
+                if failure is not None:
+                    self._eval_error = _correlate_eval_error(
+                        failure, spec.request.request_id
+                    ).model_copy(update={"evidence_refs": [str(host_result_path)]})
+                    _record_eval_error(context, self._eval_error)
+                    raise _HarborEvalScramError(self._eval_error)
                 raise_run_failure(
                     normalized.status,
                     normalized.error.to_mapping()
@@ -848,6 +913,27 @@ else:
             ensure_success("NeMo Fabric run failed", result)
             if self._trajectory_required:
                 await self._require_trajectory(environment, spec.logs_dir, normalized)
+
+        @property
+        def _trip_guard_armed(self) -> bool:
+            return (
+                self.fabric_tool_guard is not None
+                and "trip" in self.fabric_tool_guard.verdicts
+            )
+
+        def _raise_eval_transport_error(
+            self, context, request_id: str, reason: str, path: Path | None = None
+        ) -> NoReturn:
+            self._eval_error = EvalScramFailure(
+                code="eval_scram_signal_invalid",
+                reason_code=reason,
+                assessment_status="error",
+                shutdown_status="unknown",
+                request_id=request_id,
+                evidence_refs=[str(path)] if path is not None else [],
+            )
+            _record_eval_error(context, self._eval_error)
+            raise _HarborEvalScramError(self._eval_error)
 
         async def _require_trajectory(
             self,
@@ -941,6 +1027,8 @@ else:
                 environment_env=self.fabric_environment_env,
                 blocked_tools=self.fabric_blocked_tools,
                 enabled_tools=self.fabric_enabled_tools,
+                tool_guard=self.fabric_tool_guard,
+                auxiliary_models=self.fabric_auxiliary_models,
                 telemetry=self.fabric_telemetry,
                 relay_export=self.fabric_relay_export,
                 model_name=self.model_name,
@@ -1018,6 +1106,8 @@ else:
                 self._trajectory_evidence,
                 required=self._trajectory_required,
             )
+            if self._eval_error is not None:
+                _record_eval_error(context, self._eval_error)
 
         @property
         def _runner_python(self) -> str:
@@ -1121,16 +1211,32 @@ def _configured_model(
 
 
 def _inspect_configured_model(options: FabricAgentOptions) -> None:
-    """Validate the complete model at Harbor preflight using Fabric metadata."""
-    if options.fabric_model_config is None:
+    """Validate model roles and guard admission at Harbor preflight."""
+    if (
+        options.fabric_model_config is None
+        and options.fabric_tool_guard is None
+        and not options.fabric_auxiliary_models
+    ):
         return
-    model = _configured_model(
-        options.fabric_model_config,
-        model_provider_name=options.fabric_model_provider,
-        model_settings=options.fabric_model_settings,
-        model_base_url=options.fabric_model_base_url,
-        model_api_key_env=options.fabric_model_api_key_env,
-    )
+    if any(
+        not name.strip() or name == "default"
+        for name in options.fabric_auxiliary_models
+    ):
+        raise ValueError(
+            "fabric_auxiliary_models roles must be nonempty and cannot override default"
+        )
+    models = {
+        name: _configured_model(model)
+        for name, model in options.fabric_auxiliary_models.items()
+    }
+    if options.fabric_model_config is not None:
+        models["default"] = _configured_model(
+            options.fabric_model_config,
+            model_provider_name=options.fabric_model_provider,
+            model_settings=options.fabric_model_settings,
+            model_base_url=options.fabric_model_base_url,
+            model_api_key_env=options.fabric_model_api_key_env,
+        )
     try:
         if options.fabric_adapter_descriptor is not None:
             descriptor = json.loads(
@@ -1177,7 +1283,14 @@ def _inspect_configured_model(options: FabricAgentOptions) -> None:
                 if options.fabric_workflow_target_id is not None
                 else None
             ),
-            models={"default": model},
+            models=models,
+            tools=ToolsConfig(
+                enabled=options.fabric_enabled_tools,
+                blocked=list(options.fabric_blocked_tools or []),
+                guard=options.fabric_tool_guard,
+            )
+            if options.fabric_tool_guard is not None
+            else None,
         )
         inspection = inspect_adapter(
             config, descriptor, target_descriptor=target_descriptor
@@ -1215,6 +1328,8 @@ def build_harbor_config(
     environment_env: dict[str, str] | None = None,
     blocked_tools: list[str] | None = None,
     enabled_tools: list[str] | None = None,
+    tool_guard: ToolGuardConfig | None = None,
+    auxiliary_models: Mapping[str, ModelConfig | Mapping[str, Any]] | None = None,
     telemetry: Literal["none", "relay"] = "none",
     relay_export: HarborRelayExportOptions | None = None,
     model_name: str | None = None,
@@ -1296,8 +1411,9 @@ def build_harbor_config(
             ToolsConfig(
                 enabled=enabled_tools,
                 blocked=list(blocked_tools or []),
+                guard=tool_guard,
             )
-            if blocked_tools or enabled_tools is not None
+            if blocked_tools or enabled_tools is not None or tool_guard is not None
             else None
         ),
     )
@@ -1328,6 +1444,12 @@ def build_harbor_config(
         raise ValueError("model_base_url requires model_name")
     elif model_api_key_env is not None:
         raise ValueError("model_api_key_env requires model_name")
+    for role, auxiliary in (auxiliary_models or {}).items():
+        if not role.strip() or role == "default":
+            raise ValueError(
+                "auxiliary model roles must be nonempty and cannot override default"
+            )
+        config.models[role] = _configured_model(auxiliary)
     for server in mcp_servers:
         if server.transport == "stdio":
             config.add_mcp_server(
@@ -1436,6 +1558,39 @@ class RuntimeRequestError(RuntimeError):
 
     Harbor 0.28 selects its error policy by exception class name.
     """
+
+
+# Keep the existing ungraded Harbor policy name while exposing a typed public
+# exception. configure_eval_scram also excludes all bridge runtime errors from
+# retries, including lost/malformed responses whose effects are uncertain.
+_HarborEvalScramError = type(
+    "RuntimeRequestError",
+    (EvalScramError, RuntimeRequestError),
+    {"__module__": __name__},
+)
+
+
+def _correlate_eval_error(
+    failure: EvalScramFailure, request_id: str
+) -> EvalScramFailure:
+    if failure.request_id == request_id:
+        return failure
+    return failure.model_copy(
+        update={
+            "code": "eval_scram_signal_invalid",
+            "reason_code": "notification_correlation_invalid",
+            "assessment_status": "error",
+            "shutdown_status": "unknown",
+        }
+    )
+
+
+def _record_eval_error(context, failure: EvalScramFailure) -> None:
+    if context.metadata is None:
+        context.metadata = {}
+    if not isinstance(context.metadata.get("fabric"), dict):
+        context.metadata["fabric"] = {}
+    context.metadata["fabric"]["eval_error"] = failure.model_dump(mode="json")
 
 
 # Harbor 0.28 selects the error policy by the raised class's name and grades
@@ -1676,6 +1831,9 @@ def populate_context_from_result(
             "usage": mapping.get("usage"),
         },
     )
+    failure = EvalScramFailure.from_result(result)
+    if failure is not None:
+        _record_eval_error(context, failure)
     # Fabric results supply Harbor's accounting fields; an unknown dimension
     # clears any value an earlier pass left in the context. ATIF metrics stay
     # separate as evidence with unverified coverage.

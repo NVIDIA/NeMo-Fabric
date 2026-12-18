@@ -251,6 +251,8 @@ navigation:
       path: ./reference/api/python-library-reference/nemo_fabric.types.md
     - page: Errors
       path: ./reference/api/python-library-reference/nemo_fabric.errors.md
+    - page: Eval SCRAM
+      path: ./reference/api/python-library-reference/nemo_fabric.integrations.harbor.eval_scram.md
     path: ./reference/api/python-library-reference/index.md
     collapsed: true
   - page: SDK API Inventory

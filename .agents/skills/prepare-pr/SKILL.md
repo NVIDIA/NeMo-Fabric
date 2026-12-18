@@ -110,6 +110,18 @@ evidence, not a compatibility decision.
 Only check the contribution confirmation boxes when they are true. If either
 confirmation cannot be made, stop before opening the PR and surface the blocker.
 
+## Stacked Reviews
+
+When the user requests a `gh stack`, create and verify native stack membership
+with the installed `gh stack` commands. Dependency links alone do not form a
+native stack. Base each later PR on its predecessor and verify the chain with
+`gh stack view --json` before handoff.
+
+Check fork-head eligibility before publishing the stack. If GitHub rejects fork
+heads, retain fork development branches and use matching upstream review
+branches when repository access and task authorization permit it. State the
+limitation explicitly if native stack publication is unavailable.
+
 ## References
 
 - `README.md`

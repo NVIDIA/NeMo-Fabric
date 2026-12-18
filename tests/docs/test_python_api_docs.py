@@ -52,6 +52,7 @@ MODULE_SLUGS = {
     "nemo_fabric.models": "/reference/api/python-library-reference/models",
     "nemo_fabric.types": "/reference/api/python-library-reference/types",
     "nemo_fabric.errors": "/reference/api/python-library-reference/errors",
+    "nemo_fabric.integrations.harbor.eval_scram": "/reference/api/python-library-reference/eval-scram",
 }
 MEMBER_SIGNATURE = re.compile(
     r"^### <kbd>(?:method|classmethod)</kbd> `([^`]+)`\n\n"
@@ -72,10 +73,14 @@ TYPED_FIELD_ROW = re.compile(
 
 def _exported_classes_by_module() -> dict[str, set[str]]:
     exports: dict[str, set[str]] = defaultdict(set)
-    for name in nemo_fabric.__all__:
-        exported = getattr(nemo_fabric, name)
-        if isclass(exported):
-            exports[exported.__module__].add(name)
+    for module in (
+        nemo_fabric,
+        importlib.import_module("nemo_fabric.integrations.harbor.eval_scram"),
+    ):
+        for name in module.__all__:
+            exported = getattr(module, name)
+            if isclass(exported):
+                exports[exported.__module__].add(name)
     return dict(exports)
 
 

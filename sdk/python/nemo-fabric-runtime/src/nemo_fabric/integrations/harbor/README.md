@@ -274,3 +274,25 @@ Harbor initializes one explicit host report with its application/integration, SD
   `fabric_model_config`. The bridge rejects Harbor's generic `base_url` and
   `reasoning_effort` options.
 - The bridge rejects `disable_web_search=true`.
+
+## Eval SCRAM consumer policy
+
+`fabric_tool_guard` forwards normalized `tools.guard`; `fabric_auxiliary_models`
+forwards model roles such as `decision`. Policy paths resolve inside the uploaded
+configuration bundle. Unsupported guard requests fail metadata admission before
+running a task.
+
+A guard trip is an execution error with structured data at
+`agent_result.metadata.fabric.eval_error`, including on multi-step contexts.
+The bridge preserves `tool_guard_trip`, correlation and shutdown evidence. It
+uses Harbor 0.28's existing `RuntimeRequestError` policy name while exposing the
+public `EvalScramError` type. It does not turn an invocation outcome into job
+cancellation or a verifier reward.
+
+A consumer can opt into `configure_eval_scram(JobConfig)` and
+`EvalScram.run_job(Job)`. This disables bridge runtime-error retries and grading,
+closes trial admission after a trip, and cancels the owned Harbor job task. The
+initial controller requires a fresh job directory. `eval-scram.json` persists the
+first cause; pending cleanup remains owned until `wait_for_shutdown()` settles.
+See the [Eval SCRAM example](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples/decision_models/eval_scram)
+for configuration, result fields and qualification limits.
