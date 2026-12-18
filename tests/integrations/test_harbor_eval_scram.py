@@ -217,6 +217,36 @@ async def test_pending_cleanup_is_bounded_and_prevents_reset(job_factory, guard_
     assert controller.failure is None
 
 
+async def test_caller_cancellation_retains_cleanup_ownership(job_factory):
+    job = job_factory()
+    active, cleanup, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def run():
+        try:
+            active.set()
+            await asyncio.Event().wait()
+        finally:
+            cleanup.set()
+            await release.wait()
+
+    job.run = AsyncMock(side_effect=run)
+    controller = EvalScram()
+    caller = asyncio.create_task(controller.run_job(job))
+    await active.wait()
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    await cleanup.wait()
+    try:
+        with pytest.raises(FabricConfigError, match="pending cleanup"):
+            await controller.run_job(job_factory("replacement"))
+        assert controller.failure is None
+    finally:
+        release.set()
+        assert await controller.wait_for_shutdown()
+    controller.reset()
+
+
 @pytest.mark.parametrize(
     "multi,malformed", [(False, False), (True, False), (True, True)]
 )

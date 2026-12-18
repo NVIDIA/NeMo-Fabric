@@ -311,8 +311,8 @@ class EvalScram:
         """
         if self.failure is not None:
             raise EvalScramError(self.failure)
-        if self._running:
-            raise FabricConfigError("Eval SCRAM already owns a running job")
+        if self._running or (self._job_task is not None and not self._job_task.done()):
+            raise FabricConfigError("Eval SCRAM already owns a job or pending cleanup")
         from harbor.models.trial.error_policy import policy_for
 
         policy = policy_for(
