@@ -5,7 +5,6 @@
 // roles come from the trusted Fabric plan. Assessment errors never allow work.
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { ClassifierQuestion } from "@earendil-works/pi-ai";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import type { AgentToolGuardConfig, JsonObject, JsonValue, RuntimeContext } from "nemo-fabric-adapter-contract";
@@ -73,7 +72,8 @@ export class PiToolGuard {
   }
 
   /** Run after native validation, immediately before the selected action executes. */
-  readonly extension: ExtensionFactory = pi => {
+  readonly extension: ExtensionFactory = async pi => {
+    const { builtinModels } = await import("@earendil-works/pi-ai/providers/all");
     const models = builtinModels();
     const base = models.getModelOfType("classifier", "typesafe", "jev-latest");
     if (!base) invalid();
