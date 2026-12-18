@@ -78,6 +78,8 @@ const expectedByPackage = {
     "dist/node-version.js",
     "dist/pi-sdk.d.ts",
     "dist/pi-sdk.js",
+    "dist/tool-guard.js",
+    "dist/tool-guard.d.ts",
     "dist/usage.d.ts",
     "dist/usage.js",
     "dist/relay-config.d.ts",

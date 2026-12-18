@@ -374,6 +374,70 @@
       ],
       "type": "object"
     },
+    "AgentToolGuardConfig": {
+      "additionalProperties": false,
+      "description": "Compiled guard configuration forwarded to the adapter without a host file path.",
+      "properties": {
+        "context": {
+          "additionalProperties": true,
+          "description": "Caller-owned task context, separate from action arguments.",
+          "type": "object"
+        },
+        "contract_version": {
+          "description": "Guard protocol version negotiated with the adapter.",
+          "type": "string"
+        },
+        "model": {
+          "description": "Auxiliary model role from the projected models map.",
+          "type": "string"
+        },
+        "on_error": {
+          "$ref": "#/$defs/GuardVerdict",
+          "description": "Error disposition, distinct from a valid policy assessment."
+        },
+        "policy": {
+          "$ref": "#/$defs/GuardPolicy",
+          "description": "Validated trusted policy."
+        },
+        "policy_digest": {
+          "description": "SHA-256 of the canonical JSON policy.",
+          "type": "string"
+        },
+        "protocol": {
+          "$ref": "#/$defs/GuardProtocol",
+          "description": "Assessment API."
+        },
+        "required_coverage": {
+          "$ref": "#/$defs/GuardCoverage",
+          "description": "Required enforcement boundary."
+        },
+        "timeout_seconds": {
+          "description": "Assessment deadline in seconds.",
+          "format": "double",
+          "type": "number"
+        },
+        "verdicts": {
+          "description": "Admitted verdicts.",
+          "items": {
+            "$ref": "#/$defs/GuardVerdict"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "contract_version",
+        "model",
+        "protocol",
+        "verdicts",
+        "context",
+        "required_coverage",
+        "timeout_seconds",
+        "on_error",
+        "policy",
+        "policy_digest"
+      ],
+      "type": "object"
+    },
     "AgentToolsConfig": {
       "additionalProperties": false,
       "description": "Named tool definitions and effective adapter-target tool policy.",
@@ -406,6 +470,17 @@
           "additionalProperties": true,
           "description": "Adapter-owned tool fields.",
           "type": "object"
+        },
+        "guard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentToolGuardConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Compiled trusted guard; host policy paths never cross this boundary."
         }
       },
       "type": "object"
@@ -543,6 +618,137 @@
         }
       },
       "type": "object"
+    },
+    "GuardCoverage": {
+      "description": "The initial guard boundary covers every exposed tool.",
+      "oneOf": [
+        {
+          "const": "all_exposed_tools",
+          "description": "Reject startup rather than leave exposed tools unguarded.",
+          "type": "string"
+        }
+      ]
+    },
+    "GuardPolicy": {
+      "additionalProperties": false,
+      "description": "Small ordered policy; this is not a general expression interpreter.",
+      "properties": {
+        "default": {
+          "$ref": "#/$defs/GuardVerdict",
+          "description": "Fallback when no rule matches."
+        },
+        "questions": {
+          "additionalProperties": {
+            "$ref": "#/$defs/GuardQuestion"
+          },
+          "description": "Named boolean questions; keys are stable policy identifiers.",
+          "type": "object"
+        },
+        "rules": {
+          "description": "Ordered rules, first match wins after complete answer validation.",
+          "items": {
+            "$ref": "#/$defs/GuardRule"
+          },
+          "type": "array"
+        },
+        "schema_version": {
+          "description": "Must match the supported policy document version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "questions",
+        "rules",
+        "default"
+      ],
+      "type": "object"
+    },
+    "GuardProtocol": {
+      "description": "Assessment API supported by a guard client.",
+      "oneOf": [
+        {
+          "const": "systemone",
+          "description": "Structured System One classification.",
+          "type": "string"
+        }
+      ]
+    },
+    "GuardQuestion": {
+      "additionalProperties": false,
+      "description": "Trusted assessment question, evaluated against action data.",
+      "properties": {
+        "instructions": {
+          "description": "Policy instructions; never sourced from tool arguments.",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/GuardQuestionType",
+          "description": "Boolean classification question."
+        }
+      },
+      "required": [
+        "type",
+        "instructions"
+      ],
+      "type": "object"
+    },
+    "GuardQuestionType": {
+      "description": "Initial structured policy question type.",
+      "oneOf": [
+        {
+          "const": "bool",
+          "description": "Probability of a policy condition being true.",
+          "type": "string"
+        }
+      ]
+    },
+    "GuardRule": {
+      "additionalProperties": false,
+      "description": "First matching rule selects the verdict.",
+      "properties": {
+        "min_probability": {
+          "description": "Probability of true required for this rule.",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "question": {
+          "description": "Name of a boolean question in this policy.",
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/GuardVerdict",
+          "description": "Rule disposition."
+        }
+      },
+      "required": [
+        "question",
+        "min_probability",
+        "verdict"
+      ],
+      "type": "object"
+    },
+    "GuardVerdict": {
+      "description": "Disposition of one proposed action.",
+      "oneOf": [
+        {
+          "const": "allow",
+          "description": "Execute the assessed action, subject to existing tool restrictions.",
+          "type": "string"
+        },
+        {
+          "const": "block",
+          "description": "Reject this action and let the turn continue.",
+          "type": "string"
+        },
+        {
+          "const": "trip",
+          "description": "Reject and latch admissions while the owner shuts down the runtime.",
+          "type": "string"
+        }
+      ]
     },
     "InstructionMode": {
       "description": "How an instruction value is applied to the selected harness.",

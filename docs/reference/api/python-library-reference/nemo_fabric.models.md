@@ -2463,6 +2463,83 @@ Return a detached JSON-compatible mapping for Rust/core calls.
 ---
 
 
+## <kbd>class</kbd> `ToolGuardConfig`
+
+Versioned pre-tool assessment; unsupported enforcement is rejected at planning.
+
+
+
+### Fields
+
+The model defines the following fields:
+
+| Field | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `model` | `str` | Yes | — | `MinLen(min_length=1), _PydanticGeneralMetadata(pattern='\\S')` | — |
+| `protocol` | `Literal['systemone']` | No | `'systemone'` | — | — |
+| `policy_file` | `Path` | Yes | — | — | — |
+| `verdicts` | `list[Literal['allow', 'block', 'trip']]` | Yes | — | `MinLen(min_length=1)` | — |
+| `context` | `dict[str, Any]` | No | `dict()` | — | — |
+| `required_coverage` | `Literal['all_exposed_tools']` | No | `'all_exposed_tools'` | — | — |
+| `timeout_seconds` | `float` | No | `3` | `Gt(gt=0), Le(le=30), _PydanticGeneralMetadata(allow_inf_nan=False)` | — |
+| `on_error` | `Literal['block', 'trip']` | No | `'block'` | — | — |
+
+---
+
+### <kbd>property</kbd> extra_fields
+
+Return fields preserved by the extension point for this model.
+
+---
+
+### <kbd>property</kbd> model_extra
+
+Get extra fields set during validation.
+
+
+
+**Returns:**
+  A dictionary of extra fields, or `None` if `config.extra` is not set to `"allow"`.
+
+---
+
+### <kbd>property</kbd> model_fields_set
+
+Returns the set of fields that have been explicitly set on this model instance.
+
+
+
+**Returns:**
+  A set of strings representing the fields that have been set,  i.e. that were not filled from defaults.
+
+
+
+---
+
+
+### <kbd>classmethod</kbd> `from_mapping`
+
+```python
+def from_mapping(value: Mapping[str, Any]) -> Self
+```
+
+Validate a mapping using this Pydantic model.
+
+---
+
+
+### <kbd>method</kbd> `to_mapping`
+
+```python
+def to_mapping() -> dict[str, Any]
+```
+
+Return a detached JSON-compatible mapping for Rust/core calls.
+
+
+---
+
+
 ## <kbd>class</kbd> `ToolsConfig`
 
 Harness-neutral tool capability configuration.
@@ -2475,6 +2552,7 @@ The model defines the following fields:
 
 | Field | Type | Required | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
+| `guard` | `ToolGuardConfig \| None` | No | `None` | — | — |
 | `definitions` | `dict[str, ToolDefinitionConfig]` | No | `dict()` | — | Named normalized tool and tool-group definitions. |
 | `enabled` | `list[str] \| None` | No | `None` | — | Adapter-native tools to expose. None preserves the harness default; an empty list exposes no tools. |
 | `blocked` | `list[str]` | No | `list()` | — | Adapter-native tool names to deny. |

@@ -28,6 +28,7 @@
       "tools.definitions",
       "tools.enabled",
       "tools.blocked",
+      "tools.guard",
       "skills",
       "mcp",
       "mcp.tool_filters",
@@ -242,6 +243,7 @@
     "run_result": {
       "type": "object",
       "properties": {
+        "tool_guard": {"type": "object", "required": ["contract_version", "records", "omitted_records"]},
         "pi_turn_count": {"type": "integer", "minimum": 0},
         "pi_turn_started": {"type": "boolean"}
       },
@@ -270,6 +272,31 @@
         "outputs": ["atif", "otel", "openinference"]
       }
     }
+  },
+  "tool_guard": {
+    "contract_version": "fabric.tool_guard/v1alpha1",
+    "phases": [
+      "pre_tool_call"
+    ],
+    "assessment_protocols": [
+      "systemone"
+    ],
+    "verdicts": [
+      "allow",
+      "block"
+    ],
+    "execution_modes": [
+      "buffered"
+    ],
+    "coverage": {
+      "builtin_tools": [
+        "read",
+        "write"
+      ],
+      "mcp_tools": false,
+      "subagents": false
+    },
+    "trip_signaling": false
   },
   "capabilities": {
     "metadata": { "health_checks": ["live", "active", "ready"] },

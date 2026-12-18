@@ -137,6 +137,9 @@ pub struct ToolsConfig {
     /// Adapter-native tool names to block.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked: Vec<String>,
+    /// Optional normalized pre-tool admission guard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<crate::tool_guard::ToolGuardConfig>,
     /// Additive tool configuration fields.
     #[serde(default, flatten)]
     pub extensions: BTreeMap<String, Value>,
@@ -361,6 +364,9 @@ pub struct AdapterDescriptor {
     /// NeMo Fabric config areas this adapter consumes or generates.
     #[serde(default)]
     pub config: AdapterConfigSupport,
+    /// Qualified normalized tool-admission support.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_guard: Option<crate::tool_guard::ToolGuardSupport>,
     /// Structured skill capabilities. `None` means only `skills.paths` (when
     /// `config.accepts` includes `skills`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1232,6 +1238,9 @@ pub enum AdapterConfigField {
     /// Adapter-native tool names to expose.
     #[serde(rename = "tools.enabled")]
     EnabledTools,
+    /// Normalized pre-tool admission guard.
+    #[serde(rename = "tools.guard")]
+    ToolGuard,
     /// Named normalized tool and tool-group definitions.
     #[serde(rename = "tools.definitions")]
     ToolDefinitions,
@@ -2559,6 +2568,9 @@ pub fn load_adapter_target_descriptor(path: impl AsRef<Path>) -> Result<AdapterT
 }
 
 pub(crate) fn validate_config(config: &FabricConfig) -> Result<()> {
+    if let Some(guard) = config.tools.as_ref().and_then(|tools| tools.guard.as_ref()) {
+        guard.validate()?;
+    }
     if let Some(stats) = &config.system_stats {
         stats.validate()?;
     }
@@ -3419,8 +3431,15 @@ pub fn inspect_adapter_config(
             );
         }
     }
-    let (issues, telemetry_plan) =
+    let (mut issues, telemetry_plan) =
         inspect_metadata_compatibility(&config, descriptor, target_descriptor)?;
+    if let Err(error) = crate::tool_guard::validate_admission(&config, Some(descriptor)) {
+        issues.push(AdapterCompatibilityIssue {
+            adapter_id: descriptor.adapter_id.clone(),
+            field: "tools.guard".into(),
+            reason: error.to_string(),
+        });
+    }
     if !diagnostics && let Some(issue) = issues.first() {
         return Err(FabricError::AdapterCompatibility {
             adapter_id: issue.adapter_id.clone(),
@@ -3736,13 +3755,21 @@ fn resolve_run_plan(
 ) -> Result<RunPlan> {
     let registry = DescriptorRegistry::from_config(&config, &base_dir, installed_roots)?;
     let (adapter_descriptor, adapter_target_descriptor) = resolve_descriptors(&config, &registry)?;
-    resolve_selected_descriptors(
+    let mut plan = resolve_selected_descriptors(
         config,
         base_dir,
         adapter_descriptor,
         adapter_target_descriptor,
         enforce_compatibility,
-    )
+    )?;
+    if let Some(guard) = plan.config.tools.as_ref().and_then(|t| t.guard.as_ref()) {
+        let compiled = guard.compile(&plan.base_dir)?;
+        plan.agent_config
+            .tools
+            .get_or_insert_with(Default::default)
+            .guard = Some(compiled);
+    }
+    Ok(plan)
 }
 
 // Share validation between execution planning and metadata-only inspection,
@@ -3768,6 +3795,7 @@ fn resolve_selected_descriptors(
         adapter_descriptor.as_ref(),
         adapter_target_descriptor.as_ref(),
     )?;
+    crate::tool_guard::validate_admission(&config, descriptor)?;
     let resolution = resolve_resolution(&config, descriptor)?;
     let environment_plan = resolve_environment_plan(&config, &base_dir);
     validate_runtime_artifacts(&config)?;
@@ -4237,6 +4265,19 @@ fn validate_adapter_descriptor_shape(descriptor: &AdapterDescriptor, path: &Path
             return invalid_adapter_descriptor(
                 path,
                 "config.system_instruction_modes must not contain duplicate modes",
+            );
+        }
+    }
+    if let Some(guard) = &descriptor.tool_guard {
+        guard.validate()?;
+        if !descriptor
+            .config
+            .accepts
+            .contains(&AdapterConfigField::ToolGuard)
+        {
+            return invalid_adapter_descriptor(
+                path,
+                "tool_guard requires config.accepts tools.guard",
             );
         }
     }
@@ -7635,6 +7676,7 @@ mod tests {
             },
         );
         config.tools = Some(ToolsConfig {
+            guard: None,
             definitions: BTreeMap::new(),
             enabled: Some(vec!["terminal".to_string()]),
             blocked: vec!["browser".to_string()],
@@ -8293,6 +8335,7 @@ mod tests {
         let adapter_id = "nvidia.fabric.codex";
         let mut config = typed_config(adapter_id);
         config.tools = Some(ToolsConfig {
+            guard: None,
             definitions: BTreeMap::new(),
             enabled: Some(vec!["terminal".to_string()]),
             blocked: Vec::new(),
@@ -8370,6 +8413,7 @@ mod tests {
     fn enabled_and_blocked_tool_policies_are_routed_independently() {
         let mut config = typed_config("nvidia.fabric.hermes");
         config.tools = Some(ToolsConfig {
+            guard: None,
             definitions: BTreeMap::new(),
             enabled: Some(Vec::new()),
             blocked: vec!["browser".to_string()],
@@ -8391,6 +8435,7 @@ mod tests {
     fn unsupported_tool_policy_fails_during_planning() {
         let mut config = typed_config("nvidia.fabric.codex");
         config.tools = Some(ToolsConfig {
+            guard: None,
             definitions: BTreeMap::new(),
             enabled: None,
             blocked: vec!["Bash".to_string()],
@@ -8685,6 +8730,7 @@ mod tests {
     fn overlapping_tool_policy_is_invalid() {
         let mut config = typed_config("nvidia.fabric.hermes");
         config.tools = Some(ToolsConfig {
+            guard: None,
             definitions: BTreeMap::new(),
             enabled: Some(vec!["browser".to_string()]),
             blocked: vec!["browser".to_string()],
@@ -8879,6 +8925,7 @@ mod tests {
         let mut config = typed_config("nvidia.fabric.claude");
         config.skills = None;
         config.tools = Some(ToolsConfig {
+            guard: None,
             definitions: BTreeMap::from([(
                 "email_phishing_analyzer".to_string(),
                 ToolDefinitionConfig {

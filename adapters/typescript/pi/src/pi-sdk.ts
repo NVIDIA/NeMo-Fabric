@@ -52,6 +52,7 @@ import {
   type StorePreparation,
   type ValidatedSession,
 } from "./sessions.js";
+import { createToolGuard, type PiToolGuard } from "./tool-guard.js";
 import { sdkEnabled } from "./settings.js";
 
 const MCP_STARTUP_TIMEOUT_MS = 10_000;
@@ -366,6 +367,7 @@ class PiSdkSessionHandle implements PiSessionHandle {
   private readonly expectedModel: { id: string; provider: string };
   private readonly connections: Map<string, McpReadiness>;
   readonly configuration: PiNativeConfiguration;
+  guard?: PiToolGuard;
   /** Undo durable startup changes when the host stops a start that failed. */
   startRollback?: () => Promise<void>;
 
@@ -430,7 +432,8 @@ class PiSdkSessionHandle implements PiSessionHandle {
     } catch { return unobservedHealth("probe_error"); }
   }
 
-  async prompt(text: string): Promise<PiPromptOutcome> {
+  async prompt(text: string, context?: import("nemo-fabric-adapter-contract").RuntimeContext): Promise<PiPromptOutcome> {
+    this.guard?.begin(context);
     const before = this.session.sessionManager.getEntries().map((entry) => entry.id);
     let accountingComplete = true;
     let accepted = false;
@@ -471,6 +474,7 @@ class PiSdkSessionHandle implements PiSessionHandle {
       stopReason: finalAssistant?.stopReason,
       errorMessage: finalAssistant?.errorMessage,
       shutdownRequested: this.state.shutdownRequested,
+      guard: this.guard?.evidence(),
     };
   }
 
@@ -561,6 +565,7 @@ export class PiSdkSessionFactory implements PiSessionFactory {
     // Fabric has already resolved the state folder inside the artifact root and
     // holds its writer lock. Validate a selected conversation before anything
     // is written there.
+    const guard = createToolGuard(input);
     const nativeSession = await planNativeSession(input);
     const { pi, configuration, modelRuntime, model, extensionPaths, skillPaths, customTools, mcpServers } =
       await preparePiConfiguration(input);
@@ -595,6 +600,7 @@ export class PiSdkSessionFactory implements PiSessionFactory {
               }),
             },
           ];
+      if (guard !== undefined) extensionFactories.push({ name: "nemo-fabric-tool-guard", hidden: true, factory: guard.extension });
       const resourceLoader = new pi.DefaultResourceLoader({
         cwd: workspace,
         agentDir,
@@ -705,6 +711,7 @@ export class PiSdkSessionFactory implements PiSessionFactory {
       });
       handle = new PiSdkSessionHandle(session, state, modelRuntime,
         { id: model.id, provider: model.provider }, mcpConnections, configuration, relay, tracker);
+      handle.guard = guard;
       handle.startRollback = rollback;
       if (tracker !== undefined && session.sessionId !== tracker.sessionId) {
         throw new LifecycleError("session_resume_unconfirmed", "Pi did not confirm the selected native session");

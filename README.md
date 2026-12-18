@@ -111,3 +111,5 @@ Planned areas of development include:
 - **Developer experience:** Simplify adapter installation, discovery, configuration validation, and integration workflows.
 
 Follow our [GitHub milestones](https://github.com/NVIDIA/NeMo-Fabric/milestones) to track upcoming releases and development progress.
+
+Decision-model admission checks are available through normalized `tools.guard` for qualified Pi read/write calls. See the [public-report guard example](examples/decision_models/tool_guard/README.md).

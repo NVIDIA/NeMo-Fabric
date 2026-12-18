@@ -303,6 +303,46 @@
       ],
       "type": "object"
     },
+    "GuardCoverage": {
+      "description": "The initial guard boundary covers every exposed tool.",
+      "oneOf": [
+        {
+          "const": "all_exposed_tools",
+          "description": "Reject startup rather than leave exposed tools unguarded.",
+          "type": "string"
+        }
+      ]
+    },
+    "GuardProtocol": {
+      "description": "Assessment API supported by a guard client.",
+      "oneOf": [
+        {
+          "const": "systemone",
+          "description": "Structured System One classification.",
+          "type": "string"
+        }
+      ]
+    },
+    "GuardVerdict": {
+      "description": "Disposition of one proposed action.",
+      "oneOf": [
+        {
+          "const": "allow",
+          "description": "Execute the assessed action, subject to existing tool restrictions.",
+          "type": "string"
+        },
+        {
+          "const": "block",
+          "description": "Reject this action and let the turn continue.",
+          "type": "string"
+        },
+        {
+          "const": "trip",
+          "description": "Reject and latch admissions while the owner shuts down the runtime.",
+          "type": "string"
+        }
+      ]
+    },
     "HarnessConfig": {
       "additionalProperties": true,
       "description": "Harness selection.",
@@ -2120,6 +2160,62 @@
       ],
       "type": "object"
     },
+    "ToolGuardConfig": {
+      "additionalProperties": false,
+      "description": "Northbound request for guarded tool admission.",
+      "properties": {
+        "context": {
+          "additionalProperties": true,
+          "default": {},
+          "description": "Caller-owned task/skill context; tool arguments cannot redefine policy.",
+          "type": "object"
+        },
+        "model": {
+          "description": "Auxiliary model role, separate from the conversational role.",
+          "type": "string"
+        },
+        "on_error": {
+          "$ref": "#/$defs/GuardVerdict",
+          "default": "block",
+          "description": "Disposition of invalid answers, unavailable credentials and service errors."
+        },
+        "policy_file": {
+          "description": "Trusted JSON/YAML policy, resolved relative to the config base directory.",
+          "type": "string"
+        },
+        "protocol": {
+          "$ref": "#/$defs/GuardProtocol",
+          "description": "Assessment wire API, independent of HTTP(S) URL transport."
+        },
+        "required_coverage": {
+          "$ref": "#/$defs/GuardCoverage",
+          "default": "all_exposed_tools",
+          "description": "Required coverage of actual exposed tools."
+        },
+        "timeout_seconds": {
+          "default": 3.0,
+          "description": "Total assessment deadline in seconds.",
+          "exclusiveMinimum": 0.0,
+          "format": "double",
+          "maximum": 30.0,
+          "type": "number"
+        },
+        "verdicts": {
+          "description": "Verdicts required by policy and error handling.",
+          "items": {
+            "$ref": "#/$defs/GuardVerdict"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "model",
+        "protocol",
+        "policy_file",
+        "verdicts"
+      ],
+      "type": "object"
+    },
     "ToolsConfig": {
       "additionalProperties": true,
       "description": "Harness-neutral tool capability configuration.",
@@ -2147,6 +2243,17 @@
             "array",
             "null"
           ]
+        },
+        "guard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolGuardConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional normalized pre-tool admission guard."
         }
       },
       "type": "object"

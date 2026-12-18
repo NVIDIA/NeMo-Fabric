@@ -454,3 +454,7 @@ Refer to the [Pi interface example](../../../../examples/interfaces/pi/README.md
 ## Earlier NeMo Relay Versions
 
 **NeMo Relay 0.9 and 0.10:** Install the CLI version your deployment requires and use the Pi extension from that same release. These extensions send hook events directly over HTTP instead of forwarding them through the selected `nemo-relay` executable. Credential-free remote HTTP model gateways require Relay 0.11.
+
+## Decision-model tool guard
+
+Configure normalized `tools.guard` rather than a user extension to assess proposed read/write calls through an auxiliary Decision model role. The adapter advertises `fabric.tool_guard/v1alpha1` with allow/block verdicts for local buffered SDK execution. Planning rejects unsupported tools and execution paths. Guard evidence appears at `metadata.adapter.tool_guard`, with auxiliary usage separate from conversational usage. See the [public-report example](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples/decision_models/tool_guard).

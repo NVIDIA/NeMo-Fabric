@@ -1121,8 +1121,33 @@ class ToolDefinitionConfig(FabricBaseModel):
         return value
 
 
+class ToolGuardConfig(FabricBaseModel):
+    """Versioned pre-tool assessment; unsupported enforcement is rejected at planning."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str = Field(min_length=1, pattern=r"\S")
+    protocol: Literal["systemone"] = "systemone"
+    policy_file: Path
+    verdicts: list[Literal["allow", "block", "trip"]] = Field(min_length=1)
+    context: dict[str, Any] = Field(default_factory=dict)
+    required_coverage: Literal["all_exposed_tools"] = "all_exposed_tools"
+    timeout_seconds: float = Field(default=3, gt=0, le=30, allow_inf_nan=False)
+    on_error: Literal["block", "trip"] = "block"
+
+    @model_validator(mode="after")
+    def _validate_guard(self) -> Self:
+        if len(set(self.verdicts)) != len(self.verdicts):
+            raise ValueError("guard verdicts must be unique")
+        if self.on_error not in self.verdicts:
+            raise ValueError("on_error must be a requested verdict")
+        return self
+
+
 class ToolsConfig(FabricBaseModel):
     """Harness-neutral tool capability configuration."""
+
+    guard: ToolGuardConfig | None = None
 
     definitions: dict[str, ToolDefinitionConfig] = Field(
         default_factory=dict,

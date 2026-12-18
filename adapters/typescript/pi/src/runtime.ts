@@ -26,6 +26,7 @@ import { executionPaths } from "./settings.js";
 export type PiStopReason = "stop" | "length" | "toolUse" | "error" | "aborted" | string;
 
 export interface PiPromptOutcome {
+  guard?: import("./tool-guard.js").GuardEvidence;
   usage?: AgentUsage;
   accepted: boolean;
   turnStarted: boolean;
@@ -56,7 +57,7 @@ export interface PiSessionHandle {
   /** What the session resolved from FabricConfig, for native interfaces that share it. */
   readonly configuration?: PiNativeConfiguration;
   readonly durable?: PiDurableSession;
-  prompt(text: string): Promise<PiPromptOutcome>;
+  prompt(text: string, context?: RuntimeContext): Promise<PiPromptOutcome>;
   /** With `startFailed`, also undo durable changes the failed start made. */
   stop(options?: AdapterStopOptions): Promise<void>;
   check(level: CheckLevel): Promise<AdapterCheckResult>;
@@ -213,13 +214,14 @@ export class PiAdapterRuntime implements AdapterRuntime {
     }
     let outcome: PiPromptOutcome;
     try {
-      outcome = await this.session.prompt(request.input);
+      outcome = await this.session.prompt(request.input, context);
     } catch (error) {
       durable?.markUncertain();
       throw error;
     }
     const annotate = (result: AgentRunResult) => withRelayOutput(
-      { ...result, ...(outcome.usage === undefined ? {} : { usage: outcome.usage }) },
+      { ...result, ...(outcome.usage === undefined ? {} : { usage: outcome.usage }),
+        ...(outcome.guard === undefined ? {} : { extensions: { ...result.extensions, tool_guard: outcome.guard } }) },
       relay, outcome.turnStarted, outcome.turnCount,
     );
     if (

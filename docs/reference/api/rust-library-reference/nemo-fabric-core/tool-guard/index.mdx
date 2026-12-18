@@ -1,0 +1,35 @@
+---
+title: "Module tool_guard"
+sidebar-title: "tool_guard"
+slug: "/reference/api/rust-library-reference/nemo-fabric-core/tool_guard"
+description: "Versioned tool admission policy and adapter capability contract."
+position: 207
+---
+{/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 */}
+
+Generated from `cargo doc --no-deps -p nemo-fabric-core`.
+
+Versioned tool admission policy and adapter capability contract.
+
+## Structs
+
+- [AgentToolGuardConfig](struct-agenttoolguardconfig.mdx): Compiled guard configuration forwarded to the adapter without a host file path.
+- [GuardPolicy](struct-guardpolicy.mdx): Small ordered policy; this is not a general expression interpreter.
+- [GuardQuestion](struct-guardquestion.mdx): Trusted assessment question, evaluated against action data.
+- [GuardRule](struct-guardrule.mdx): First matching rule selects the verdict.
+- [ToolGuardConfig](struct-toolguardconfig.mdx): Northbound request for guarded tool admission.
+- [ToolGuardSupport](struct-toolguardsupport.mdx): Adapter-advertised guard capability; declaration alone is not enforcement.
+- [ToolGuardToolCoverage](struct-toolguardtoolcoverage.mdx): Tool sources covered by an adapter's guard integration.
+
+## Enums
+
+- [GuardCoverage](enum-guardcoverage.mdx): The initial guard boundary covers every exposed tool.
+- [GuardProtocol](enum-guardprotocol.mdx): Assessment API supported by a guard client.
+- [GuardQuestionType](enum-guardquestiontype.mdx): Initial structured policy question type.
+- [GuardVerdict](enum-guardverdict.mdx): Disposition of one proposed action.
+
+## Constants
+
+- [TOOL_GUARD_POLICY_VERSION](constant-tool-guard-policy-version.mdx): Version of trusted guard policy documents.
+- [TOOL_GUARD_VERSION](constant-tool-guard-version.mdx): Version of the normalized guard protocol.

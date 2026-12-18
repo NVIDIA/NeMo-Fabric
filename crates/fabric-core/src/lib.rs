@@ -20,6 +20,7 @@ mod strict_json;
 pub mod system_stats;
 mod task_command;
 mod time;
+pub mod tool_guard;
 
 pub use adapter_contract::{ADAPTER_CONTRACT_VERSION, AdapterExtensionPoint};
 pub use agent_execution::{

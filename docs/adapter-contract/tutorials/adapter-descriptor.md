@@ -341,3 +341,7 @@ An adapter descriptor can set `runner.stop_timeout_seconds` to an integer from
 that adapter's runtimes and services. Include the adapter's cleanup time in the
 budget. OpenClaw declares 30 seconds to allow its 15-second graceful shutdown
 and remaining cleanup.
+
+### Tool admission support
+
+The optional top-level `tool_guard` profile sits beside `config` and `capabilities`; add `tools.guard` to `config.accepts` when implementing it. Its version, phases, assessment protocols, verdicts, execution modes and exact tool coverage describe qualified enforcement. `AgentConfig.tools.guard` carries a compiled trusted policy and model role, never the caller’s policy-file path. Do not advertise `trip` without correlated signaling and a qualified owner-side runtime shutdown path. The initial Pi profile advertises allow/block only.

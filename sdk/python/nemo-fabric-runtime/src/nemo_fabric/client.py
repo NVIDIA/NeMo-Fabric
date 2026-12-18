@@ -590,7 +590,19 @@ class Fabric:
                 _config_json(config),
                 _base_dir_arg(base_dir),
             )
-            return RunPlan.from_mapping(json.loads(raw))
+            mapping = json.loads(raw)
+            if config.tools is not None and config.tools.guard is not None:
+                projected = (
+                    mapping.get("agent_config", {}).get("tools", {}).get("guard")
+                )
+                if (
+                    not isinstance(projected, dict)
+                    or projected.get("contract_version") != "fabric.tool_guard/v1alpha1"
+                ):
+                    raise FabricConfigError(
+                        "Native runtime did not project tools.guard; install matching guard-aware Fabric packages"
+                    )
+            return RunPlan.from_mapping(mapping)
         except FabricError:
             raise
         except Exception as error:

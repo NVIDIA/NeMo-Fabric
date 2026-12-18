@@ -105,3 +105,7 @@ Start with the shared setup and execution model in the
 ## Software Evidence
 
 [Selected software evidence](provenance/README.md) reproduces six execution paths, separate venvs, disabled collection and stable version comparison with explicit coverage limits.
+
+## Decision models
+
+[Tool guard](decision_models/tool_guard/README.md) uses Nemotron Super and Nemotron Decision to allow report-writing actions and block verifier-file changes through normalized `tools.guard`.
