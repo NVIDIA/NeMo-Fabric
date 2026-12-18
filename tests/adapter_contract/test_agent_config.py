@@ -14,6 +14,12 @@ from typing import get_args
 
 import pytest
 from nemo_fabric_adapter_contract.models import AgentConfig
+from nemo_fabric_adapter_contract.models import (
+    AgentToolGuardConfig,
+    GuardPolicy,
+    GuardQuestion,
+    GuardRule,
+)
 from nemo_fabric_adapter_contract.models import AgentConfigBlock
 from nemo_fabric_adapter_contract.models import AgentHarnessConfig
 from nemo_fabric_adapter_contract.models import AgentInstructionConfig
@@ -393,12 +399,22 @@ def test_agent_config_dataclasses_track_rust_schema_block_fields():
     )
     blocks = {
         model.__name__: model
-        for model in AGENT_CONFIG_BLOCKS
+        for model in (
+            *AGENT_CONFIG_BLOCKS,
+            AgentToolGuardConfig,
+            GuardPolicy,
+            GuardQuestion,
+            GuardRule,
+        )
         if model not in {AgentConfig, AgentConfigBlock}
     }
 
     assert set(blocks) == set(rust_schema["$defs"]).difference(
         {
+            "GuardCoverage",
+            "GuardProtocol",
+            "GuardQuestionType",
+            "GuardVerdict",
             "BundledSkills",
             "InstructionMode",
             "McpAuthenticationConfig",

@@ -54,6 +54,7 @@ from nemo_fabric.models import SkillConfig
 from nemo_fabric.models import SkillDirectory
 from nemo_fabric.models import TelemetryConfig
 from nemo_fabric.models import TelemetryProviderConfig
+from nemo_fabric.models import ToolGuardConfig
 from nemo_fabric.models import ToolsConfig
 from nemo_fabric.models import ToolDefinitionConfig
 from nemo_fabric.models import WorkflowConfig
@@ -191,6 +192,7 @@ __all__ = [
     "TelemetryProviderConfig",
     "TelemetryRef",
     "ToolsConfig",
+    "ToolGuardConfig",
     "ToolDefinitionConfig",
     "WorkflowConfig",
     "inspect_adapter",

@@ -45,6 +45,7 @@ export type AdapterConfigField =
   | "runtime.max_turns"
   | "runtime.keep_state"
   | "tools.enabled"
+  | "tools.guard"
   | "tools.definitions"
   | "tools.blocked"
   | "mcp"
@@ -72,6 +73,14 @@ export type SkillDuplicatePolicy = "reject" | "last_wins" | "first_wins";
  * Adapter target categories understood by this Adapter Contract version.
  */
 export type AdapterTargetType = "workflow";
+/**
+ * Assessment API supported by a guard client.
+ */
+export type GuardProtocol = "systemone";
+/**
+ * Disposition of one proposed action.
+ */
+export type GuardVerdict = "allow" | "block" | "trip";
 
 /**
  * Language-neutral adapter descriptor for a harness integration.
@@ -126,6 +135,10 @@ export type AdapterDescriptor = {
    * JSON Schema applied to every normalized `FabricConfig.tools.definitions` entry.
    */
   tool_definition_schema?: JsonObject | null;
+  /**
+   * Qualified normalized tool-admission support.
+   */
+  tool_guard?: ToolGuardSupport | null;
 } & JsonObject;
 /**
  * Runtime lifecycle operations supported by this adapter.
@@ -359,3 +372,50 @@ export type AdapterTelemetryProviderSupport = {
    */
   outputs?: string[];
 } & JsonObject;
+/**
+ * Adapter-advertised guard capability; declaration alone is not enforcement.
+ */
+export interface ToolGuardSupport {
+  /**
+   * Supported assessment APIs.
+   */
+  assessment_protocols: GuardProtocol[];
+  /**
+   * Must match the guard protocol version understood by the core.
+   */
+  contract_version: string;
+  coverage: ToolGuardToolCoverage;
+  /**
+   * Qualified invocation modes; initially buffered.
+   */
+  execution_modes: string[];
+  /**
+   * Qualified lifecycle phases; initially only pre_tool_call.
+   */
+  phases: string[];
+  /**
+   * Whether the adapter implements correlated trip signaling.
+   */
+  trip_signaling: boolean;
+  /**
+   * Enforced verdicts, including trip only after controller qualification.
+   */
+  verdicts: GuardVerdict[];
+}
+/**
+ * Exact qualified tool coverage.
+ */
+export interface ToolGuardToolCoverage {
+  /**
+   * Exact native tool names qualified for admission checks.
+   */
+  builtin_tools: string[];
+  /**
+   * Whether MCP tools pass through this integration.
+   */
+  mcp_tools: boolean;
+  /**
+   * Whether subagent actions pass through this integration.
+   */
+  subagents: boolean;
+}

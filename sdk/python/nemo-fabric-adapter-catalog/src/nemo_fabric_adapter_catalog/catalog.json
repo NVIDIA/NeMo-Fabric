@@ -5218,6 +5218,7 @@
             "tools.definitions",
             "tools.enabled",
             "tools.blocked",
+            "tools.guard",
             "skills",
             "mcp",
             "mcp.tool_filters",
@@ -5314,6 +5315,14 @@
               },
               "pi_turn_started": {
                 "type": "boolean"
+              },
+              "tool_guard": {
+                "required": [
+                  "contract_version",
+                  "records",
+                  "omitted_records"
+                ],
+                "type": "object"
               }
             },
             "required": [
@@ -5612,6 +5621,31 @@
             "ref"
           ],
           "type": "object"
+        },
+        "tool_guard": {
+          "assessment_protocols": [
+            "systemone"
+          ],
+          "contract_version": "fabric.tool_guard/v1alpha1",
+          "coverage": {
+            "builtin_tools": [
+              "read",
+              "write"
+            ],
+            "mcp_tools": false,
+            "subagents": false
+          },
+          "execution_modes": [
+            "buffered"
+          ],
+          "phases": [
+            "pre_tool_call"
+          ],
+          "trip_signaling": false,
+          "verdicts": [
+            "allow",
+            "block"
+          ]
         }
       },
       "ecosystem": "typescript",
@@ -5619,7 +5653,7 @@
         "name": "nemo-fabric-adapters-pi",
         "version": "0.9.0"
       },
-      "sha256": "354edd2347279f93c4179ecb37dd40010762f06b24d71eebc388c4b2fdc53e47",
+      "sha256": "f93bbb7cdd330d2a00882d26a3acc7183ef1332d6c4b2c23e1873f9cf4660bd8",
       "source": "adapters/typescript/pi/pi.fabric-adapter.json"
     },
     "nvidia.fabric.qwen": {

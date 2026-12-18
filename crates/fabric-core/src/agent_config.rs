@@ -255,6 +255,9 @@ pub struct AgentToolsConfig {
     /// Named tools to block.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked: Vec<String>,
+    /// Compiled trusted guard; host policy paths never cross this boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<crate::tool_guard::AgentToolGuardConfig>,
     /// Adapter-owned tool fields.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extensions: BTreeMap<String, Value>,
@@ -510,6 +513,7 @@ pub(crate) fn project_agent_config(
             Vec::new()
         };
         (enabled.is_some()
+            || tools.guard.is_some()
             || !blocked.is_empty()
             || !definitions.is_empty()
             || !tools.extensions.is_empty())
@@ -517,6 +521,7 @@ pub(crate) fn project_agent_config(
             definitions,
             enabled,
             blocked,
+            guard: None,
             extensions: tools.extensions.clone(),
         })
     });

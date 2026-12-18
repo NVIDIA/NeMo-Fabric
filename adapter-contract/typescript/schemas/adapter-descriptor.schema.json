@@ -49,6 +49,11 @@
           "type": "string"
         },
         {
+          "const": "tools.guard",
+          "description": "Normalized pre-tool admission guard.",
+          "type": "string"
+        },
+        {
           "const": "tools.definitions",
           "description": "Named normalized tool and tool-group definitions.",
           "type": "string"
@@ -342,6 +347,36 @@
         "supports_exclude"
       ],
       "type": "object"
+    },
+    "GuardProtocol": {
+      "description": "Assessment API supported by a guard client.",
+      "oneOf": [
+        {
+          "const": "systemone",
+          "description": "Structured System One classification.",
+          "type": "string"
+        }
+      ]
+    },
+    "GuardVerdict": {
+      "description": "Disposition of one proposed action.",
+      "oneOf": [
+        {
+          "const": "allow",
+          "description": "Execute the assessed action, subject to existing tool restrictions.",
+          "type": "string"
+        },
+        {
+          "const": "block",
+          "description": "Reject this action and let the turn continue.",
+          "type": "string"
+        },
+        {
+          "const": "trip",
+          "description": "Reject and latch admissions while the owner shuts down the runtime.",
+          "type": "string"
+        }
+      ]
     },
     "InstructionMode": {
       "description": "How an instruction value is applied to the selected harness.",
@@ -693,6 +728,89 @@
           "type": "string"
         }
       ]
+    },
+    "ToolGuardSupport": {
+      "additionalProperties": false,
+      "description": "Adapter-advertised guard capability; declaration alone is not enforcement.",
+      "properties": {
+        "assessment_protocols": {
+          "description": "Supported assessment APIs.",
+          "items": {
+            "$ref": "#/$defs/GuardProtocol"
+          },
+          "type": "array"
+        },
+        "contract_version": {
+          "description": "Must match the guard protocol version understood by the core.",
+          "type": "string"
+        },
+        "coverage": {
+          "$ref": "#/$defs/ToolGuardToolCoverage",
+          "description": "Exact qualified tool coverage."
+        },
+        "execution_modes": {
+          "description": "Qualified invocation modes; initially buffered.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "phases": {
+          "description": "Qualified lifecycle phases; initially only pre_tool_call.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "trip_signaling": {
+          "description": "Whether the adapter implements correlated trip signaling.",
+          "type": "boolean"
+        },
+        "verdicts": {
+          "description": "Enforced verdicts, including trip only after controller qualification.",
+          "items": {
+            "$ref": "#/$defs/GuardVerdict"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "contract_version",
+        "phases",
+        "assessment_protocols",
+        "verdicts",
+        "execution_modes",
+        "coverage",
+        "trip_signaling"
+      ],
+      "type": "object"
+    },
+    "ToolGuardToolCoverage": {
+      "additionalProperties": false,
+      "description": "Tool sources covered by an adapter's guard integration.",
+      "properties": {
+        "builtin_tools": {
+          "description": "Exact native tool names qualified for admission checks.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mcp_tools": {
+          "description": "Whether MCP tools pass through this integration.",
+          "type": "boolean"
+        },
+        "subagents": {
+          "description": "Whether subagent actions pass through this integration.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "builtin_tools",
+        "mcp_tools",
+        "subagents"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -824,6 +942,17 @@
         "object",
         "null"
       ]
+    },
+    "tool_guard": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolGuardSupport"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Qualified normalized tool-admission support."
     }
   },
   "required": [

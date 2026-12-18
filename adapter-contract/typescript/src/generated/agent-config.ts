@@ -94,6 +94,10 @@ export type SkillDirectory =
  * How two `skills.directories` entries that provide the same skill name resolve.
  */
 export type SkillDuplicatePolicy = "reject" | "last_wins" | "first_wins";
+/**
+ * Disposition of one proposed action.
+ */
+export type GuardVerdict = "allow" | "block" | "trip";
 
 /**
  * Configuration projected southbound to one adapter target.
@@ -370,6 +374,10 @@ export interface AgentToolsConfig {
    * Adapter-owned tool fields.
    */
   extensions?: JsonObject;
+  /**
+   * Compiled trusted guard; host policy paths never cross this boundary.
+   */
+  guard?: AgentToolGuardConfig | null;
 }
 /**
  * One named tool or tool-group definition resolved by an adapter.
@@ -391,6 +399,101 @@ export interface AgentToolDefinition {
    * Definition-specific construction settings.
    */
   settings?: JsonObject;
+}
+/**
+ * Compiled guard configuration forwarded to the adapter without a host file path.
+ */
+export interface AgentToolGuardConfig {
+  /**
+   * Caller-owned task context, separate from action arguments.
+   */
+  context: JsonObject;
+  /**
+   * Guard protocol version negotiated with the adapter.
+   */
+  contract_version: string;
+  /**
+   * Auxiliary model role from the projected models map.
+   */
+  model: string;
+  /**
+   * Error disposition, distinct from a valid policy assessment.
+   */
+  on_error: "allow" | "block" | "trip";
+  policy: GuardPolicy;
+  /**
+   * SHA-256 of the canonical JSON policy.
+   */
+  policy_digest: string;
+  /**
+   * Assessment API.
+   */
+  protocol: "systemone";
+  /**
+   * Required enforcement boundary.
+   */
+  required_coverage: "all_exposed_tools";
+  /**
+   * Assessment deadline in seconds.
+   */
+  timeout_seconds: number;
+  /**
+   * Admitted verdicts.
+   */
+  verdicts: GuardVerdict[];
+}
+/**
+ * Validated trusted policy.
+ */
+export interface GuardPolicy {
+  /**
+   * Fallback when no rule matches.
+   */
+  default: "allow" | "block" | "trip";
+  /**
+   * Named boolean questions; keys are stable policy identifiers.
+   */
+  questions: {
+    [k: string]: GuardQuestion;
+  };
+  /**
+   * Ordered rules, first match wins after complete answer validation.
+   */
+  rules: GuardRule[];
+  /**
+   * Must match the supported policy document version.
+   */
+  schema_version: string;
+}
+/**
+ * Trusted assessment question, evaluated against action data.
+ */
+export interface GuardQuestion {
+  /**
+   * Policy instructions; never sourced from tool arguments.
+   */
+  instructions: string;
+  /**
+   * Boolean classification question.
+   */
+  type: "bool";
+}
+/**
+ * First matching rule selects the verdict.
+ */
+export interface GuardRule {
+  /**
+   * Probability of true required for this rule.
+   */
+  min_probability: number;
+  /**
+   * Name of a boolean question in this policy.
+   */
+  question: string;
+  /**
+   * Rule disposition.
+   */
+  verdict: "allow" | "block" | "trip";
 }
 /**
  * Custom agent or workflow selection and construction settings.

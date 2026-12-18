@@ -706,3 +706,7 @@ config.harness.settings["insecure_http_model_hosts"] = ["inference.internal", "1
 Entries have no scheme, port, path, wildcard, brackets, or IPv6 zone identifier. DNS matching ignores case and a trailing dot. Each listed host may use custom ports and paths. NeMo Fabric writes explicit `[]` to revoke inherited trust and preserves omission when the setting is absent. System Relay configuration has higher priority and can enforce an empty list.
 
 Relay strips authorization, API-key, cookie, custom credential headers, and middleware-added credentials before forwarding remote HTTP model requests, including model credentials supplied to Pi. Relay rejects conflicting upstream authorization configuration. Prompts and responses remain unencrypted. HTTPS is the default; this opt-in does not authorize MCP or observability endpoints, caller-selected destinations, or remote HTTP WebSockets.
+
+## Tool guard
+
+Pi advertises the versioned `tool_guard` descriptor profile and accepts normalized `tools.guard`. Initial coverage is local buffered SDK execution with explicit read/write tools and allow/block verdicts. Unsupported modes, custom tools, user extensions and MCP are rejected. See the [public-report example](../../../examples/decision_models/tool_guard/README.md).

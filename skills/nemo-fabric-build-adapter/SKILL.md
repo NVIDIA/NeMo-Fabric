@@ -355,3 +355,7 @@ suite exists and the exact adapter release passes it.
 ### Selected Software Reports
 
 The standard-library `nemo_fabric_evidence.evidence` module, also re-exported by `nemo_fabric_adapter_contract.evidence`, defines `ExecutionEvidence` and its inventory/observation types. These are shared report types; the closed `AgentRunResult` shape is unchanged. A caller can supply an explicit owner report through `FabricConfig.provenance.reports`. NeMo Fabric's shared lifecycle hosts also collect selected adapter software at initialization when provenance is enabled. Missing or invalid optional evidence must not fail an invocation. Preserve original capture time and full versions; report only selected components and existing owner reports, without new network or executable probes.
+
+## Tool guard capability
+
+Advertise the top-level versioned `tool_guard` descriptor profile and accept `tools.guard` only after implementing native pre-tool enforcement for every declared tool/mode. Consume the compiled `AgentConfig.tools.guard` policy and auxiliary model role. Validate complete assessments before ordered rules, preserve service errors distinctly, and fail closed. Advertise `trip` only with qualified correlated signaling and owner-side runtime shutdown. Never infer MCP or subagent coverage from main-loop hooks.

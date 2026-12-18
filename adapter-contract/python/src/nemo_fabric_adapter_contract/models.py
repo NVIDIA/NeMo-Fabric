@@ -516,6 +516,97 @@ class AgentToolDefinition(AgentContractBlock):
         _nonblank(self.ref, "ref")
 
 
+GuardVerdict = Literal["allow", "block", "trip"]
+
+
+@dataclass(slots=True, kw_only=True)
+class GuardQuestion(ContractModel):
+    """Trusted boolean assessment instruction."""
+
+    type: Literal["bool"]
+    instructions: str
+
+    def _validate(self) -> None:
+        _nonblank(self.instructions, "instructions")
+
+
+@dataclass(slots=True, kw_only=True)
+class GuardRule(ContractModel):
+    """First matching probability threshold selects the verdict."""
+
+    question: str
+    min_probability: float
+    verdict: GuardVerdict
+
+    def _validate(self) -> None:
+        if (
+            not math.isfinite(self.min_probability)
+            or not 0 <= self.min_probability <= 1
+        ):
+            raise ContractValidationError("min_probability must be finite and in [0,1]")
+
+
+@dataclass(slots=True, kw_only=True)
+class GuardPolicy(ContractModel):
+    """Compiled policy; all questions are validated before selecting a rule."""
+
+    schema_version: Literal["fabric.tool_guard_policy/v1alpha1"]
+    questions: dict[str, GuardQuestion]
+    rules: list[GuardRule]
+    default: GuardVerdict
+
+    def _validate(self) -> None:
+        if not 1 <= len(self.questions) <= 64 or len(self.rules) > 128:
+            raise ContractValidationError(
+                "policy requires 1..64 questions and at most 128 rules"
+            )
+        if any(
+            not re.fullmatch(r"[A-Za-z0-9_]{1,64}", name) for name in self.questions
+        ):
+            raise ContractValidationError("invalid guard question name")
+        if any(rule.question not in self.questions for rule in self.rules):
+            raise ContractValidationError("rule references an unknown question")
+
+
+@dataclass(slots=True, kw_only=True)
+class AgentToolGuardConfig(ContractModel):
+    """Portable guard configuration; no caller filesystem paths or credentials."""
+
+    contract_version: Literal["fabric.tool_guard/v1alpha1"]
+    model: str
+    protocol: Literal["systemone"]
+    verdicts: list[GuardVerdict]
+    context: dict[str, JsonValue] = _json_value_field()
+    required_coverage: Literal["all_exposed_tools"]
+    timeout_seconds: float
+    on_error: Literal["block", "trip"]
+    policy: GuardPolicy
+    policy_digest: str
+
+    def _validate(self) -> None:
+        _nonblank(self.model, "model")
+        if (
+            not math.isfinite(self.timeout_seconds)
+            or not 0 < self.timeout_seconds <= 30
+        ):
+            raise ContractValidationError("guard timeout must be finite and in (0,30]")
+        if not self.verdicts or len(set(self.verdicts)) != len(self.verdicts):
+            raise ContractValidationError("guard verdicts must be nonempty and unique")
+        if any(
+            v not in self.verdicts
+            for v in [
+                self.on_error,
+                self.policy.default,
+                *(r.verdict for r in self.policy.rules),
+            ]
+        ):
+            raise ContractValidationError(
+                "guard policy requires an unrequested verdict"
+            )
+        if not re.fullmatch(r"[a-f0-9]{64}", self.policy_digest):
+            raise ContractValidationError("invalid guard policy digest")
+
+
 @dataclass(slots=True, kw_only=True)
 class AgentToolsConfig(AgentContractBlock):
     """Named tool definitions and effective target-level tool policy."""
@@ -523,6 +614,7 @@ class AgentToolsConfig(AgentContractBlock):
     definitions: dict[str, AgentToolDefinition] = _empty_dict()
     enabled: list[str] | None = _optional()
     blocked: list[str] = _empty_list()
+    guard: AgentToolGuardConfig | None = _optional()
 
     def _validate(self) -> None:
         _validate_tool_names(self.enabled, "enabled", "tool")
