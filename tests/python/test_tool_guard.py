@@ -121,3 +121,8 @@ def test_invalid_guard_authoring(extra):
                 **extra,
             }
         )
+
+
+async def test_guard_rejects_unqualified_streaming_before_start(guarded, tmp_path):
+    with pytest.raises(FabricConfigError, match="buffered"):
+        await Fabric().start_runtime(guarded, base_dir=tmp_path, streaming=True)

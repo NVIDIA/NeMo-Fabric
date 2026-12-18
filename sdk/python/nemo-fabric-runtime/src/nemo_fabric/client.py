@@ -1128,6 +1128,8 @@ class Fabric:
                 if collector is not None:
                     await collector.aclose()
 
+        if streaming and config.tools is not None and config.tools.guard is not None:
+            raise FabricConfigError("tools.guard currently requires buffered execution")
         if launch_collector is not None and not streaming:
             raise FabricConfigError("launch_collector requires streaming=True")
         if streaming and not _relay_enabled(config):

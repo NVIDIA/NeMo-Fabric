@@ -111,7 +111,7 @@ export class PiToolGuard {
         if (result.usage !== undefined) usage = { input_tokens: result.usage.input, output_tokens: result.usage.output };
         if (result.stopReason !== "stop") throw new Error("assessment_unavailable");
         if (Object.keys(result.answers).length !== Object.keys(questions).length) throw new Error("assessment_invalid");
-        const checked: Record<string, number> = {};
+        const checked: Record<string, number> = Object.create(null);
         for (const name of Object.keys(questions)) {
           const answer = result.answers[name];
           if (answer?.type !== "bool" || !Number.isFinite(answer.probability) || answer.probability < 0 || answer.probability > 1) throw new Error("assessment_invalid");
