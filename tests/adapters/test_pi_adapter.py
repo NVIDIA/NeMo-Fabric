@@ -61,6 +61,7 @@ def test_pi_descriptor_declares_the_supported_surface():
         "tools.definitions",
         "tools.enabled",
         "tools.blocked",
+        "tools.guard",
         "skills",
         "mcp",
         "mcp.tool_filters",
@@ -78,6 +79,10 @@ def test_pi_descriptor_declares_the_supported_surface():
     assert descriptor["extension_schemas"]["run_result"] == {
         "type": "object",
         "properties": {
+            "tool_guard": {
+                "type": "object",
+                "required": ["contract_version", "records", "omitted_records"],
+            },
             "pi_turn_count": {"type": "integer", "minimum": 0},
             "pi_turn_started": {"type": "boolean"},
         },
