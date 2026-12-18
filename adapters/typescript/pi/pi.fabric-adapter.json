@@ -240,6 +240,17 @@
       },
       "additionalProperties": false
     },
+    "run_error": {
+      "type": "object",
+      "properties": {
+        "tool_guard": {
+          "type": "object",
+          "required": ["reason_code", "assessment_status", "shutdown_status"]
+        }
+      },
+      "required": ["tool_guard"],
+      "additionalProperties": false
+    },
     "run_result": {
       "type": "object",
       "properties": {
@@ -283,7 +294,8 @@
     ],
     "verdicts": [
       "allow",
-      "block"
+      "block",
+      "trip"
     ],
     "execution_modes": [
       "buffered"
@@ -296,7 +308,7 @@
       "mcp_tools": false,
       "subagents": false
     },
-    "trip_signaling": false
+    "trip_signaling": true
   },
   "capabilities": {
     "metadata": { "health_checks": ["live", "active", "ready"] },

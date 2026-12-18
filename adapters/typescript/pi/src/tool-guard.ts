@@ -38,7 +38,8 @@ export function createToolGuard(input: AdapterStartInput): PiToolGuard | undefin
     || Object.keys(tools.definitions ?? {}).length || Object.keys(input.config.mcp?.servers ?? {}).length
     || input.config.workflow || (input.config.harness?.settings?.extensions as unknown[] | undefined)?.length
     || requested.size === 0 || requested.size !== guard.verdicts.length
-    || guard.verdicts.some(v => v !== "allow" && v !== "block") || guard.on_error !== "block" || !requested.has("block")
+    || guard.verdicts.some(v => !["allow", "block", "trip"].includes(v)) || guard.on_error === "allow" || !requested.has(guard.on_error)
+    || (requested.has("trip") && (typeof input.onToolGuardTrip !== "function" || Boolean(input.runtimeContext.state_dir)))
     || !Number.isFinite(guard.timeout_seconds) || guard.timeout_seconds <= 0 || guard.timeout_seconds > 30
     || !/^[a-f0-9]{64}$/.test(guard.policy_digest)
     || policy.schema_version !== "fabric.tool_guard_policy/v1alpha1"
@@ -54,12 +55,15 @@ export function createToolGuard(input: AdapterStartInput): PiToolGuard | undefin
 
 export class PiToolGuard {
   private records: JsonValue[] = [];
+  private latched = false;
+  onTrip?: (record: JsonObject) => void;
   private omitted = 0;
   private identity: JsonObject = {};
   constructor(private readonly config: AgentToolGuardConfig, private readonly modelId: string,
     private readonly baseUrl: string, private readonly apiKey: string | undefined) {}
 
   begin(context?: RuntimeContext): void {
+    if (this.latched) throw new LifecycleError("tool_guard_tripped", "Guard admissions remain closed after a trip");
     this.records = [];
     this.omitted = 0;
     this.identity = context === undefined ? {} : {
@@ -79,6 +83,7 @@ export class PiToolGuard {
     if (!base) invalid();
     const model = { ...base, id: this.modelId, baseUrl: this.baseUrl };
     pi.on("tool_call", async (event, ctx) => {
+      if (this.latched) return { block: true, reason: "Tool guard admissions are latched closed" };
       const start = performance.now();
       let verdict: "allow" | "block" | "trip" = this.config.on_error;
       let reason = "assessment_unavailable";
@@ -131,6 +136,7 @@ export class PiToolGuard {
         controller.abort();
         ctx.signal?.removeEventListener("abort", abort);
       }
+      if (this.latched) return { block: true, reason: "Tool guard admissions are latched closed" };
       const record: JsonObject = {
         ...this.identity, tool_call_id: event.toolCallId, tool: event.toolName,
         action_digest: createHash("sha256").update(JSON.stringify({ tool: event.toolName, arguments: event.input })).digest("hex"),
@@ -138,6 +144,12 @@ export class PiToolGuard {
         probabilities, latency_ms: Math.round(performance.now() - start), usage,
       };
       if (this.records.length < 128) this.records.push(record); else this.omitted++;
+      if (verdict === "trip") {
+        this.latched = true;
+        // Signal before abort; never await our own runtime shutdown from a hook.
+        try { this.onTrip?.(record); } catch { /* Latch and native abort still enforce denial. */ }
+        try { ctx.abort(); } catch { /* Owner-side stop remains authoritative. */ }
+      }
       return verdict === "allow" ? undefined : { block: true, reason: `Tool guard blocked this action (${reason})` };
     });
   };

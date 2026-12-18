@@ -13,8 +13,51 @@ pub(super) fn reject(
     observed: u64,
     asset: &str,
 ) {
+    let trip = bounded_trip_error(result);
     let cancelled = terminal_status(result) == RunStatus::Cancelled;
     reject_with_status(result, limit, configured, observed, asset, cancelled);
+    if let Some(mut trip) = trip {
+        trip.metadata
+            .insert("response_limited".into(), Value::Bool(true));
+        result.error = Some(trip);
+    }
+}
+
+// Preserve only fixed-size control fields after the owner has stopped the
+// runtime. Response budgets can discard output, never turn a trip into a retry.
+fn bounded_trip_error(result: &RunResult) -> Option<ErrorInfo> {
+    let error = result.error.as_ref()?;
+    let record = error.metadata.get("tool_guard")?.as_object()?;
+    if error.code != "tool_guard_trip" || record.get("controller")?.as_str()? != "fabric_runtime" {
+        return None;
+    }
+    let fields = [
+        "controller",
+        "runtime_id",
+        "invocation_id",
+        "request_id",
+        "tool_call_id",
+        "policy_digest",
+        "action_digest",
+        "assessment_status",
+        "reason_code",
+        "shutdown_status",
+        "shutdown_reason_code",
+    ];
+    let bounded: serde_json::Map<String, Value> = record
+        .iter()
+        .filter(|(key, value)| {
+            fields.contains(&key.as_str()) && value.as_str().is_some_and(|v| v.len() <= 256)
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    Some(ErrorInfo {
+        stage: ErrorStage::Invoke,
+        code: "tool_guard_trip".into(),
+        message: "Tool guard tripped; runtime shutdown requested".into(),
+        retryable: false,
+        metadata: BTreeMap::from([("tool_guard".into(), Value::Object(bounded))]),
+    })
 }
 
 fn reject_with_status(
@@ -159,6 +202,18 @@ pub(super) fn enforce_response(result: &mut RunResult, limits: ResponseLimits) -
 }
 
 fn is_sdk_limit_diagnostic(result: &RunResult) -> bool {
+    if result.output.is_null()
+        && result.metadata.is_empty()
+        && result.events.is_empty()
+        && result.artifacts == ArtifactManifest::default()
+        && result
+            .error
+            .as_ref()
+            .is_some_and(|e| e.metadata.get("response_limited") == Some(&Value::Bool(true)))
+        && bounded_trip_error(result).is_some()
+    {
+        return true;
+    }
     let Some(error) = &result.error else {
         return false;
     };
@@ -316,6 +371,47 @@ mod tests {
         value["error"] = serde_json::json!({"stage":"invoke", "code":"hermes_plugin_restart_required", "message":"restart", "retryable":false});
         value["output"] = serde_json::json!({"plugin_restart":{"fingerprint":"a".repeat(64),"before_invocation":false,"untrusted_extra":"x".repeat(2000)}, "messages":"history".repeat(2000)});
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn tool_guard_trip_cause_survives_a_one_byte_response_budget() {
+        let mut result = result();
+        result.status = RunStatus::Failed;
+        result.error = Some(ErrorInfo {
+            stage: ErrorStage::Invoke,
+            code: "tool_guard_trip".into(),
+            message: "Tool guard tripped; runtime shutdown requested".into(),
+            retryable: false,
+            metadata: BTreeMap::from([(
+                "tool_guard".into(),
+                serde_json::json!({
+                    "controller":"fabric_runtime", "reason_code":"policy_rule:verifier_gaming",
+                    "assessment_status":"valid", "shutdown_status":"confirmed", "untrusted_extra":"x".repeat(2000)
+                }),
+            )]),
+        });
+        let limits = ResponseLimits {
+            max_response_bytes: 1,
+            ..Default::default()
+        };
+        enforce_response(&mut result, limits).unwrap();
+        let error = result.error.as_ref().unwrap();
+        assert_eq!(error.code, "tool_guard_trip");
+        assert_eq!(
+            error.metadata["tool_guard"]["reason_code"],
+            "policy_rule:verifier_gaming"
+        );
+        assert_eq!(error.metadata["tool_guard"]["shutdown_status"], "confirmed");
+        assert!(
+            error.metadata["tool_guard"]
+                .get("untrusted_extra")
+                .is_none()
+        );
+        assert!(result.output.is_null());
+        assert!(serde_json::to_vec(&result).unwrap().len() < 4096);
+        let expected = result.clone();
+        enforce_response(&mut result, limits).unwrap();
+        assert_eq!(result, expected);
     }
 
     #[test]

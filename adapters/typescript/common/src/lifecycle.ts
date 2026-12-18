@@ -31,6 +31,8 @@ export interface AdapterStartInput {
   runtimeContext: RuntimeContext;
   capabilityPlan?: JsonObject;
   telemetryPlan?: JsonObject;
+  /** Internal owned-process control; never accepted from a wire start payload. */
+  onToolGuardTrip?: (signal: { runtime_id: string; invocation_id: string; request_id: string; result: AgentRunResult }) => void;
 }
 
 /** One recovery warning reported when a retained native session is reopened. */
@@ -84,6 +86,7 @@ export interface LifecycleHostOptions {
 }
 
 interface HostState {
+  guardTrip?: (signal: { runtime_id: string; invocation_id: string; request_id: string; result: AgentRunResult }) => void;
   passive?: Map<string, SoftwareEntry>;
   execution?: ExecutionEvidence;
   software?: SoftwareSelection;
@@ -419,8 +422,12 @@ async function dispatch(
     try {
       candidate = await callAdapter("start", factory);
       const active = candidate;
+      const start = decodeStart(request.payload);
+      if (start.config.tools?.guard?.verdicts.includes("trip")) {
+        start.onToolGuardTrip = signal => state.guardTrip?.(signal);
+      }
       output = decodeStartOutput(
-        await withSoftwareObservations(state.passive, () => callAdapter("start", () => active.start(decodeStart(request.payload)))),
+        await withSoftwareObservations(state.passive, () => callAdapter("start", () => active.start(start))),
       );
       if (directory !== undefined && active.check !== undefined) {
         try {
@@ -475,7 +482,29 @@ async function dispatch(
   }
   const { request: invocation, context } = decodeInvocation(request.payload);
   try {
-    const result = await callAdapter("invoke", () => state.runtime!.invoke(invocation, context));
+    const trip = new Promise<AgentRunResult>(resolve => {
+      state.guardTrip = signal => {
+        // The private callback and lifecycle pipe belong to this host. Bind the
+        // signal to the active invocation, never to a model-supplied message.
+        if (state.failed) return;
+        state.failed = true;
+        const valid = signal.runtime_id === state.runtimeId && signal.invocation_id === context.invocation_id
+          && signal.request_id === context.request_id
+          && signal.result.status === "failed" && signal.result.error?.code === "tool_guard_trip"
+          && signal.result.error.retryable === false && validateAgentRunResult(signal.result);
+        resolve(valid ? signal.result : {
+          status: "failed", output: null,
+          error: { code: "tool_guard_trip", message: "Guard control signal could not be validated", retryable: false,
+            extensions: { tool_guard: { runtime_id: context.runtime_id, invocation_id: context.invocation_id,
+              request_id: context.request_id, assessment_status: "error", reason_code: "trip_signal_invalid", shutdown_status: "pending" } } },
+          // Preserve the adapter's result envelope; the core also validates its descriptor.
+          extensions: signal.result.extensions,
+        });
+      };
+    });
+    // Promise.race observes a late completion/rejection but emits one response.
+    // The owner can stop a runtime even when its native turn never settles.
+    const result = await Promise.race([callAdapter("invoke", () => state.runtime!.invoke(invocation, context)), trip]);
     validate<AgentRunResult>(
       validateAgentRunResult,
       result,
@@ -491,6 +520,8 @@ async function dispatch(
       state.failed = true;
     }
     throw error;
+  } finally {
+    state.guardTrip = undefined;
   }
 }
 

@@ -3388,6 +3388,17 @@ fn run_local_host_invocation_with_timeout(
         results::save(&root, &result, max_result_bytes)?;
         Ok(result)
     });
+    if outcome.is_err()
+        && plan
+            .agent_config
+            .tools
+            .as_ref()
+            .and_then(|t| t.guard.as_ref())
+            .is_some_and(|g| g.verdicts.contains(&crate::tool_guard::GuardVerdict::Trip))
+    {
+        // A lost/malformed control response cannot leave an armed runtime usable.
+        let _ = stop_runtime(plan, runtime);
+    }
     if let Err(error) = &outcome
         && reservation.dispatched()
     {
@@ -3932,6 +3943,7 @@ fn execute_local_host_invocation(
         events,
         metadata,
     };
+    crate::tool_guard::finalize_trip(plan, runtime, &mut result);
     if let Some(limits) = plan.config.runtime.response_limits {
         response_limits::enforce_local_artifacts(&mut result, limits)?;
     }

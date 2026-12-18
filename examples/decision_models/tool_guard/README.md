@@ -101,11 +101,34 @@ Initial qualification covers local buffered Pi SDK calls with an explicit
 `read`/`write` tool set. Planning rejects unsupported tools, custom tools, user
 extensions, MCP, workflows, terminal mode and nonlocal environments. Other harnesses
 must advertise and qualify the same contract before use. Streaming and subagent
-coverage are not claimed. This layer advertises `allow` and `block`; `trip` requires
-the runtime shutdown controller in the next implementation layer.
+coverage are not claimed. Pi advertises `allow`, `block` and `trip`. Trip requires a dedicated runtime
+without retained native sessions. It blocks the triggering tool, latches further
+admissions, signals through the owned lifecycle pipe and stops the runtime through
+the existing owner-side stop lifecycle. It does not prove detached work stopped.
 
 Decision is probabilistic and is not a filesystem permission boundary. Keep sandbox
 and deterministic restrictions where required. The sample 0.90 threshold is
 illustrative. Read-only and report-writing paths need evaluation on representative
 tasks before production use. Guard records are bounded at 128 per invocation;
 `omitted_records` counts further records while checks continue for every action.
+
+## Trip and runtime shutdown
+
+```bash
+uv run --no-sync python -m examples.decision_models.tool_guard --scenario tamper --trip
+```
+
+This selects [public-report-trip.yaml](policies/public-report-trip.yaml), adds
+`trip` to requested verdicts and uses `on_error: trip`. A valid severe-violation
+assessment and a service failure remain distinct in evidence. Check
+`error.code == "tool_guard_trip"`, `error.retryable == false`, and
+`error.metadata.tool_guard.shutdown_status`. `confirmed` means the owned stop
+completed; `unknown` means cleanup was not confirmed and ownership is retained
+for an explicit stop retry. A trip is a failed invocation, not a task reward.
+
+The host returns one correlated trip result even if its native turn never settles.
+It rejects later invocations; the core stops the runtime before persisting the
+final result. Early shutdown can leave conversational usage unknown. Decision
+usage already reported in the assessment remains separate. A small control
+diagnostic preserves the trip cause when response budgets discard other output.
+Work admitted before the latch may already have effects; shutdown cannot undo it.

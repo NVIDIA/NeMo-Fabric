@@ -445,6 +445,18 @@ class Runtime:
                 failure = _runtime_error(error, stage="invoke")
                 self._client._attach_cleanup_runtime(failure, self._plan)
                 raise failure from error
+            if (
+                typed_result.error is not None
+                and typed_result.error.code == "tool_guard_trip"
+            ):
+                shutdown = typed_result.error.metadata.get("tool_guard", {}).get(
+                    "shutdown_status"
+                )
+                self._status = (
+                    RuntimeStatus.STOPPED
+                    if shutdown == "confirmed"
+                    else RuntimeStatus.FAILED
+                )
             if absorb_result:
                 self._absorb(typed_result)
             return typed_result

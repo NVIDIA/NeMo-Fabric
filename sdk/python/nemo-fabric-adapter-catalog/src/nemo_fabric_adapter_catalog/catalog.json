@@ -5306,6 +5306,23 @@
             },
             "type": "object"
           },
+          "run_error": {
+            "additionalProperties": false,
+            "properties": {
+              "tool_guard": {
+                "required": [
+                  "reason_code",
+                  "assessment_status",
+                  "shutdown_status"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "tool_guard"
+            ],
+            "type": "object"
+          },
           "run_result": {
             "additionalProperties": false,
             "properties": {
@@ -5641,10 +5658,11 @@
           "phases": [
             "pre_tool_call"
           ],
-          "trip_signaling": false,
+          "trip_signaling": true,
           "verdicts": [
             "allow",
-            "block"
+            "block",
+            "trip"
           ]
         }
       },
@@ -5653,7 +5671,7 @@
         "name": "nemo-fabric-adapters-pi",
         "version": "0.9.0"
       },
-      "sha256": "f93bbb7cdd330d2a00882d26a3acc7183ef1332d6c4b2c23e1873f9cf4660bd8",
+      "sha256": "b7913b3dcebd0ee68e8ff6b1a9091c5cf6f379349d2f8235f4647217ee73998a",
       "source": "adapters/typescript/pi/pi.fabric-adapter.json"
     },
     "nvidia.fabric.qwen": {

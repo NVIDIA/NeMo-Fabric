@@ -272,4 +272,6 @@ let inspection = inspect_adapter_config(config, &descriptor, target.as_ref(), tr
 
 ## Tool admission guard
 
-`ToolsConfig.guard` accepts a typed `ToolGuardConfig` selecting an auxiliary model role, `protocol="systemone"`, a trusted policy file, requested verdicts and an error disposition. Planning compiles the policy and checks the selected adapter’s `tool_guard` profile before startup. The initial Pi profile supports local buffered read/write calls with allow/block enforcement. See the [public-report example](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples/decision_models/tool_guard).
+`ToolsConfig.guard` accepts a typed `ToolGuardConfig` selecting an auxiliary model role, `protocol="systemone"`, a trusted policy file, requested verdicts and an error disposition. Planning compiles the policy and checks the selected adapter’s `tool_guard` profile before startup. The initial Pi profile supports local buffered read/write calls with allow/block/trip enforcement. See the [public-report example](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples/decision_models/tool_guard).
+
+Trip is qualified for a dedicated local buffered Pi SDK runtime without retained native sessions. It blocks and latches tool admission, signals the owner, and stops the runtime; it does not guarantee termination of detached work. The terminal error preserves `tool_guard_trip` and confirmed or unknown shutdown evidence.
