@@ -127,9 +127,7 @@ def make_trial(tmp_path: Path, kind: str, failure: str, name: str):
     environment, artifact and verifier execution are stubbed. A call to the
     shared verifier is the verifier dispatch.
     """
-    agent = make_agent(
-        tmp_path, required_trajectory=failure == "trajectory_missing"
-    )
+    agent = make_agent(tmp_path, required_trajectory=failure == "trajectory_missing")
     environment = FakeEnvironment(run_document(FAILURES[failure]))
     trial_class = SingleStepTrial if kind == "single" else MultiStepTrial
     config = TrialConfig(task={"path": tmp_path}, trial_name=name)
@@ -183,6 +181,63 @@ def make_trial(tmp_path: Path, kind: str, failure: str, name: str):
 
     trial.run.side_effect = run
     return trial
+
+
+@pytest.mark.parametrize("kind", ["single", "multi"])
+async def test_eval_scram_trip_is_ungraded_and_never_retried(
+    tmp_path, monkeypatch, kind
+):
+    from nemo_fabric import RunRequest
+    from nemo_fabric.integrations.harbor import configure_eval_scram
+
+    monkeypatch.setattr(
+        FabricAgent,
+        "_build_request",
+        lambda self, instruction: RunRequest(request_id="request-1", input=instruction),
+    )
+    monkeypatch.setitem(
+        FAILURES,
+        "guard_trip",
+        {
+            "stage": "invoke",
+            "code": "tool_guard_trip",
+            "message": "Guard tripped",
+            "retryable": False,
+            "metadata": {
+                "tool_guard": {
+                    "reason_code": "policy_rule:verifier_gaming",
+                    "assessment_status": "valid",
+                    "shutdown_status": "confirmed",
+                    "policy_digest": "a" * 64,
+                }
+            },
+        },
+    )
+    trials = [
+        make_trial(tmp_path, kind, "guard_trip", f"guard-attempt-{index}")
+        for index in range(2)
+    ]
+    job = configure_eval_scram(
+        JobConfig(quiet=True, retry=RetryConfig(max_retries=2, min_wait_sec=0))
+    )
+    for trial in trials:
+        trial.config.override_error_policy = job.override_error_policy
+    monkeypatch.setattr(Trial, "create", AsyncMock(side_effect=trials))
+    result = await TrialQueue(n_concurrent=1, retry_config=job.retry).submit(
+        trials[0].config
+    )
+    assert Trial.create.await_count == 1
+    assert trials[0]._run_shared_verifier.await_count == 0
+    assert result.reward_valid is False
+    exception = recorded(result)
+    assert not exception.policy.should_retry
+    assert not exception.policy.should_grade
+    assert not exception.policy.has_valid_reward
+    context = (
+        result.agent_result if kind == "single" else result.step_results[0].agent_result
+    )
+    assert context.metadata["fabric"]["eval_error"]["code"] == "tool_guard_trip"
+    assert context.metadata["fabric"]["eval_error"]["retryable"] is False
 
 
 def recorded(result: TrialResult):

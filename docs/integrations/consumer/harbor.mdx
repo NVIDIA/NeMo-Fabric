@@ -124,3 +124,19 @@ Keep using Harbor's managed environment and redaction rules for credentials. Cor
 NeMo Fabric runtime and normalized adapter invocation deadlines use code `timeout` at stage `invoke`. The bridge raises Harbor's `AgentTimeoutError`, so both remain eligible for the original verifier. Startup and shutdown deadlines retain runtime failure handling and skip verification. The collected `fabric-result-*.json` retains the owning layer, actual limit, and native cause in `runner_error.details` or normalized error metadata.
 
 Harbor also needs its [phase timeout ownership fix](https://github.com/harbor-framework/harbor/pull/3376) to preserve the inner exception in the trial summary. Older Harbor versions can relabel an inner 300-second deadline as the outer 1200-second task timeout even when the outer context has not expired. NeMo Fabric evidence keeps the original deadline on those versions; upgrading NeMo Fabric alone does not fix that Harbor summary.
+
+## Eval SCRAM
+
+`FabricAgent` accepts normalized `fabric_tool_guard` and named
+`fabric_auxiliary_models`. The policy path resolves inside the uploaded
+configuration bundle; both the conversational and Decision role can reference
+`NVIDIA_API_KEY`.
+
+A trip propagates through the runner and bridge as structured
+`metadata.fabric.eval_error`, including on multi-step contexts. The consumer
+opts into `configure_eval_scram` and `EvalScram.run_job` to cancel its owned job,
+retain the initiating failure, reject automatic replay and keep the trip ungraded.
+Runtime shutdown evidence and job task completion remain separate fields.
+
+See the [Eval SCRAM consumer example](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples/decision_models/eval_scram)
+for configuration, result fields, pending-cleanup ownership and qualification limits.

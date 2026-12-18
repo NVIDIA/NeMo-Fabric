@@ -22,6 +22,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 - [`nemo_fabric.models`](./nemo_fabric.models.md#module-nemo_fabricmodels): Pydantic SDK models for NVIDIA NeMo Fabric configuration and requests.
 - [`nemo_fabric.types`](./nemo_fabric.types.md#module-nemo_fabrictypes): Public data contracts for the NeMo Fabric Python SDK.
 - [`nemo_fabric.errors`](./nemo_fabric.errors.md#module-nemo_fabricerrors): Public exception hierarchy for the NeMo Fabric Python SDK.
+- [`nemo_fabric.integrations.harbor.eval_scram`](./nemo_fabric.integrations.harbor.eval_scram.md#module-nemo_fabricintegrationsharboreval_scram): Structured guard failures and an opt-in consumer that stops a Harbor job.
 
 ## Classes
 
@@ -121,10 +122,14 @@ SPDX-License-Identifier: Apache-2.0 -->
 - [`errors.FabricStateError`](./nemo_fabric.errors.md#class-fabricstateerror): Operation rejected because a local runtime is in the wrong state.
 - [`errors.ResourceObservationUnavailableError`](./nemo_fabric.errors.md#class-resourceobservationunavailableerror): Runtime resources cannot be read now.
 - [`errors.ResourceObservationUnsupportedError`](./nemo_fabric.errors.md#class-resourceobservationunsupportederror): Runtime resources have no reader.
+- [`eval_scram.EvalScram`](./nemo_fabric.integrations.harbor.eval_scram.md#class-evalscram): Consumer-owned fail-fast controller for a fresh Harbor job.
+- [`eval_scram.EvalScramError`](./nemo_fabric.integrations.harbor.eval_scram.md#class-evalscramerror): A latched guard failure, available without parsing an exception message.
+- [`eval_scram.EvalScramFailure`](./nemo_fabric.integrations.harbor.eval_scram.md#class-evalscramfailure): Consumer-facing execution error; never a verifier reward.
 
 ## Functions
 
 - [`capabilities.inspect_adapter`](./nemo_fabric.capabilities.md#function-inspect_adapter): Inspect supplied adapter and optional workflow metadata without loading its SDK.
+- [`eval_scram.configure_eval_scram`](./nemo_fabric.integrations.harbor.eval_scram.md#function-configure_eval_scram): Copy a Harbor JobConfig with nonretryable, ungraded bridge execution errors.
 
 
 ---

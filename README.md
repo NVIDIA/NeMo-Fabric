@@ -113,3 +113,5 @@ Planned areas of development include:
 Follow our [GitHub milestones](https://github.com/NVIDIA/NeMo-Fabric/milestones) to track upcoming releases and development progress.
 
 Decision-model admission checks are available through normalized `tools.guard` for qualified Pi read/write calls. See the [public-report guard example](examples/decision_models/tool_guard/README.md).
+
+Eval consumers can use [Eval SCRAM](examples/decision_models/eval_scram/README.md) to propagate tool-guard trips through Harbor and explicitly stop an owned job.

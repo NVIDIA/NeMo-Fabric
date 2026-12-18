@@ -28,6 +28,7 @@ MODULE_NAMES = (
     "nemo_fabric.models",
     "nemo_fabric.types",
     "nemo_fabric.errors",
+    "nemo_fabric.integrations.harbor.eval_scram",
 )
 CLASS_HEADING = re.compile(r"^## <kbd>class</kbd> `([^`]+)`$")
 MEMBER_HEADING = re.compile(r"^### <kbd>(?:method|classmethod)</kbd> `([^`]+)`$")

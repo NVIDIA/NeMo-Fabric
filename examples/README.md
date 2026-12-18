@@ -109,3 +109,5 @@ Start with the shared setup and execution model in the
 ## Decision models
 
 [Tool guard](decision_models/tool_guard/README.md) uses Nemotron Super and Nemotron Decision to allow report-writing actions and block verifier-file changes through normalized `tools.guard`.
+
+[Eval SCRAM](decision_models/eval_scram/README.md) adds a structured Harbor execution error and consumer-owned job cancellation on top of the tool guard.

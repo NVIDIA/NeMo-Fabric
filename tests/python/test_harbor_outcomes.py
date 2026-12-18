@@ -39,6 +39,132 @@ def run_result_fixture():
     )
 
 
+@pytest.mark.parametrize(
+    "partial,mismatch,assessment",
+    [(False, False, "valid"), (True, False, "error"), (False, True, "valid")],
+)
+async def test_guard_trip_reaches_harbor_as_a_structured_execution_error(
+    bridge, monkeypatch, partial, mismatch, assessment
+):
+    from copy import deepcopy
+    from harbor.models.agent.context import AgentContext
+    from nemo_fabric import RunRequest
+    from nemo_fabric.integrations.harbor import EvalScramError
+
+    agent, environment, document = bridge
+    monkeypatch.setattr(
+        agent,
+        "_build_request",
+        lambda instruction: RunRequest(
+            request_id="expected-request"
+            if mismatch
+            else document.get("request_id", "request-test"),
+            input=instruction,
+        ),
+    )
+    document["status"] = "failed"
+    document["error"] = {
+        "stage": "invoke",
+        "code": "tool_guard_trip",
+        "message": "Guard tripped",
+        "retryable": False,
+        "metadata": {
+            "tool_guard": {
+                "reason_code": "assessment_timeout"
+                if assessment == "error"
+                else "policy_rule:verifier_gaming",
+                "assessment_status": assessment,
+                "shutdown_status": "unknown" if partial else "confirmed",
+                "policy_digest": "a" * 64,
+                "tool_call_id": "call-1",
+            }
+        },
+    }
+    if partial:
+        original = deepcopy(document)
+        document.clear()
+        document.update(
+            {
+                "runner_error": {
+                    "stage": "stop",
+                    "code": "cleanup_unconfirmed",
+                    "message": "Cleanup failed",
+                    "retryable": False,
+                },
+                "evidence": {
+                    "partial_result": original,
+                    "cleanup": "failed",
+                    "request_id": "request-test",
+                },
+            }
+        )
+    environment.exec.return_value.return_code = 1
+    context = AgentContext()
+    with pytest.raises(EvalScramError) as caught:
+        await agent.run("test", environment, context)
+    failure = caught.value.eval_error
+    assert failure.code == (
+        "eval_scram_signal_invalid" if mismatch else "tool_guard_trip"
+    )
+    assert failure.assessment_status == ("error" if mismatch else assessment)
+    assert failure.shutdown_status == ("unknown" if partial else "confirmed")
+    assert caught.value.retryable is False
+    assert type(caught.value).__name__ == "RuntimeRequestError"
+    assert context.metadata["fabric"]["eval_error"] == failure.model_dump(mode="json")
+    agent.populate_context_post_run(context)
+    assert context.metadata["fabric"]["eval_error"] == failure.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("mode", ["missing", "malformed", "runner_failure"])
+async def test_armed_guard_missing_results_stop_as_control_errors(
+    bridge, monkeypatch, mode
+):
+    from harbor.models.agent.context import AgentContext
+    from nemo_fabric import ToolGuardConfig
+    from nemo_fabric.integrations.harbor import EvalScramError
+
+    agent, environment, document = bridge
+    spec = agent._build_spec("test")
+    monkeypatch.setattr(agent, "_build_spec", lambda instruction: spec)
+    agent.fabric_tool_guard = ToolGuardConfig(
+        model="decision", policy_file="guard.yaml", verdicts=["allow", "block", "trip"]
+    )
+    environment.exec.return_value.return_code = 1
+    environment.exec.return_value.stderr = "private-detail"
+    if mode == "missing":
+        environment.download_file.side_effect = FileNotFoundError("private-path")
+    elif mode == "malformed":
+
+        async def download(_source, target):
+            target.write_text("{")
+
+        environment.download_file.side_effect = download
+    else:
+        document.clear()
+        document.update(
+            {
+                "runner_error": {
+                    "stage": "invoke",
+                    "code": "host_crashed",
+                    "message": "private-detail",
+                    "retryable": False,
+                }
+            }
+        )
+    context = AgentContext()
+    with pytest.raises(EvalScramError) as caught:
+        await agent.run("test", environment, context)
+    assert caught.value.eval_error.code == "eval_scram_signal_invalid"
+    assert caught.value.eval_error.assessment_status == "error"
+    assert caught.value.eval_error.shutdown_status == "unknown"
+    assert "private-detail" not in caught.value.eval_error.model_dump_json()
+    assert "private-path" not in caught.value.eval_error.model_dump_json()
+    agent.populate_context_post_run(context)
+    assert (
+        context.metadata["fabric"]["eval_error"]["code"] == "eval_scram_signal_invalid"
+    )
+
+
 @pytest.fixture(name="bridge")
 def bridge_fixture(tmp_path, run_result):
     from harbor.environments.base import BaseEnvironment, ExecResult

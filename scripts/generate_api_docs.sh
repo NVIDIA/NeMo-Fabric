@@ -33,7 +33,8 @@ PYTHONPATH="sdk/python/nemo-fabric-runtime/src" lazydocs \
   "nemo_fabric.openai_streaming" \
   "nemo_fabric.models" \
   "nemo_fabric.types" \
-  "nemo_fabric.errors"
+  "nemo_fabric.errors" \
+  "nemo_fabric.integrations.harbor.eval_scram"
 
 # Normalize the lazydocs output for Fern:
 #  - drop source badges (relative links don't resolve on the site)
@@ -147,6 +148,12 @@ add_frontmatter \
 for file in "$out"/*.md; do
   perl -0pi -e 'my $seen = 0; s/NVIDIA NeMo Relay/++$seen == 1 ? $& : "NeMo Relay"/ge' "$file"
 done
+
+add_frontmatter \
+  "$out/nemo_fabric.integrations.harbor.eval_scram.md" \
+  "Eval SCRAM" \
+  "Propagate guard failures and stop an owned Harbor evaluation job." \
+  "/reference/api/python-library-reference/eval-scram"
 
 # Drop the mkdocs-specific .pages file lazydocs emits; Fern does not use it.
 rm -f "$out"/.pages
