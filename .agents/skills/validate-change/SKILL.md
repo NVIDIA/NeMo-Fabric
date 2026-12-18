@@ -121,6 +121,12 @@ git diff --check
 
 ## Hygiene Checks
 
+Run recipes that synchronize the same Python environment sequentially.
+`just docs` installs the docs-only dependency group and its API generator uses
+the repository's `.venv/bin`; running it beside `just test-python` can remove
+test dependencies. `UV_PROJECT_ENVIRONMENT` alone does not isolate that recipe.
+Use separate worktrees or finish tests before synchronizing the docs environment.
+
 Before review or handoff:
 
 - Verify README and docs entry points still match current package names and
