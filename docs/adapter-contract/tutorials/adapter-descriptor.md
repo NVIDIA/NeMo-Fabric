@@ -344,4 +344,6 @@ and remaining cleanup.
 
 ### Tool admission support
 
-The optional top-level `tool_guard` profile sits beside `config` and `capabilities`; add `tools.guard` to `config.accepts` when implementing it. Its version, phases, assessment protocols, verdicts, execution modes and exact tool coverage describe qualified enforcement. `AgentConfig.tools.guard` carries a compiled trusted policy and model role, never the caller’s policy-file path. Do not advertise `trip` without correlated signaling and a qualified owner-side runtime shutdown path. The initial Pi profile advertises allow/block only.
+The optional top-level `tool_guard` profile sits beside `config` and `capabilities`; add `tools.guard` to `config.accepts` when implementing it. Its version, phases, assessment protocols, verdicts, execution modes and exact tool coverage describe qualified enforcement. `AgentConfig.tools.guard` carries a compiled trusted policy and model role, never the caller’s policy-file path. Do not advertise `trip` without correlated signaling and a qualified owner-side runtime shutdown path. The initial Pi profile advertises allow/block/trip.
+
+Trip is qualified for a dedicated local buffered Pi SDK runtime without retained native sessions. It blocks and latches tool admission, signals the owner, and stops the runtime; it does not guarantee termination of detached work. The terminal error preserves `tool_guard_trip` and confirmed or unknown shutdown evidence.

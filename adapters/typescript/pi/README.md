@@ -709,4 +709,6 @@ Relay strips authorization, API-key, cookie, custom credential headers, and midd
 
 ## Tool guard
 
-Pi advertises the versioned `tool_guard` descriptor profile and accepts normalized `tools.guard`. Initial coverage is local buffered SDK execution with explicit read/write tools and allow/block verdicts. Unsupported modes, custom tools, user extensions and MCP are rejected. See the [public-report example](../../../examples/decision_models/tool_guard/README.md).
+Pi advertises the versioned `tool_guard` descriptor profile and accepts normalized `tools.guard`. Initial coverage is local buffered SDK execution with explicit read/write tools and allow/block/trip verdicts. Unsupported modes, custom tools, user extensions and MCP are rejected. See the [public-report example](../../../examples/decision_models/tool_guard/README.md).
+
+Trip is qualified for a dedicated local buffered Pi SDK runtime without retained native sessions. It blocks and latches tool admission, signals the owner, and stops the runtime; it does not guarantee termination of detached work. The terminal error preserves `tool_guard_trip` and confirmed or unknown shutdown evidence.

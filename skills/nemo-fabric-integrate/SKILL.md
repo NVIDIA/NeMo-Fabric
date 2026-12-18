@@ -493,4 +493,6 @@ Inspect optional `RunResult.execution` for selected software inventories. Preser
 
 ## Tool admission guards
 
-Use typed `ToolGuardConfig` under `ToolsConfig.guard` to select an auxiliary `models` role, System One protocol, trusted policy file and requested verdicts. Inspect the adapter descriptor’s `tool_guard` profile before requesting enforcement. Initial Pi qualification is local buffered SDK read/write with allow/block; unsupported tools, custom extensions, MCP and terminal execution are rejected. Decision usage is separate from conversational usage. See the [tool guard example](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples/decision_models/tool_guard).
+Use typed `ToolGuardConfig` under `ToolsConfig.guard` to select an auxiliary `models` role, System One protocol, trusted policy file and requested verdicts. Inspect the adapter descriptor’s `tool_guard` profile before requesting enforcement. Initial Pi qualification is local buffered SDK read/write with allow/block/trip; unsupported tools, custom extensions, MCP and terminal execution are rejected. Decision usage is separate from conversational usage. See the [tool guard example](https://github.com/NVIDIA/NeMo-Fabric/tree/main/examples/decision_models/tool_guard).
+
+Trip is qualified for a dedicated local buffered Pi SDK runtime without retained native sessions. It blocks and latches tool admission, signals the owner, and stops the runtime; it does not guarantee termination of detached work. The terminal error preserves `tool_guard_trip` and confirmed or unknown shutdown evidence.

@@ -253,6 +253,13 @@ export class PiAdapterRuntime implements AdapterRuntime {
         });
       }
     }
+    const trip = outcome.guard?.records.find(record => record !== null && typeof record === "object" && !Array.isArray(record) && record.verdict === "trip");
+    if (trip !== undefined) {
+      this.unusable = true;
+      return annotate({ status: "failed", output: null,
+        error: { code: "tool_guard_trip", message: "Tool guard tripped; runtime shutdown requested", retryable: false,
+          extensions: { tool_guard: { ...(trip as JsonObject), shutdown_status: "pending" } } } });
+    }
     if (!outcome.accepted) {
       return annotate(
         failed("pi_prompt_rejected", "Pi rejected the prompt before starting an agent run"),

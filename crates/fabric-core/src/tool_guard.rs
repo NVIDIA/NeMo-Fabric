@@ -370,9 +370,10 @@ pub(crate) fn validate_admission(
             "guard requires a local buffered SDK runtime without a custom workflow or terminal interface",
         );
     }
-    // Trip is admitted only after the owner-controller layer is implemented.
-    if guard.verdicts.contains(&GuardVerdict::Trip) {
-        return invalid("trip requires a qualified runtime controller");
+    if guard.verdicts.contains(&GuardVerdict::Trip) && config.runtime.keep_state {
+        return invalid(
+            "trip is qualified only for a dedicated runtime without retained native sessions",
+        );
     }
     let Some(model) = config.models.get(&guard.model) else {
         return invalid("auxiliary model role does not exist");
@@ -412,6 +413,82 @@ pub(crate) fn validate_admission(
         return invalid("user extensions are not qualified with tool guarding");
     }
     Ok(())
+}
+
+/// Complete a correlated trip through the same owned-runtime stop used by the
+/// public SDK. Called after releasing the invocation's host mutex and before
+/// saving its final result, so cleanup never overwrites the initiating cause.
+pub(crate) fn finalize_trip(
+    plan: &crate::config::RunPlan,
+    runtime: &crate::runtime::RuntimeHandle,
+    result: &mut crate::runtime::RunResult,
+) {
+    let Some(guard) = plan
+        .agent_config
+        .tools
+        .as_ref()
+        .and_then(|t| t.guard.as_ref())
+    else {
+        return;
+    };
+    let Some(error) = result.error.as_ref() else {
+        return;
+    };
+    if error.code != "tool_guard_trip" || !guard.verdicts.contains(&GuardVerdict::Trip) {
+        return;
+    }
+    let mut record = error
+        .metadata
+        .get("tool_guard")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let correlated = record.get("runtime_id").and_then(Value::as_str) == Some(&runtime.runtime_id)
+        && record.get("invocation_id").and_then(Value::as_str) == Some(&result.invocation_id)
+        && record.get("request_id").and_then(Value::as_str) == Some(&result.request_id)
+        && record.get("policy_digest").and_then(Value::as_str) == Some(&guard.policy_digest);
+    if !correlated {
+        record.insert("assessment_status".into(), Value::String("error".into()));
+        record.insert(
+            "reason_code".into(),
+            Value::String("trip_signal_invalid".into()),
+        );
+    }
+    record.insert(
+        "runtime_id".into(),
+        Value::String(runtime.runtime_id.clone()),
+    );
+    record.insert(
+        "invocation_id".into(),
+        Value::String(result.invocation_id.clone()),
+    );
+    record.insert(
+        "request_id".into(),
+        Value::String(result.request_id.clone()),
+    );
+    let shutdown = match crate::runtime::stop_runtime(plan, runtime) {
+        Ok(events) => {
+            result.append_cleanup_events(events);
+            "confirmed"
+        }
+        Err(_) => {
+            // Retain cleanup ownership for explicit retry. An error is not proof
+            // that the process or detached work stopped.
+            record.insert(
+                "shutdown_reason_code".into(),
+                Value::String("runtime_stop_unconfirmed".into()),
+            );
+            "unknown"
+        }
+    };
+    record.insert("shutdown_status".into(), Value::String(shutdown.into()));
+    record.insert("controller".into(), Value::String("fabric_runtime".into()));
+    if let Some(error) = result.error.as_mut() {
+        error.retryable = false;
+        error
+            .metadata
+            .insert("tool_guard".into(), Value::Object(record));
+    }
 }
 
 #[cfg(test)]
@@ -501,6 +578,8 @@ mod tests {
             .unwrap()
             .verdicts
             .push(GuardVerdict::Trip);
+        validate_admission(&c, Some(&d)).unwrap();
+        c.runtime.keep_state = true;
         assert!(validate_admission(&c, Some(&d)).is_err());
         let mut c = config();
         c.harness

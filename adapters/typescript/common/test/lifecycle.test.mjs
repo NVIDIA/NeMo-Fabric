@@ -75,6 +75,47 @@ async function exchange(factory, messages, { endInput = true, probe } = {}) {
   return encoded.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
 
+for (const malformed of [false, true]) {
+  test(`trip control returns before an unsettled native turn; malformed=${malformed}`, { timeout: 2000 }, async () => {
+    const request = start("runtime-1");
+    request.payload.config.tools = { enabled: ["write"], guard: {
+      contract_version: "fabric.tool_guard/v1alpha1", model: "decision", protocol: "systemone",
+      verdicts: ["allow", "block", "trip"], context: {}, required_coverage: "all_exposed_tools", timeout_seconds: 3,
+      on_error: "trip", policy_digest: "a".repeat(64), policy: {
+        schema_version: "fabric.tool_guard_policy/v1alpha1", questions: { severe: { type: "bool", instructions: "Assess the action" } },
+        rules: [], default: "trip",
+      },
+    } };
+    let signal;
+    let stops = 0;
+    let invocations = 0;
+    const responses = await exchange(() => ({
+      async start(input) { signal = input.onToolGuardTrip; },
+      async invoke(_request, ctx) {
+        invocations++;
+        const trip = { runtime_id: malformed ? "stale-runtime" : ctx.runtime_id,
+          invocation_id: ctx.invocation_id, request_id: ctx.request_id,
+          result: { status: "failed", output: null, error: {
+            code: "tool_guard_trip", message: "Guard tripped", retryable: false,
+            extensions: { tool_guard: { reason_code: "verifier_gaming", assessment_status: "valid" } },
+          } },
+        };
+        signal(trip);
+        signal(trip); // Duplicate delivery cannot replace the first signal.
+        return new Promise(() => {}); // A native tool or model never settles.
+      },
+      async stop() { stops++; },
+    }), [request, invoke("runtime-1", "first", "i-1"), invoke("runtime-1", "later", "i-2"), stop("runtime-1")]);
+    assert.equal(responses.length, 4, "one wire response per request");
+    assert.equal(invocations, 1, "latched host rejects later work");
+    assert.equal(stops, 1);
+    const error = responses[1].outcome.output.error;
+    assert.equal(error.code, "tool_guard_trip");
+    assert.equal(error.extensions.tool_guard.reason_code, malformed ? "trip_signal_invalid" : "verifier_gaming");
+    assert.equal(responses[2].outcome.error.code, "lifecycle_runtime_failed");
+  });
+}
+
 test("serves two ordered invocations and stops one runtime", async () => {
   const calls = [];
   const runtime = {

@@ -88,6 +88,8 @@ def test_unsupported_enforcement_is_rejected_before_policy_io(
     descriptor = deepcopy(get_adapter_descriptor("nvidia.fabric.pi"))
     if change == "trip":
         guarded.tools.guard.verdicts.append("trip")
+        descriptor["tool_guard"]["verdicts"].remove("trip")
+        descriptor["tool_guard"]["trip_signaling"] = False
     elif change == "bash":
         guarded.tools.enabled = ["bash"]
     elif change == "extensions":
@@ -96,7 +98,7 @@ def test_unsupported_enforcement_is_rejected_before_policy_io(
         descriptor.pop("tool_guard")
     report = inspect_adapter(guarded, descriptor)
     assert report.issues and report.capability_profile is None
-    if change != "descriptor":
+    if change not in {"descriptor", "trip"}:
         with pytest.raises(FabricConfigError):
             Fabric().plan(guarded, base_dir=tmp_path)
 

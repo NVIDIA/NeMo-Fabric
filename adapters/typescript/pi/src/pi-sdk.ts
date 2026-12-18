@@ -711,6 +711,16 @@ export class PiSdkSessionFactory implements PiSessionFactory {
       });
       handle = new PiSdkSessionHandle(session, state, modelRuntime,
         { id: model.id, provider: model.provider }, mcpConnections, configuration, relay, tracker);
+      if (guard !== undefined && input.onToolGuardTrip !== undefined) {
+        guard.onTrip = record => input.onToolGuardTrip!({
+          runtime_id: String(record.runtime_id), invocation_id: String(record.invocation_id), request_id: String(record.request_id),
+          result: { status: "failed", output: null,
+            error: { code: "tool_guard_trip", message: "Tool guard tripped; runtime shutdown requested", retryable: false,
+              extensions: { tool_guard: { ...record, shutdown_status: "pending" } } },
+            extensions: { pi_turn_count: handle!.turnCount, pi_turn_started: true, tool_guard: guard.evidence() },
+          },
+        });
+      }
       handle.guard = guard;
       handle.startRollback = rollback;
       if (tracker !== undefined && session.sessionId !== tracker.sessionId) {
