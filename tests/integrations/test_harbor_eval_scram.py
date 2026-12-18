@@ -144,6 +144,21 @@ def test_explicit_policy_is_copied_nonretryable_and_ungraded(guard_failure):
         configure_eval_scram(original)
 
 
+@pytest.mark.parametrize("identity", ["", "runtime-1"])
+def test_invalid_trip_evidence_remains_a_control_error(identity):
+    from nemo_fabric import RunResult
+
+    result = MagicMock(spec=RunResult)
+    result.runtime_id = identity
+    result.invocation_id = "invoke-1"
+    result.request_id = "request-1"
+    result.error = SimpleNamespace(code="tool_guard_trip", metadata={})
+    failure = EvalScramFailure.from_result(result)
+    assert failure.code == "eval_scram_signal_invalid"
+    assert failure.assessment_status == "error"
+    assert failure.shutdown_status == "unknown"
+
+
 async def test_trip_cancels_active_job_latches_reentry_and_persists(
     job_factory, guard_event
 ):

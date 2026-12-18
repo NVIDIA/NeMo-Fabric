@@ -107,7 +107,9 @@ async def test_guard_trip_reaches_harbor_as_a_structured_execution_error(
         "eval_scram_signal_invalid" if mismatch else "tool_guard_trip"
     )
     assert failure.assessment_status == ("error" if mismatch else assessment)
-    assert failure.shutdown_status == ("unknown" if partial else "confirmed")
+    assert failure.shutdown_status == (
+        "unknown" if partial or mismatch else "confirmed"
+    )
     assert caught.value.retryable is False
     assert type(caught.value).__name__ == "RuntimeRequestError"
     assert context.metadata["fabric"]["eval_error"] == failure.model_dump(mode="json")

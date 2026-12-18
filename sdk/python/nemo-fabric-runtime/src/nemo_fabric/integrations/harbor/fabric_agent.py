@@ -1580,6 +1580,7 @@ def _correlate_eval_error(
             "code": "eval_scram_signal_invalid",
             "reason_code": "notification_correlation_invalid",
             "assessment_status": "error",
+            "shutdown_status": "unknown",
         }
     )
 

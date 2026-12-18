@@ -99,6 +99,7 @@ class EvalScramFailure(BaseModel):
         except (ValidationError, AttributeError, TypeError):
             return cls(
                 **identity,
+                code="eval_scram_signal_invalid",
                 reason_code="trip_evidence_invalid",
                 assessment_status="error",
                 shutdown_status="unknown",
