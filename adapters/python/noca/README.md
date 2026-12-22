@@ -17,7 +17,7 @@ uv tool install 'git+https://github.com/NVIDIA/NOCA.git@1bcba6019da8d70424b801c4
 noca-agent --help
 ```
 
-Activate your Fabric environment so its Python interpreter is on `PATH`. Ensure the adapter process can find `noca-agent` on `PATH`. For a separate adapter interpreter, install `nemo-fabric-adapters-noca` there and set `ADAPTER_PYTHON` to that interpreter. Startup runs `noca-agent config --check` offline.
+Activate your Fabric environment and set `export ADAPTER_PYTHON="$(command -v python)"` on POSIX systems so the adapter uses that environment. Ensure the adapter process can find `noca-agent` on `PATH`. For a separate adapter interpreter, install `nemo-fabric-adapters-noca` there and set `ADAPTER_PYTHON` to that interpreter. Startup runs `noca-agent config --check` offline.
 
 ## Run a Task
 
