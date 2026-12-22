@@ -173,6 +173,11 @@ async def test_ephemeral_state_is_private_and_cli_diagnostics_do_not_escape(
 
 @pytest.mark.usefixtures("agent")
 async def test_answer_is_data_and_only_task_observations_are_copied(config, tmp_path):
+    # Exercise the symlinked temporary directory used by macOS.
+    (tmp_path / "temp").mkdir()
+    temp_alias = tmp_path / "temp-alias"
+    temp_alias.symlink_to(tmp_path / "temp", target_is_directory=True)
+    os.environ["TMPDIR"] = str(temp_alias)
     output = tmp_path / "artifacts"
     config["runtime"] = {"artifacts": str(output)}
     runtime = await Fabric().start_runtime(

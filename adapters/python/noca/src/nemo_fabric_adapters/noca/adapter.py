@@ -184,7 +184,7 @@ class NocaRuntime:
             self._state.mkdir(mode=0o700, parents=True, exist_ok=True)
         else:
             self._temporary = tempfile.TemporaryDirectory(prefix="fabric-noca-")
-            self._state = Path(self._temporary.name)
+            self._state = Path(self._temporary.name).resolve()
         try:
             async with asyncio.timeout(30):
                 await self._call("config", None, ["--check"])
