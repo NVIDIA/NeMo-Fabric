@@ -37,6 +37,10 @@ freehand = [
   "nemo-fabric[freehand]",
 ]
 
+noca = [
+  "nemo-fabric[noca]",
+]
+
 openhands = [
   "nemo-fabric[openhands]",
 ]
@@ -79,6 +83,7 @@ adapters = [
   # its optional subclass-based telemetry integration.
   "nemo-fabric-adapters-mini-swe-agent[relay]",
   "nemo-fabric-adapters-freehand",
+  "nemo-fabric-adapters-noca",
   "nemo-fabric-adapters-openhands",
   "nemo-fabric-adapters-nooa; python_version >= '3.12' and python_version < '3.14'",
   "nemo-fabric-adapters-openclaw",
@@ -102,6 +107,7 @@ adapter-tests-harbor = [
   "nemo-fabric-adapters-hermes; python_version < '3.15'",
   "nemo-fabric-adapters-mini-swe-agent[harness]",
   "nemo-fabric-adapters-freehand",
+  "nemo-fabric-adapters-noca",
   "nemo-fabric-adapters-openhands",
   "nemo-fabric-adapters-nooa[full]; python_version >= '3.12' and python_version < '3.14'",
   "nemo-fabric-adapters-openclaw",
@@ -191,6 +197,7 @@ nemo-fabric-adapters-deepagents = { path = "adapters/python/deepagents", editabl
 nemo-fabric-adapters-hermes = { path = "adapters/python/hermes", editable = true }
 nemo-fabric-adapters-mini-swe-agent = { path = "adapters/python/mini-swe-agent", editable = true }
 nemo-fabric-adapters-freehand = { path = "adapters/python/freehand", editable = true }
+nemo-fabric-adapters-noca = { path = "adapters/python/noca", editable = true }
 nemo-fabric-adapters-openhands = { path = "adapters/python/openhands", editable = true }
 nemo-fabric-adapters-nooa = { path = "adapters/python/nooa", editable = true }
 nemo-fabric-adapters-openclaw = { path = "adapters/python/openclaw", editable = true }

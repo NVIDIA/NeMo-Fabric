@@ -1,0 +1,84 @@
+{
+  "contract_version": "fabric.adapter/v1alpha2",
+  "adapter_id": "nvidia.fabric.noca",
+  "adapter_kind": "python",
+  "runner": {
+    "module": "nemo_fabric_adapters.noca.adapter"
+  },
+  "requirements": {
+    "binaries": ["noca-agent"]
+  },
+  "config": {
+    "accepts": [
+      "models",
+      "models.base_url",
+      "models.temperature",
+      "models.max_tokens",
+      "runtime.keep_state"
+    ]
+  },
+  "config_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "models": {"type": "object", "minProperties": 1, "maxProperties": 1}
+    },
+    "required": ["models"]
+  },
+  "settings_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "base_host": {
+        "type": "string",
+        "pattern": "^(?:[a-zA-Z0-9._-]+|\\[[a-fA-F0-9:]+\\])$",
+        "description": "Host of the existing NOCA HTTPS services, without a scheme, port, or path."
+      },
+      "computer_use_port": {"type": "integer", "minimum": 1, "maximum": 65535, "default": 8000},
+      "browser_port": {"type": "integer", "minimum": 1, "maximum": 65535, "default": 8001},
+      "terminal_use_port": {"type": "integer", "minimum": 1, "maximum": 65535, "default": 8002},
+      "ca_file": {"type": "string", "minLength": 1, "description": "Path to the CA bundle for the NOCA services."},
+      "model_ca_file": {"type": "string", "minLength": 1, "description": "Path to the CA bundle for inference."},
+      "auth_token_env": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z_0-9]*$", "description": "Environment variable holding the service bearer token."}
+    },
+    "required": ["base_host"],
+    "additionalProperties": false
+  },
+  "model_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "provider": {"const": "openai"},
+      "model": {"type": "string", "minLength": 1},
+      "base_url": {
+        "type": "string",
+        "pattern": "^https?://(?:[^\\s:/?#@\\[\\]]+|\\[[a-fA-F0-9:]+\\])(?::[0-9]+)?(?:/[^\\s?#]*)?$",
+        "description": "HTTP or HTTPS model endpoint without credentials, query parameters or a fragment."
+      },
+      "api_key_env": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z_0-9]*$"},
+      "temperature": {"type": "number", "minimum": 0, "maximum": 2},
+      "max_tokens": {"type": "integer", "minimum": 1},
+      "settings": {"type": "object", "additionalProperties": false}
+    },
+    "required": ["provider", "model", "base_url"],
+    "additionalProperties": false
+  },
+  "extension_schemas": {
+    "run_error": {
+      "type": "object",
+      "properties": {
+        "owner": {"const": "fabric_runtime"},
+        "deadline_millis": {"type": ["integer", "null"]}
+      },
+      "additionalProperties": false
+    }
+  },
+  "capabilities": {
+    "service": false,
+    "streaming": false,
+    "updates": false,
+    "cancellation": false,
+    "session_resume": false
+  },
+  "telemetry": {"providers": {}}
+}

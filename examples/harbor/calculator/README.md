@@ -12,6 +12,10 @@ Pi, or Codex. `FabricAgent` translates Harbor
 options into a complete typed `FabricConfig`; Harbor owns the task, container, verifier, reward,
 concurrency, and run layout.
 
+The calculator run is unattended. For an interactive desktop task, follow
+the [NOCA example](../../../adapters/python/noca/README.md#run-a-task) and
+review pending requests before resuming.
+
 ## Before You Start
 
 Complete the shared host setup in the

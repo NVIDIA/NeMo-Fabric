@@ -20,6 +20,10 @@ a quickstart (configure, plan, diagnose, run, inspect, and multi-turn) and a
 variations notebook that runs the same agent across available harnesses and
 varies its capabilities and telemetry.
 
+## Observe a desktop with NOCA
+
+The [NOCA Python example](../adapters/python/noca/README.md#run-a-task) shows how to ask for the focused window title, check whether NOCA needs approval and keep the task for a later invocation. It requires an existing desktop and a model endpoint.
+
 ## Code review agent
 
 [`code_review_agent`](code_review_agent/README.md) demonstrates the

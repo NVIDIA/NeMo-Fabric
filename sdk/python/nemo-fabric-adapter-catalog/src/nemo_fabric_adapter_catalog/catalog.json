@@ -3865,6 +3865,167 @@
       "sha256": "2480f84f77fdbc681ddd83ebedf3b30cbb766273f7104ad54408e54307f121db",
       "source": "adapters/python/mini-swe-agent/mini-swe-agent.fabric-adapter.json"
     },
+    "nvidia.fabric.noca": {
+      "descriptor": {
+        "adapter_id": "nvidia.fabric.noca",
+        "adapter_kind": "python",
+        "capabilities": {
+          "cancellation": false,
+          "service": false,
+          "session_resume": false,
+          "streaming": false,
+          "updates": false
+        },
+        "config": {
+          "accepts": [
+            "models",
+            "models.base_url",
+            "models.temperature",
+            "models.max_tokens",
+            "runtime.keep_state"
+          ]
+        },
+        "config_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "models": {
+              "maxProperties": 1,
+              "minProperties": 1,
+              "type": "object"
+            }
+          },
+          "required": [
+            "models"
+          ],
+          "type": "object"
+        },
+        "contract_version": "fabric.adapter/v1alpha2",
+        "extension_schemas": {
+          "run_error": {
+            "additionalProperties": false,
+            "properties": {
+              "deadline_millis": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "owner": {
+                "const": "fabric_runtime"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "model_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "api_key_env": {
+              "pattern": "^[A-Za-z_][A-Za-z_0-9]*$",
+              "type": "string"
+            },
+            "base_url": {
+              "description": "HTTP or HTTPS model endpoint without credentials, query parameters or a fragment.",
+              "pattern": "^https?://(?:[^\\s:/?#@\\[\\]]+|\\[[a-fA-F0-9:]+\\])(?::[0-9]+)?(?:/[^\\s?#]*)?$",
+              "type": "string"
+            },
+            "max_tokens": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "model": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "provider": {
+              "const": "openai"
+            },
+            "settings": {
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "temperature": {
+              "maximum": 2,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "provider",
+            "model",
+            "base_url"
+          ],
+          "type": "object"
+        },
+        "requirements": {
+          "binaries": [
+            "noca-agent"
+          ]
+        },
+        "runner": {
+          "module": "nemo_fabric_adapters.noca.adapter"
+        },
+        "settings_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "auth_token_env": {
+              "description": "Environment variable holding the service bearer token.",
+              "pattern": "^[A-Za-z_][A-Za-z_0-9]*$",
+              "type": "string"
+            },
+            "base_host": {
+              "description": "Host of the existing NOCA HTTPS services, without a scheme, port, or path.",
+              "pattern": "^(?:[a-zA-Z0-9._-]+|\\[[a-fA-F0-9:]+\\])$",
+              "type": "string"
+            },
+            "browser_port": {
+              "default": 8001,
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "ca_file": {
+              "description": "Path to the CA bundle for the NOCA services.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "computer_use_port": {
+              "default": 8000,
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "model_ca_file": {
+              "description": "Path to the CA bundle for inference.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "terminal_use_port": {
+              "default": 8002,
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "base_host"
+          ],
+          "type": "object"
+        },
+        "telemetry": {
+          "providers": {}
+        }
+      },
+      "ecosystem": "python",
+      "package": {
+        "name": "nemo-fabric-adapters-noca",
+        "version": "0.9.0"
+      },
+      "sha256": "b30db8d114eb0aaef86c9504f520eaeb66b20d49dbe52f93be328af6412a62d3",
+      "source": "adapters/python/noca/noca.fabric-adapter.json"
+    },
     "nvidia.fabric.nooa": {
       "descriptor": {
         "adapter_id": "nvidia.fabric.nooa",

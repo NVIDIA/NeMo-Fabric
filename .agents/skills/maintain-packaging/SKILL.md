@@ -72,7 +72,7 @@ commitment.
   exact-version `nemo-fabric-runtime` distribution. Its harness extras normally
   delegate to version-matched leaf adapter `harness` extras. Separately managed
   harnesses delegate to the bare adapter: Hermes Agent is installed from source,
-  and FreeHand installation is explicitly outside NeMo Fabric package dependencies.
+  and users install FreeHand and the standalone NOCA agent separately.
   Do not reintroduce automatic FreeHand installation through another extra.
 - Keep the runtime `streaming` extra pinned to the version-matched
   `nemo-fabric-collector` distribution. The metapackage `streaming` extra must
@@ -81,9 +81,9 @@ commitment.
 - Relay integrations use `>=0.11,<0.12` for the Python binding and `>=0.9,<0.12` for the CLI. Hermes accepts `>=0.10,<0.12`: v0.22.5 uses Relay 0.10 and the default v0.22.7 uses Relay 0.11. Keep both combinations covered by Hermes CI. Hermes requires Python 3.14; use `ADAPTER_PYTHON` when the application uses a different interpreter.
 - Keep credential-free HTTP model host support aligned across the Claude, Codex, and Pi descriptors and Relay config writers. Exact host trust uses `harness.settings.insecure_http_model_hosts`; an explicit empty list clears inherited trust. Regenerate embedded descriptors and the adapter catalog when settings change.
 - Keep leaf adapters adapter-only by default. Normally provide `full`, and
-  provide `harness` for package-installable harnesses. FreeHand omits both
-  because users manage its installation separately; its startup validates the
-  qualified release. Hermes omits `harness` because users install it from source. Provide
+  provide `harness` for package-installable harnesses. FreeHand and NOCA omit both
+  because users manage their installations separately. FreeHand validates its
+  qualified release at startup. Hermes omits `harness` because users install it from source. Provide
   `relay` only when the adapter imports the NeMo Relay Python package. For
   adapters that launch the Relay CLI, both `harness` and `full` install the
   version-matched `nemo-relay-cli-bin` package and remain equivalent.
