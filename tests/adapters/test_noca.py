@@ -47,6 +47,8 @@ def config_fixture(tmp_path):
 
 @pytest.fixture(name="agent")
 def agent_fixture(tmp_path):
+    if os.name != "posix":
+        pytest.skip("The NOCA process fixture uses an executable POSIX script")
     # Each command runs in a separate process, like the standalone CLI.
     binary = tmp_path / "noca-agent"
     shutil.copyfile(Path(__file__).parents[1] / "fixtures" / "noca_agent.py", binary)
@@ -60,11 +62,15 @@ def agent_fixture(tmp_path):
     return binary
 
 
-@pytest.mark.usefixtures("agent")
-async def test_packaged_adapter_preserves_the_approval_boundary(config, tmp_path):
-    fabric = Fabric()
+def test_minimal_configuration_plans_without_the_cli_or_credentials(config, tmp_path):
+    config["harness"]["settings"] = {"base_host": "desktop.test"}
+    config["models"]["default"] = {
+        "provider": "openai",
+        "model": "test-model",
+        "base_url": "https://inference.local/v1",
+    }
     cfg = FabricConfig.from_mapping(config)
-    plan = fabric.plan(cfg, base_dir=tmp_path)
+    plan = Fabric().plan(cfg, base_dir=tmp_path)
     descriptor = get_adapter_descriptor("nvidia.fabric.noca")
     assert not inspect_adapter(cfg, descriptor).issues
     assert not plan.capabilities.cancellation
@@ -75,6 +81,12 @@ async def test_packaged_adapter_preserves_the_approval_boundary(config, tmp_path
         "session_resume": False,
         "streaming": False,
     }
+
+
+@pytest.mark.usefixtures("agent")
+async def test_packaged_adapter_preserves_the_approval_boundary(config, tmp_path):
+    fabric = Fabric()
+    cfg = FabricConfig.from_mapping(config)
     assert (await fabric.doctor(cfg, base_dir=tmp_path)).status == "pass"
     runtime = await fabric.start_runtime(cfg, base_dir=tmp_path)
     try:
@@ -102,7 +114,7 @@ async def test_packaged_adapter_preserves_the_approval_boundary(config, tmp_path
 @pytest.mark.parametrize("invalid", ["settings", "model", "many", "approval"])
 def test_planning_rejects_unsupported_config(config, tmp_path, invalid):
     if invalid == "settings":
-        del config["harness"]["settings"]["base_host"]
+        del config["harness"]["settings"]
     if invalid == "model":
         del config["models"]["default"]["base_url"]
     if invalid == "many":
