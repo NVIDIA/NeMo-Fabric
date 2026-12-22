@@ -36,13 +36,14 @@ pip install "nemo-fabric[codex]"
 pip install "nemo-fabric[deepagents]"
 pip install "nemo-fabric[mini-swe-agent]"
 pip install "nemo-fabric[freehand]"
+pip install "nemo-fabric[noca]"
 pip install "nemo-fabric[nooa]"
 pip install "nemo-fabric[openclaw]"
 pip install "nemo-fabric[openhands]"
 ```
 
 The root extras install the dependencies selected for each adapter. Some include
-the harness; FreeHand, OpenClaw, OpenHands, and Hermes require separate harness installation
+the harness. FreeHand, NOCA, OpenClaw, OpenHands, and Hermes require separate harness installation
 as described in the individual harness guides. You can combine independent `nemo-fabric` extras. For
 example, on Python 3.12 or later, the following command also installs Harbor; the Claude harness extra
 supplies the Relay CLI, while `relay` supplies the Relay Python package:
@@ -134,6 +135,7 @@ pip install nemo-fabric-adapters-codex
 pip install nemo-fabric-adapters-deepagents
 pip install nemo-fabric-adapters-hermes
 pip install nemo-fabric-adapters-freehand
+pip install nemo-fabric-adapters-noca
 pip install nemo-fabric-adapters-nooa
 pip install nemo-fabric-adapters-openclaw
 pip install nemo-fabric-adapters-openhands
@@ -167,6 +169,7 @@ For a separate runtime interpreter, follow [Install an Adapter and Harness Witho
 | AWS Strands | [Install the AWS Strands adapter](../integrations/harness/strands.mdx) |
 | LangChain Deep Agents | [Install the LangChain Deep Agents adapter](../integrations/harness/deepagents.mdx#install-the-adapter) |
 | mini-SWE-agent | [Install the mini-SWE-agent adapter](../integrations/harness/mini-swe-agent.mdx#install-the-adapter) |
+| NOCA | [Install the NOCA adapter and standalone agent](../integrations/harness/noca.mdx#installation) |
 | NOOA | [Install the NOOA adapter](https://github.com/NVIDIA/NeMo-Fabric/tree/main/adapters/python/nooa#install) |
 | OpenClaw | [Install the OpenClaw adapter](../integrations/harness/openclaw/openclaw.mdx#install-openclaw-and-the-adapter) |
 | OpenHands | [Install the OpenHands adapter](../integrations/harness/openhands.mdx#install-the-adapter) |

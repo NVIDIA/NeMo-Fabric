@@ -5,4 +5,4 @@ SPDX-License-Identifier: Apache-2.0
 
 # NVIDIA NeMo Fabric Adapter for NOCA
 
-Use the standalone NVIDIA Open Computer Agent (NOCA) with a model endpoint and an existing desktop. Install [noca-agent](https://github.com/NVIDIA/NOCA/tree/main/agent) separately and place its executable on the adapter's PATH.
+Use the standalone NVIDIA-Labs Open Computer Agent (NOCA) with a model endpoint and an existing desktop. Install [noca-agent](https://github.com/NVIDIA/NOCA/tree/main/agent) separately and place its executable on the adapter's PATH.

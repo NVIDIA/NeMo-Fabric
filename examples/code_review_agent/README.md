@@ -13,6 +13,10 @@ The example builds each configuration from the public Pydantic models. The
 factory and composition functions return independent copies, so changing one
 configuration does not affect another.
 
+For a desktop task that needs interactive approvals, use the
+[NOCA example](../../adapters/python/noca/README.md#run-a-task). The review
+runner has no prompt for a pending NOCA request.
+
 ## Run the Default Demo
 
 Run commands from the repository root. Build NeMo Fabric and its maintained

@@ -34,3 +34,5 @@ install descriptors under `share/nemo-fabric/adapters/<name>` so discovery is
 stable across editable and packaged installations.
 
 The [FreeHand adapter](freehand/README.md) runs a separately installed FreeHand harness through the buffered start, invoke, and stop lifecycle.
+
+The [NOCA adapter](noca/README.md) runs the standalone NOCA CLI and exposes its task IDs, approval requests and task controls.

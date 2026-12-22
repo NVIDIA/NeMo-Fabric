@@ -40,12 +40,13 @@ Follow these repository-specific requirements after applying the public skill:
    for package-installable target packages, and a `full` extra for
    package-installable integrations. Preserve explicit separate-installation
    boundaries: Hermes omits `harness`, and FreeHand omits both `harness` and
-   `full` and validates its qualified upstream release at startup. Add a `relay` extra only when the adapter
+   `full` and validates its qualified upstream release at startup. NOCA omits both
+   and requires a separately installed `noca-agent` executable. Add a `relay` extra only when the adapter
    imports NVIDIA NeMo Relay Python APIs.
 3. Add one canonical root extra that delegates to the matching leaf adapter
    and its `harness` extra. The Hermes root extra delegates to the bare adapter
-   because users install Hermes Agent separately from source. FreeHand also
-   delegates to the bare adapter so NeMo Fabric packages do not install the harness. Keep
+   because users install Hermes Agent separately from source. FreeHand and NOCA also
+   delegate to their bare adapters so NeMo Fabric packages do not install the harnesses. Keep
    `nemo-fabric-runtime` an exact-version, unconditional root dependency.
 4. Add the package to the root adapter-test dependency group,
    `[tool.uv.sources]`, `python_projects` in `justfile`, applicable catalogs,

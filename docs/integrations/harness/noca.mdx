@@ -1,0 +1,33 @@
+---
+title: "NOCA"
+description: "Run a standalone NOCA agent on an existing desktop and review pending actions."
+slug: /integrations/harness/noca
+---
+{/* SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 */}
+
+The experimental `nvidia.fabric.noca` adapter runs the standalone NVIDIA-Labs Open Computer Agent (NOCA) through NVIDIA NeMo Fabric. NOCA plans a task, calls the desktop services and assesses the result. Supply your own isolated desktop, service permissions and OpenAI Chat Completions endpoint with tool calling.
+
+## Installation
+
+Install `nemo-fabric[noca]`, then install [noca-agent](https://github.com/NVIDIA/NOCA/tree/1bcba6019da8d70424b801c494d4e33d4993fc68/agent) separately on the adapter's `PATH`. The tested agent revision requires Python 3.12 or later. See the [adapter setup and Python example](https://github.com/NVIDIA/NeMo-Fabric/blob/main/adapters/python/noca/README.md) for the installation commands.
+
+## Configuration
+
+Set `harness.adapter_id` to `nvidia.fabric.noca`. Supply one model with `provider: openai`, a model name and a `base_url`. Set `harness.settings.base_host` to the desktop hostname. NOCA uses HTTPS for the computer, browser and terminal services. Set `computer_use_port`, `browser_port` or `terminal_use_port` to override the default ports 8000, 8001 and 8002. Specify the private CA files in `ca_file` for the services or `model_ca_file` for inference.
+
+Set `auth_token_env` to the name of the environment variable holding the desktop bearer token. Use the model's `api_key_env` for authenticated inference. Limit network access to the services you intend to use. NOCA can also request local file access or commands. Keep the agent in an isolated environment.
+
+## Review a Pending Request
+
+Start a runtime and pass a task string to `runtime.invoke(input=...)`. Save `result.output["task_id"]`. Check `result.output["status"]` after each call. Fabric can report a successful invocation while NOCA waits for input.
+
+When the task reports `awaiting_input`, review the requests in `result.output["requests"]`. Each request has an `id` and a `payload`. For example, to deny a proposed action, pass the following object as the next invocation's input. Replace both IDs with the values returned by NOCA.
+
+```json
+{"command": "respond", "task_id": "check", "request_id": "request-id", "decision": "deny"}
+```
+
+Use `approve` only after reviewing the exact arguments under `payload.approvals`. For questions, replace `decision` with `answer` and supply the requested information. After you respond to all pending requests, send `{"command":"resume","task_id":"check"}`. Inspect the new status before taking another action. A completed task reports `succeeded` and includes the assessment in `output.final`.
+
+To cancel a pending task, send `{"command":"stop","task_id":"check"}`. The adapter reports Fabric `cancelled` when NOCA reports `stopped`. Ordered invocations cannot interrupt an active call. For access after the runtime stops, configure `runtime.keep_state` with retained artifact storage. Protect the stored desktop observations and task history.
