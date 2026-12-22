@@ -230,7 +230,8 @@ class NocaRuntime:
                 and isinstance(result.get("data"), dict)
             ):
                 return result["data"]
-            code = result.get("error", {}).get("code")
+            error = result.get("error")
+            code = error.get("code") if isinstance(error, dict) else None
             if code in (
                 "task_not_found",
                 "task_exists",
@@ -240,6 +241,13 @@ class NocaRuntime:
                 "stale_request",
                 "response_conflict",
                 "response_type_mismatch",
+                "recovery_required",
+                "configuration_changed",
+                "missing_artifact",
+                "target_revalidation_failed",
+                "operation_settlement_failed",
+                "runner_active",
+                "storage_busy",
             ):
                 raise lifecycle.LifecycleError(
                     f"noca_{code}", f"NOCA rejected {cmd}: {code}."
@@ -288,7 +296,11 @@ class NocaRuntime:
         output.update(
             status=status,
             final=data.get("final"),
-            requests=[r for r in data.get("requests", []) if r["status"] == "pending"],
+            requests=[
+                r
+                for r in data.get("requests", [])
+                if r["kind"] == "input" and r["status"] == "pending"
+            ],
         )
         result = contract.AgentRunStatus.SUCCEEDED
         error = None

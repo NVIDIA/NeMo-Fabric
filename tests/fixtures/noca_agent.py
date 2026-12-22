@@ -9,6 +9,21 @@ import os
 import sys
 from pathlib import Path
 
+
+def reject(code):
+    print(
+        json.dumps(
+            {
+                "command": cmd,
+                "task_id": task,
+                "ok": False,
+                "error": {"code": code, "message": "desktop-fixture"},
+            }
+        )
+    )
+    sys.exit(4)
+
+
 _, _, directory, cmd, *args = sys.argv
 env = os.environ
 assert env["NOCA_AGENT_MODELS__DEFAULT__MODEL"] == "test-model"
@@ -26,36 +41,47 @@ else:
     path = Path(directory) / task
     if cmd == "run":
         assert "--mode" in args and "sequential" in args
+        if path.exists():
+            reject("task_exists")
         path.write_text("pending")
     if not path.exists():
-        print(
-            json.dumps(
-                {
-                    "command": cmd,
-                    "task_id": task,
-                    "ok": False,
-                    "error": {"code": "task_not_found", "message": "desktop-fixture"},
-                }
-            )
-        )
-        sys.exit(4)
+        reject("task_not_found")
+    state = path.read_text()
+    if cmd in ("resume", "respond") and state in ("succeeded", "stopped"):
+        reject("terminal_task")
     if cmd == "respond":
-        assert "--request-id" in args and "q1" in args
-        if "--decision" in args:
+        request = args[args.index("--request-id") + 1]
+        if request == "q1" and state in ("approve", "deny"):
+            if args[args.index("--decision") + 1] != state:
+                reject("response_conflict")
+        elif request == "q1" and state == "pending":
             path.write_text(args[args.index("--decision") + 1])
-        elif "--answer=--approve-tools" in args:
+        elif (
+            request == "q2"
+            and state == "question"
+            and "--answer=--approve-tools" in args
+        ):
             path.write_text("answered")
+        else:
+            reject("stale_request")
     if cmd == "stop":
         path.write_text("stopped")
-    if cmd == "resume" and path.read_text() in ("approve", "answered"):
-        path.write_text("succeeded")
+    if cmd == "resume":
+        if state in ("pending", "question"):
+            reject("unanswered_input")
+        path.write_text("question" if state == "deny" else "succeeded")
     state = path.read_text()
     data = {
         "status": state if state in ("succeeded", "stopped") else "awaiting_input",
         "steps": [],
         "final": {"conclusion": "done"} if state == "succeeded" else None,
         "requests": [
-            {"id": "q1", "status": "pending", "payload": {"approvals": ["click"]}}
+            {
+                "id": "q1",
+                "kind": "input",
+                "status": "pending",
+                "payload": {"approvals": ["click"]},
+            }
         ]
         if state == "pending"
         else [],
@@ -66,16 +92,17 @@ else:
         capture = folder / "window.png"
         capture.write_bytes(b"test image")
         data["steps"] = [{"observations": [{"artifacts": [str(capture), str(path)]}]}]
-    if state == "deny":
+    if state == "question":
         data["requests"] = [
             {
-                "id": "q1",
+                "id": "q2",
+                "kind": "input",
                 "status": "pending",
                 "payload": {"question": "Another window?"},
             }
         ]
     if cmd == "respond":
-        data = {"id": "q1", "status": "answered"}
+        data = {"id": request, "status": "answered"}
     if cmd == "stop":
         data = {"status": "applied", "task_status": "stopped"}
 print(json.dumps({"command": cmd, "task_id": task, "ok": True, "data": data}))

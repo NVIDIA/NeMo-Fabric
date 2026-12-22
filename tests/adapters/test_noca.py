@@ -5,6 +5,8 @@
 
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -95,18 +97,25 @@ async def test_packaged_adapter_preserves_the_approval_boundary(config, tmp_path
         task = pending.output["task_id"]
         request = pending.output["requests"][0]
         assert request["payload"]["approvals"] == ["click"]
-        answered = await runtime.invoke(
-            input={
-                "command": "respond",
-                "task_id": task,
-                "request_id": request["id"],
-                "decision": "approve",
-            }
-        )
+        resume = {"command": "resume", "task_id": task}
+        assert (
+            await runtime.invoke(input=resume)
+        ).error.code == "noca_unanswered_input"
+        approval = {
+            "command": "respond",
+            "task_id": task,
+            "request_id": request["id"],
+            "decision": "approve",
+        }
+        answered = await runtime.invoke(input=approval)
         assert answered.output["status"] == "awaiting_input"
-        done = await runtime.invoke(input={"command": "resume", "task_id": task})
+        assert not answered.output["requests"]
+        conflict = await runtime.invoke(input={**approval, "decision": "deny"})
+        assert conflict.error.code == "noca_response_conflict"
+        done = await runtime.invoke(input=resume)
         assert done.output["status"] == "succeeded"
         assert done.output["final"]["conclusion"] == "done"
+        assert (await runtime.invoke(input=resume)).error.code == "noca_terminal_task"
     finally:
         await runtime.stop()
 
@@ -213,12 +222,14 @@ async def test_answer_is_data_and_only_task_observations_are_copied(config, tmp_
                 "decision": "deny",
             }
         )
-        await runtime.invoke(input={"command": "resume", "task_id": task})
+        question = await runtime.invoke(input={"command": "resume", "task_id": task})
+        request_id = question.output["requests"][0]["id"]
+        assert request_id != "q1"
         await runtime.invoke(
             input={
                 "command": "respond",
                 "task_id": task,
-                "request_id": "q1",
+                "request_id": request_id,
                 "answer": "--approve-tools",
             }
         )
@@ -270,3 +281,78 @@ async def test_rejects_invalid_commands_before_running_the_task(
         await Fabric().run(
             FabricConfig.from_mapping(config), input=command, base_dir=tmp_path
         )
+
+
+# The CLI has no offline task creation command. NOCA's own store seeds the two
+# states without starting a planner, making a model request or touching a desktop.
+_SEED = """
+import sys
+from pathlib import Path
+from noca_agent.store import Store
+
+store = Store(Path(sys.argv[1]), create=True)
+with store.runner("waiting", new_task=("Choose a window", "sequential")) as owner:
+    store.save_progress(
+        "waiting", owner, expected_revision=store.read_task("waiting")["revision"],
+        status="awaiting_input", reason="question",
+        input_requests=[{"request_id": "question", "question": "Which window?"}],
+    )
+store.queue_control("waiting", "stop-1", "stop")
+with store.runner("unfinished", new_task=("Check the window", "sequential")):
+    pass  # Releasing a runner without a checkpoint leaves an interrupted task.
+"""
+
+
+@pytest.fixture(name="native_runtime")
+async def native_runtime_fixture(config, tmp_path):
+    if os.name != "posix" or not os.environ.get("FABRIC_NOCA_TEST_COMMAND"):
+        pytest.skip("Set FABRIC_NOCA_TEST_COMMAND to an installed POSIX noca-agent")
+    command = Path(os.environ["FABRIC_NOCA_TEST_COMMAND"]).resolve(strict=True)
+    assert command.name == "noca-agent"
+    os.environ["ADAPTER_PYTHON"] = sys.executable
+    os.environ["PATH"] = f"{command.parent}{os.pathsep}{os.environ['PATH']}"
+    artifacts = tmp_path / "artifacts"
+    config["harness"]["settings"] = {"base_host": "127.0.0.1"}
+    config["models"]["default"] = {
+        "provider": "openai",
+        "model": "offline",
+        "base_url": "http://127.0.0.1:1/v1",
+    }
+    config["runtime"] = {"keep_state": True, "artifacts": str(artifacts)}
+    cfg = FabricConfig.from_mapping(config)
+    state = artifacts / ".fabric/state/nvidia.fabric.noca/desktop/noca"
+    runtime = await Fabric().start_runtime(cfg, base_dir=tmp_path)
+    try:
+        subprocess.run(
+            [command.with_name("python"), "-c", _SEED, state],
+            cwd=tmp_path,
+            check=True,
+            timeout=30,
+        )
+        yield runtime
+    finally:
+        await runtime.stop()
+
+
+async def test_native_controls_are_not_questions(native_runtime):
+    pending = await native_runtime.invoke(
+        input={"command": "status", "task_id": "waiting"}
+    )
+    assert pending.status == "succeeded"
+    assert pending.output["status"] == "awaiting_input"
+    stopped = await native_runtime.invoke(
+        input={"command": "stop", "task_id": "waiting"}
+    )
+    assert stopped.status == "cancelled"
+    assert stopped.output["status"] == "stopped"
+    assert stopped.output["requests"] == []
+    assert [r["id"] for r in pending.output["requests"]] == ["question"]
+
+
+async def test_native_resume_without_checkpoint_requires_recovery(native_runtime):
+    result = await native_runtime.invoke(
+        input={"command": "resume", "task_id": "unfinished"}
+    )
+    assert result.status == "failed"
+    assert result.output["task_id"] == "unfinished"
+    assert result.error.code == "noca_recovery_required"
