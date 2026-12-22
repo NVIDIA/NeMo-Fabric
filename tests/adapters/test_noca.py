@@ -3,6 +3,7 @@
 
 """Exercise the packaged NOCA adapter through Fabric without a real desktop."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -94,6 +95,11 @@ async def test_packaged_adapter_preserves_the_approval_boundary(config, tmp_path
     try:
         pending = await runtime.invoke(input="Select the window")
         assert pending.output["status"] == "awaiting_input"
+        assert any(
+            entry.role == "harness" and entry.name == "noca-agent"
+            for env in pending.execution.software_environments
+            for entry in env.entries
+        )
         task = pending.output["task_id"]
         request = pending.output["requests"][0]
         assert request["payload"]["approvals"] == ["click"]
@@ -281,6 +287,52 @@ async def test_rejects_invalid_commands_before_running_the_task(
         await Fabric().run(
             FabricConfig.from_mapping(config), input=command, base_dir=tmp_path
         )
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"requests": [{"kind": "input", "status": "pending", "payload": {}}]},
+        {"steps": [{"observations": [{"artifacts": [None]}]}]},
+    ],
+)
+@pytest.mark.usefixtures("agent")
+async def test_malformed_output_fails_only_that_invocation(config, tmp_path, data):
+    config["runtime"] = {"artifacts": str(tmp_path / "artifacts")}
+    (tmp_path / "reply.json").write_text(
+        json.dumps({"status": "awaiting_input", **data})
+    )
+    runtime = await Fabric().start_runtime(
+        FabricConfig.from_mapping(config), base_dir=tmp_path
+    )
+    try:
+        result = await runtime.invoke(
+            input={"command": "run", "task_id": "bad", "query": "Inspect"}
+        )
+        assert result.error.code == "noca_command_failed"
+        assert result.output["task_id"] == "bad"
+        assert (await runtime.invoke(input="Inspect")).status == "succeeded"
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.usefixtures("agent")
+async def test_timeout_closes_inherited_pipes_and_keeps_runtime_usable(
+    config, tmp_path
+):
+    config["runtime"] = {"timeout_seconds": 1}
+    runtime = await Fabric().start_runtime(
+        FabricConfig.from_mapping(config), base_dir=tmp_path
+    )
+    try:
+        timed_out = await runtime.invoke(
+            input={"command": "run", "task_id": "slow", "query": "Inspect"}
+        )
+        assert timed_out.error.code == "timeout"
+        assert timed_out.output["task_id"] == "slow"
+        assert (await runtime.invoke(input="Inspect")).status == "succeeded"
+    finally:
+        await runtime.stop()
 
 
 # The CLI has no offline task creation command. NOCA's own store seeds the two

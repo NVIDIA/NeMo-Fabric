@@ -6,6 +6,7 @@
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -41,6 +42,11 @@ else:
     path = Path(directory) / task
     if cmd == "run":
         assert "--mode" in args and "sequential" in args
+        if task == "slow":
+            # A helper inheriting stdout keeps the pipe open even after its parent exits.
+            subprocess.run(
+                [sys.executable, "-c", "import time; time.sleep(6)"], check=True
+            )
         if path.exists():
             reject("task_exists")
         path.write_text("pending")
@@ -105,4 +111,6 @@ else:
         data = {"id": request, "status": "answered"}
     if cmd == "stop":
         data = {"status": "applied", "task_status": "stopped"}
+    if task == "bad":
+        data = json.loads(Path(__file__).with_name("reply.json").read_text())
 print(json.dumps({"command": cmd, "task_id": task, "ok": True, "data": data}))

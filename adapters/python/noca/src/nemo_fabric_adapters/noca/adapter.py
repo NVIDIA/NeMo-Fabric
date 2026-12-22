@@ -6,19 +6,23 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import tempfile
 from typing import Any
 from uuid import uuid4
 
 from nemo_fabric_adapter_contract import models as contract
 from nemo_fabric_adapters.common import lifecycle
+from nemo_fabric_adapters.common.utils import signal_process_group
 
 PROVENANCE_PACKAGES = (("adapter", "nemo-fabric-adapters-noca", None),)
+PROVENANCE_HARNESS = "noca-agent"
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _SERVICE_FIELDS = {
     "base_host",
@@ -164,6 +168,17 @@ def _artifacts(
     return artifacts
 
 
+def _pending_inputs(data: dict) -> list[dict]:
+    pending = []
+    for request in data.get("requests", []):
+        if request["kind"] != "input" or request["status"] != "pending":
+            continue
+        if not _ID.fullmatch(request["id"]) or not isinstance(request["payload"], dict):
+            raise ValueError("Invalid NOCA input request")
+        pending.append(request)
+    return pending
+
+
 class NocaRuntime:
     def __init__(self):
         self._temporary = None
@@ -204,6 +219,7 @@ class NocaRuntime:
             *(["--task-id", task] if task else []),
             *args,
             env=self._env,
+            start_new_session=os.name == "posix",
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
@@ -211,9 +227,17 @@ class NocaRuntime:
         try:
             output, _ = await process.communicate()
         except asyncio.CancelledError:
-            if process.returncode is None:
+            # A helper may still hold stdout after the CLI exits.
+            if os.name == "posix":
+                signal_process_group(
+                    process.pid,
+                    signal.SIGKILL,
+                    fallback_to_pid=process.returncode is None,
+                )
+            elif process.returncode is None:
                 process.kill()
-            await process.wait()
+            with suppress(TimeoutError):
+                await asyncio.wait_for(process.wait(), timeout=0.5)
             raise
         try:
             result = json.loads(output)
@@ -292,16 +316,19 @@ class NocaRuntime:
                 error=contract.AgentRunError(code=error.code, message=str(error)),
                 output=output,
             )
-        status = data.get("status")
-        output.update(
-            status=status,
-            final=data.get("final"),
-            requests=[
-                r
-                for r in data.get("requests", [])
-                if r["kind"] == "input" and r["status"] == "pending"
-            ],
-        )
+        try:
+            status = data["status"]
+            requests = _pending_inputs(data)
+            artifacts = _artifacts(data, self._state, task, context)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return contract.AgentRunResult(
+                status=contract.AgentRunStatus.FAILED,
+                error=contract.AgentRunError(
+                    code="noca_command_failed", message="NOCA returned an invalid task."
+                ),
+                output=output,
+            )
+        output.update(status=status, final=data.get("final"), requests=requests)
         result = contract.AgentRunStatus.SUCCEEDED
         error = None
         if status == "stopped":
@@ -323,7 +350,7 @@ class NocaRuntime:
             status=result,
             output=output,
             error=error,
-            artifacts=_artifacts(data, self._state, task, context),
+            artifacts=artifacts,
         )
 
     async def stop(self) -> None:
