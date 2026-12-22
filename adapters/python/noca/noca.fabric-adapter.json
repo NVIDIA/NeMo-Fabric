@@ -50,7 +50,11 @@
     "properties": {
       "provider": {"const": "openai"},
       "model": {"type": "string", "minLength": 1},
-      "base_url": {"type": "string", "pattern": "^https?://"},
+      "base_url": {
+        "type": "string",
+        "pattern": "^https?://(?:[^\\s:/?#@\\[\\]]+|\\[[a-fA-F0-9:]+\\])(?::[0-9]+)?(?:/[^\\s?#]*)?$",
+        "description": "HTTP or HTTPS model endpoint without credentials, query parameters or a fragment."
+      },
       "api_key_env": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z_0-9]*$"},
       "temperature": {"type": "number", "minimum": 0, "maximum": 2},
       "max_tokens": {"type": "integer", "minimum": 1},

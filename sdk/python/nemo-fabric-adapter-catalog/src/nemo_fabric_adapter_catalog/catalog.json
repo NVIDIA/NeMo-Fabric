@@ -3926,7 +3926,8 @@
               "type": "string"
             },
             "base_url": {
-              "pattern": "^https?://",
+              "description": "HTTP or HTTPS model endpoint without credentials, query parameters or a fragment.",
+              "pattern": "^https?://(?:[^\\s:/?#@\\[\\]]+|\\[[a-fA-F0-9:]+\\])(?::[0-9]+)?(?:/[^\\s?#]*)?$",
               "type": "string"
             },
             "max_tokens": {
@@ -4022,7 +4023,7 @@
         "name": "nemo-fabric-adapters-noca",
         "version": "0.9.0"
       },
-      "sha256": "e44dd52bf7e95aca9ee461a0fc62b398e19f08ee2adf94c707f5354d96e35137",
+      "sha256": "b30db8d114eb0aaef86c9504f520eaeb66b20d49dbe52f93be328af6412a62d3",
       "source": "adapters/python/noca/noca.fabric-adapter.json"
     },
     "nvidia.fabric.nooa": {

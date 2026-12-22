@@ -111,6 +111,25 @@ async def test_packaged_adapter_preserves_the_approval_boundary(config, tmp_path
         await runtime.stop()
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://inference.test/v1?version=1",
+        "https://inference.test/v1#fragment",
+        "https://user@inference.test/v1",
+        "http:///v1",
+        "https://inference.test:wrong/v1",
+        "https://bad host/v1",
+    ],
+)
+def test_rejects_unsupported_model_urls_before_startup(config, tmp_path, url):
+    config["models"]["default"]["base_url"] = url
+    cfg = FabricConfig.from_mapping(config)
+    assert inspect_adapter(cfg, get_adapter_descriptor("nvidia.fabric.noca")).issues
+    with pytest.raises(FabricConfigError):
+        Fabric().plan(cfg, base_dir=tmp_path)
+
+
 @pytest.mark.parametrize("invalid", ["settings", "model", "many", "approval"])
 def test_planning_rejects_unsupported_config(config, tmp_path, invalid):
     if invalid == "settings":
