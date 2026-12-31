@@ -35,7 +35,7 @@ def native_version():
 
 @pytest.fixture(scope="module")
 def dispatch_tool(native_version):
-    return "dispatch_action" if native_version == "2026.11.13" else "tool_call"
+    return "dispatch_action" if native_version != "2026.9.34" else "tool_call"
 
 
 @pytest.fixture(name="native_config", params=["reviewer", "Reviewer"])
@@ -110,13 +110,14 @@ async def test_native_session_survives_openclaw_upgrade(
 
     from nemo_fabric_adapters.openclaw import adapter
 
-    assert native_version == "2026.9.34"
+    assert native_version in {"2026.9.34", "2026.11.13"}
     upgrade_version = subprocess.check_output(
         [os.environ["FABRIC_OPENCLAW_UPGRADE_COMMAND"], "--version"],
         text=True,
         timeout=15,
     )
-    assert adapter._validate_openclaw_version(upgrade_version) == "2026.11.13"
+    expected_upgrade = "2026.11.13" if native_version == "2026.9.34" else "2026.12.24"
+    assert adapter._validate_openclaw_version(upgrade_version) == expected_upgrade
 
     native_config.runtime.keep_state = True
     native_config.runtime.artifacts = str(tmp_path / "retained")
@@ -142,9 +143,14 @@ async def test_native_session_survives_openclaw_upgrade(
         config_path = next((tmp_path / "retained").rglob("fabric/openclaw.json"))
         plugin_path = config_path.with_name("plugins.json")
         retained_plugins = json.loads(plugin_path.read_text())
+        prompt_key = (
+            "allowPromptInjection"
+            if native_version == "2026.9.34"
+            else "allowPromptModification"
+        )
         retained_plugins.setdefault("entries", {})["memory-core"] = {
             "enabled": False,
-            "hooks": {"allowPromptInjection": False},
+            "hooks": {prompt_key: False},
         }
         plugin_path.write_text(json.dumps(retained_plugins))
         maintenance_config = config_path.with_name("upgrade-maintenance.json")
@@ -191,16 +197,17 @@ async def test_native_session_survives_openclaw_upgrade(
             requests = (await client.get(api_server + "/_requests")).json()
             assert nonce in json.dumps(requests)
 
-        policy_files = (plugin_path, plugin_path.with_name("plugins.owned.json"))
-        before_rollback = {path: path.read_bytes() for path in policy_files}
-        command.unlink()
-        command.symlink_to(os.environ["FABRIC_OPENCLAW_TEST_COMMAND"])
-        with pytest.raises(FabricRuntimeError, match="pre-upgrade.*backup"):
-            async with await fabric.start_runtime(
-                native_config, base_dir=tmp_path, session_ref=reference
-            ):
-                pytest.fail("The older executable must not start on upgraded policy")
-        assert {path: path.read_bytes() for path in policy_files} == before_rollback
+        if native_version == "2026.9.34":
+            policy_files = (plugin_path, plugin_path.with_name("plugins.owned.json"))
+            before_rollback = {path: path.read_bytes() for path in policy_files}
+            command.unlink()
+            command.symlink_to(os.environ["FABRIC_OPENCLAW_TEST_COMMAND"])
+            with pytest.raises(FabricRuntimeError, match="pre-upgrade.*backup"):
+                async with await fabric.start_runtime(
+                    native_config, base_dir=tmp_path, session_ref=reference
+                ):
+                    pytest.fail("The older executable must not start on upgraded policy")
+            assert {path: path.read_bytes() for path in policy_files} == before_rollback
 
 
 async def test_native_and_sdk_share_gateway_configuration(
@@ -816,7 +823,7 @@ async def test_native_controls_apply_to_pinned_gateway(
             },
         }
     )
-    if native_version == "2026.11.13":
+    if native_version != "2026.9.34":
         with pytest.raises(FabricRuntimeError, match="saved scheduled job"):
             async with await Fabric().start_runtime(
                 FabricConfig.from_mapping(mapping), base_dir=tmp_path

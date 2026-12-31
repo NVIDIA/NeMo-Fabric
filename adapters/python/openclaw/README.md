@@ -31,11 +31,11 @@ Install the adapter in every NeMo Fabric environment:
 pip install "nemo-fabric[openclaw]"
 ```
 
-Install OpenClaw 2026.11.13 for managed runtimes and NeMo Fabric-owned services:
+Install OpenClaw 2026.12.24 for managed runtimes and NeMo Fabric-owned services:
 
 ```bash
 # Requires Node.js >=24.22.1 <25 or >=26.12.1, and npm 11.16+.
-npm install --global openclaw@2026.11.13 --allow-scripts=openclaw
+npm install --global openclaw@2026.12.24 --allow-scripts=openclaw
 ```
 
 An attachment to a caller-owned Gateway does not require a local OpenClaw
@@ -181,7 +181,7 @@ OpenClaw's [derived-port mapping](https://docs.openclaw.ai/gateway/multiple-gate
 
 With native interfaces enabled, one Gateway owns all four client paths. A small adapter-owned plugin adds the configured instruction for the selected agent through the public `before_prompt_build` hook while preserving OpenClaw's native prompt and tool guidance. The plugin also loads when an enabled [chat channel](#configure-chat-channels) is configured, so channel turns receive the instruction. SDK requests omit duplicate instruction injection in that mode; SDK-only and service behavior are preserved. The existing `replace` mode selects the NeMo Fabric instruction without replacing OpenClaw's internal prompt. Model, workspace, tools, MCP, and skill configuration are shared; native responses remain native.
 
-Startup verifies the loaded hook through an authenticated, model-free probe before publishing connection files. Missing, blocked, or mismatched hooks fail with `openclaw_shared_configuration_unavailable`. On OpenClaw 2026.11.13, the plugin requires both `allowConversationAccess` and `allowPromptModification`.
+Startup verifies the loaded hook through an authenticated, model-free probe before publishing connection files. Missing, blocked, or mismatched hooks fail with `openclaw_shared_configuration_unavailable`. On OpenClaw 2026.11.13 and later, the plugin requires both `allowConversationAccess` and `allowPromptModification`.
 
 After readiness, private `interfaces/gateway.json` discovery references `dashboard.token` or `gateway.token`. Terminal selection adds an executable `interfaces/terminal` and `terminal.running` marker; the marker is removed first on stop. The launcher uses private client configuration and an environment SecretRef, not token arguments. Terminal attachment currently requires POSIX. Pinned TUI `/quit` can use a native exit-code-130 fallback while the Gateway stays usable.
 
@@ -430,7 +430,7 @@ shows a sanitized service handle:
     "agent_id": "default"
   },
   "metadata": {
-    "openclaw_version": "2026.11.13"
+    "openclaw_version": "2026.12.24"
   }
 }
 ```

@@ -361,6 +361,8 @@ jobs:
           - version: '2026.9.34'
             upgrade: '2026.11.13'
           - version: '2026.11.13'
+            upgrade: '2026.12.24'
+          - version: '2026.12.24'
             upgrade: ''
     env:
       UV_PYTHON: '3.12'
