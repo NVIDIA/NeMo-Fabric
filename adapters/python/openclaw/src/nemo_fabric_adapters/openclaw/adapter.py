@@ -63,7 +63,7 @@ OPENCLAW_CHAT_MODEL = "openclaw/default"
 OPENCLAW_SERVICE_TYPE = "openclaw_gateway"
 OPENCLAW_ADAPTER_ID = "nvidia.fabric.openclaw"
 OPENCLAW_USAGE_EVIDENCE = "nvidia.fabric.openclaw.usage_evidence.v1"
-SUPPORTED_OPENCLAW_VERSIONS = frozenset({"2026.9.34", "2026.11.13"})
+SUPPORTED_OPENCLAW_VERSIONS = frozenset({"2026.9.34", "2026.11.13", "2026.12.24"})
 MAX_PORT_ATTEMPTS = 20
 MAX_DERIVED_PORT_OFFSET = 110
 MAX_TCP_PORT = 65_535
@@ -1701,7 +1701,7 @@ def _openclaw_config(
         # the Gateway they start from this configuration.
         result.update(channel_config)
         _bind_teams_listener_to_loopback(result["channels"], openclaw_version)
-    if openclaw_version == "2026.11.13":
+    if openclaw_version != "2026.9.34":
         for entry in result.get("plugins", {}).get("entries", {}).values():
             hooks = entry.get("hooks", {})
             if "allowPromptInjection" in hooks:
@@ -2604,12 +2604,12 @@ class OpenClawRuntime:
             command, "--version", env=child_env, timeout=startup_remaining()
         )
         version = _validate_openclaw_version(version_output)
-        if version == "2026.11.13" and "heartbeat" in settings.get("agents", {}).get(
+        if version != "2026.9.34" and "heartbeat" in settings.get("agents", {}).get(
             "defaults", {}
         ):
             raise lifecycle.LifecycleError(
                 "openclaw_unsupported_heartbeat",
-                "OpenClaw 2026.11.13 retired agents.defaults.heartbeat. Run "
+                f"OpenClaw {version} retired agents.defaults.heartbeat. Run "
                 "openclaw doctor --fix offline to convert an existing heartbeat "
                 "monitor into a saved scheduled job, then remove "
                 "harness.settings.agents.defaults.heartbeat and manage the job "

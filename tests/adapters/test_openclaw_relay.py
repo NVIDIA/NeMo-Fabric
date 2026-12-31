@@ -1004,10 +1004,11 @@ async def test_relay_stop_without_turns_does_not_warn(
 
 
 @posix_only
+@pytest.mark.parametrize("version", ["2026.11.13", "2026.12.24"])
 async def test_relay_starts_on_openclaw_2026_11_13(
-    mock_openclaw, plugin_dir, tmp_path, monkeypatch
+    mock_openclaw, plugin_dir, tmp_path, monkeypatch, version
 ):
-    monkeypatch.setenv("FAKE_OPENCLAW_VERSION", "2026.11.13")
+    monkeypatch.setenv("FAKE_OPENCLAW_VERSION", version)
     runtime = adapter.OpenClawRuntime()
     await runtime.start(
         _payload(_config(mock_openclaw, plugin_dir), _context(tmp_path), tmp_path)

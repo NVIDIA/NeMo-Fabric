@@ -290,7 +290,7 @@ async def test_gateway_records_the_same_version_it_validates(monkeypatch, raw):
     assert mock_record.call_args.args[1] == validated
 
 
-@pytest.mark.parametrize("version", ["2026.9.34", "2026.11.13"])
+@pytest.mark.parametrize("version", ["2026.9.34", "2026.11.13", "2026.12.24"])
 def test_openclaw_accepts_supported_version(version):
     assert (
         adapter._validate_openclaw_version(f"OpenClaw {version} (3a9d69d)") == version
@@ -305,7 +305,7 @@ def test_openclaw_rejects_unsupported_version(version: str):
     assert caught.value.code == "openclaw_unsupported_version"
     assert caught.value.metadata == {
         "detected_version": version,
-        "supported_versions": ["2026.11.13", "2026.9.34"],
+        "supported_versions": ["2026.11.13", "2026.12.24", "2026.9.34"],
     }
 
 
@@ -314,6 +314,7 @@ def test_openclaw_rejects_unsupported_version(version: str):
     [
         ("2026.9.34", "allowPromptInjection"),
         ("2026.11.13", "allowPromptModification"),
+        ("2026.12.24", "allowPromptModification"),
     ],
 )
 def test_native_instruction_hook_uses_the_installed_versions_permission(
@@ -348,6 +349,7 @@ def test_openclaw_rejects_unrecognized_version_output(output: str):
     [
         ("2026.9.34", "allowPromptInjection"),
         ("2026.11.13", "allowPromptModification"),
+        ("2026.12.24", "allowPromptModification"),
     ],
 )
 @pytest.mark.parametrize("section", ["bundled", "external"])
@@ -374,11 +376,12 @@ def test_authored_plugin_prompt_policy_maps_to_the_native_version(
     assert authored == {"allowPromptInjection": permitted}
 
 
+@pytest.mark.parametrize("version", ["2026.11.13", "2026.12.24"])
 @pytest.mark.parametrize("every", ["0m", "30m"])
 async def test_retired_heartbeat_setting_has_offline_migration_guidance(
-    tmp_path, monkeypatch, every
+    tmp_path, monkeypatch, version, every
 ):
-    version_probe = AsyncMock(return_value="OpenClaw 2026.11.13 (fabric test)")
+    version_probe = AsyncMock(return_value=f"OpenClaw {version} (fabric test)")
     monkeypatch.setattr(adapter, "_command_output", version_probe)
     config = _config(Path(sys.executable))
     config.harness.settings["agents"] = {"defaults": {"heartbeat": {"every": every}}}
@@ -2268,7 +2271,7 @@ def test_openclaw_service_connection_atomically_replaces_symlink(tmp_path: Path)
 @pytest.mark.skipif(
     sys.platform in {"darwin", "win32"}, reason="Requires POSIX process supervision"
 )
-@pytest.mark.parametrize("version", ["2026.9.34", "2026.11.13"])
+@pytest.mark.parametrize("version", ["2026.9.34", "2026.11.13", "2026.12.24"])
 async def test_openclaw_prepared_service_supports_multiple_runtime_sessions(
     mock_openclaw: Path,
     tmp_path: Path,

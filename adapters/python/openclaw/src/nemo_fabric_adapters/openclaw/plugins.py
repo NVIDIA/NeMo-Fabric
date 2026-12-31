@@ -306,7 +306,7 @@ def prepare(
                 # Merging first could discard the record's shadowed values.
                 raise lifecycle.LifecycleError(
                     "openclaw_plugin_state_invalid",
-                    "Retained plugin settings use the OpenClaw 2026.11.13 "
+                    "Retained plugin settings use the OpenClaw 2026.11.13+ "
                     "permission format; OpenClaw 2026.9.34 cannot start with "
                     "them. Stop the Gateway and restore the matching "
                     "pre-upgrade state, workspace, and configuration backup "
@@ -325,7 +325,7 @@ def prepare(
         raise _state_invalid(
             owned_path, "plugin ownership record", "unexpected record shape"
         )
-    if openclaw_version == "2026.11.13":
+    if openclaw_version != "2026.9.34":
         # Keep the 0.7 ownership paths stable, including shadowed agent values.
         try:
             agent = _prompt_permission(agent, "allowPromptInjection")
@@ -333,7 +333,7 @@ def prepare(
         except ValueError as exc:
             raise _state_invalid(policy_path, "plugin settings", str(exc)) from exc
     merged, record = merge_plugins(agent, fabric, owned)
-    if openclaw_version == "2026.11.13":
+    if openclaw_version != "2026.9.34":
         merged = _prompt_permission(merged, "allowPromptModification")
     if check is not None:
         check(merged, record)
